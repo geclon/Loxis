@@ -1,8 +1,16 @@
-# Loxis
+# Loxis — Galaxy Watch for iPhone
 
-I use a Galaxy Watch7 with my iPhone. I built Loxis to get the two working together.
+I built Loxis so I could keep using my Samsung Galaxy Watch7 with my iPhone. It’s a free, open-source pair of apps for iOS and Wear OS.
 
-Loxis brings iPhone notifications, calls and music controls to your Wear OS watch. You install it on both devices, then use the watch as usual.
+With Wi-Fi and LTE off on the watch, I can still load a web page through my iPhone over Bluetooth. When an iMessage notification has a **Reply** button, I can answer from my wrist.
+
+**[Website](https://geclon.github.io/Loxis/)** · **[Download the beta](https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.1)** · **[Installation guide](INSTALL.md)** · [Share your test results](https://github.com/geclon/Loxis/issues/1)
+
+## What you need
+
+- A Galaxy Watch running Wear OS with initial setup complete.
+- An iPhone running iOS 16 or later. The guide uses SideStore inside LiveContainer to install `Loxis.ipa`.
+- A Windows PC to run `setup-watch.bat` from `Loxis-Watch.zip`. The installer downloads ADB if needed.
 
 ## Before you start
 
@@ -25,8 +33,6 @@ You can also use [Apple Shortcuts](INSTALL.md#work-and-sleep) to put the watch o
 ## Compatibility
 
 I’ve tested this beta on a **Galaxy Watch7 running Wear OS 6 and One UI Watch 8**. I haven’t confirmed other models yet.
-
-The [guide](INSTALL.md) uses an iPhone running iOS 16 or later, SideStore inside LiveContainer, and a Windows PC. You only need the PC for setup.
 
 After Bluetooth reconnects, the watch may get online before you can ring your phone. In testing, Find and Shortcuts sometimes took about a minute to come back.
 
