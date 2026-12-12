@@ -1,0 +1,260 @@
+package com.gw7.netbridge.hfp
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import com.gw7.netbridge.CompanionAddressState
+import com.gw7.netbridge.map.ClassicIphoneLocator
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+
+@SuppressLint("MissingPermission")
+internal class HfpProfileReflectionAdapter(
+    private val context: Context,
+    private val preferredDevice: () -> BluetoothDevice?,
+    private val companionAddress: () -> CompanionAddressState,
+    private val unverifiedGattPeer: () -> BluetoothDevice?,
+    private val isBluetoothOn: () -> Boolean,
+    private val cleanupWorker: Executor = proxyCleanupWorker,
+    private val requestProfileProxy: (BluetoothAdapter, BluetoothProfile.ServiceListener) -> Boolean =
+        { adapter, listener -> adapter.getProfileProxy(context, listener, HEADSET_CLIENT_PROFILE) },
+    private val closeProfileProxy: (BluetoothAdapter, BluetoothProfile) -> Unit =
+        { adapter, proxy -> adapter.closeProfileProxy(HEADSET_CLIENT_PROFILE, proxy) }
+) : HfpProfile {
+    // Late deliveries must still be closed after the service removes its own Handler callbacks.
+    private val callbacks = Handler(Looper.getMainLooper())
+    @Volatile private var request: ProxyRequest? = null
+
+    @Volatile
+    override var session: HfpProfileSession? = null
+        private set
+
+    override fun targetLookup(): () -> String? {
+        val preferred = preferredDevice()
+        val weakPeer = unverifiedGattPeer()
+        return {
+            bluetoothOperation("HFP target lookup") {
+                ClassicIphoneLocator.findHfp(
+                    adapter(context).bondedDevices.orEmpty(), preferred, companionAddress(), weakPeer
+                )?.address
+            }
+        }
+    }
+
+    override fun prepareBind(onReady: () -> Unit, onLost: (Boolean) -> Unit): () -> Boolean {
+        check(request == null)
+        val registration = ProxyRequest(
+            callbacks, cleanupWorker, closeProfileProxy,
+            onReady = { proxy ->
+                session = proxy
+                onReady()
+            },
+            onLost = { onLost(isBluetoothOn()) }
+        )
+        request = registration
+        // Registration can block indefinitely. Capture only inputs that can outlive the adapter.
+        val appContext = context
+        val requestProxy = requestProfileProxy
+        return {
+            bluetoothOperation("HFP profile registration") {
+                val adapter = adapter(appContext)
+                registration.isAttached && requestProxy(adapter, registration.listener(adapter))
+            }
+        }
+    }
+
+    override fun close(onApiUnavailable: (() -> Unit)?) {
+        // A pending platform registration can only be closed once it delivers a proxy.
+        val registration = request
+        request = null
+        session = null
+        registration?.detach(onApiUnavailable)
+    }
+
+    private class BoundProxy(val adapter: BluetoothAdapter, val proxy: BluetoothProfile) :
+        HfpProfileSession {
+
+        private class Capabilities(
+            val connect: Method?,
+            var clcc: Method?,
+            findVendorClcc: () -> Method?
+        ) {
+            val vendorClcc: Method? by lazy(findVendorClcc)
+        }
+
+        // Every profile operation is serialized on the HFP worker.
+        private val disconnectMethod by lazy { findMethod("disconnect", BluetoothDevice::class.java) }
+        private val currentCalls by lazy { findMethod("getCurrentCalls", BluetoothDevice::class.java) }
+        private val capabilities by lazy {
+            Capabilities(
+                findMethod("connect", BluetoothDevice::class.java),
+                findMethod("sendAtClccCommand", BluetoothDevice::class.java)
+            ) {
+                // Defer vendor fallback lookup unless sendAtClccCommand is absent or fails at runtime.
+                findMethod("sendVendorAtCommand", BluetoothDevice::class.java, Integer.TYPE, String::class.java)
+            }
+        }
+
+        override fun probe(address: String): Boolean = bluetoothOperation("HFP CLCC") {
+            val methods = requireCapabilities()
+            val device = adapter.getRemoteDevice(address)
+            methods.clcc?.let { method ->
+                try {
+                    return@bluetoothOperation invokeBoolean(method, device).also { result ->
+                        Log.i(TAG, "HFP probe($address) -> $result")
+                    }
+                } catch (error: HfpApiUnavailableException) {
+                    if (error.cause !is NoSuchMethodException && error.cause !is LinkageError) throw error
+                    methods.clcc = null
+                }
+            }
+            val vendor = methods.vendorClcc ?: throw HfpApiUnavailableException("HFP call check unavailable")
+            invokeBoolean(vendor, device, 0, "+CLCC").also { result ->
+                Log.i(TAG, "HFP probe($address) -> $result")
+            }
+        }
+
+        override fun connect(address: String): Boolean = bluetoothOperation("HFP connect") {
+            invokeBoolean(checkNotNull(requireCapabilities().connect), adapter.getRemoteDevice(address)).also { result ->
+                Log.i(TAG, "HFP connect($address) -> $result")
+            }
+        }
+
+        override fun disconnect(address: String): Boolean = bluetoothOperation("HFP disconnect") {
+            val method = disconnectMethod
+            val result = if (method == null) {
+                Log.w(TAG, "HFP disconnect method unavailable")
+                false
+            } else {
+                invokeBoolean(method, adapter.getRemoteDevice(address))
+            }
+            Log.i(TAG, "HFP disconnect($address) -> $result")
+            result
+        }
+
+        override fun connectionState(address: String): Int =
+            if (probe(address)) BluetoothProfile.STATE_CONNECTED else BluetoothProfile.STATE_DISCONNECTED
+
+        override fun hasActiveCalls(address: String): Boolean = try {
+            val calls = currentCalls?.invoke(proxy, adapter.getRemoteDevice(address))
+            (calls as? Collection<*>)?.isNotEmpty() == true
+        } catch (_: Exception) {
+            false
+        } catch (_: LinkageError) {
+            false
+        }
+
+        private fun requireCapabilities(): Capabilities = capabilities.also { methods ->
+            if (methods.connect == null) throw HfpApiUnavailableException("HFP connect unavailable")
+            if (methods.clcc == null && methods.vendorClcc == null) {
+                throw HfpApiUnavailableException("HFP call check unavailable")
+            }
+        }
+
+        private fun findMethod(name: String, vararg parameters: Class<*>): Method? = try {
+            proxy.javaClass.getMethod(name, *parameters)
+        } catch (_: NoSuchMethodException) {
+            null
+        } catch (_: LinkageError) {
+            null
+        }
+
+        private fun invokeBoolean(method: Method, vararg arguments: Any): Boolean =
+            bluetoothOperation(method.name) {
+                method.invoke(proxy, *arguments) as? Boolean
+                    ?: throw HfpApiUnavailableException("Unexpected HFP method result")
+            }
+    }
+
+    private class ProxyRequest(
+        private val callbacks: Handler,
+        private val cleanupWorker: Executor,
+        private val closeProfileProxy: (BluetoothAdapter, BluetoothProfile) -> Unit,
+        @Volatile private var onReady: ((BoundProxy) -> Unit)?,
+        private var onLost: (() -> Unit)?
+    ) {
+        private var deliveredProxy: BoundProxy? = null
+        val isAttached: Boolean get() = onReady != null
+
+        fun listener(adapter: BluetoothAdapter): BluetoothProfile.ServiceListener =
+            object : BluetoothProfile.ServiceListener {
+                override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                    if (profile == HEADSET_CLIENT_PROFILE) callbacks.post { deliver(adapter, proxy) }
+                }
+
+                override fun onServiceDisconnected(profile: Int) {
+                    if (profile == HEADSET_CLIENT_PROFILE) callbacks.post { onLost?.invoke() }
+                }
+            }
+
+        private fun deliver(adapter: BluetoothAdapter, proxy: BluetoothProfile) {
+            val previous = deliveredProxy
+            if (previous?.proxy === proxy) return
+            val delivered = BoundProxy(adapter, proxy)
+            if (previous == null) deliveredProxy = delivered
+            val notify = onReady
+            if (notify == null || previous != null) {
+                closeProxy(delivered)
+            } else {
+                Log.i(TAG, "HFP profile proxy connected (${proxy.javaClass.simpleName})")
+                notify(delivered)
+            }
+        }
+
+        fun detach(onApiUnavailable: (() -> Unit)?) {
+            onReady = null
+            onLost = null
+            deliveredProxy?.let { closeProxy(it, onApiUnavailable) }
+        }
+
+        private fun closeProxy(delivered: BoundProxy, onApiUnavailable: (() -> Unit)? = null) {
+            cleanupWorker.execute {
+                try {
+                    closeProfileProxy(delivered.adapter, delivered.proxy)
+                } catch (error: Exception) {
+                    Log.w(TAG, "Could not close HFP profile proxy", error)
+                } catch (error: LinkageError) {
+                    Log.w(TAG, "HFP profile cleanup unavailable", error)
+                    onApiUnavailable?.let { report -> callbacks.post { report() } }
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val HEADSET_CLIENT_PROFILE = 16
+        const val TAG = "HfpProfileAdapter"
+
+        val proxyCleanupWorker: Executor = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "HFP proxy cleanup").apply { isDaemon = true }
+        }
+
+        fun adapter(context: Context): BluetoothAdapter =
+            context.getSystemService(BluetoothManager::class.java)?.adapter
+                ?: throw HfpApiUnavailableException("Bluetooth adapter unavailable")
+
+        inline fun <T> bluetoothOperation(operation: String, action: () -> T): T = try {
+            action()
+        } catch (error: Exception) {
+            val cause = if (error is InvocationTargetException) error.targetException ?: error else error
+            Log.w(TAG, "$operation failed: ${cause.javaClass.simpleName}: ${cause.message}", cause)
+            throw when (cause) {
+                is LinkageError, is ReflectiveOperationException ->
+                    HfpApiUnavailableException("$operation unavailable", cause)
+                is Exception -> cause
+                else -> HfpApiUnavailableException("$operation failed", cause)
+            }
+        } catch (error: LinkageError) {
+            Log.w(TAG, "$operation linkage error: ${error.message}", error)
+            throw HfpApiUnavailableException("$operation unavailable", error)
+        }
+    }
+}

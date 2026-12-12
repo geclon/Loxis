@@ -1,0 +1,9 @@
+"NSBluetoothAlwaysUsageDescription" = "Loxis używa Bluetooth do bezpiecznego połączenia z zegarkiem Wear OS oraz routingu proxy sieciowego.";
+"NSBluetoothPeripheralUsageDescription" = "Loxis używa Bluetooth do łączenia się z zegarkiem Wear OS.";
+"NSRemindersFullAccessUsageDescription" = "Loxis odczytuje przypomnienia, aby synchronizować je z zegarkiem Wear OS.";
+"NSRemindersUsageDescription" = "Loxis odczytuje przypomnienia, aby synchronizować je z zegarkiem Wear OS.";
+"NSContactsUsageDescription" = "Loxis synchronizuje kontakty z iPhone’a na zegarek Wear OS na Twoje żądanie.";
+"NSLocalNetworkUsageDescription" = "Loxis kieruje żądania TCP i UDP z zegarka przez sieć lokalną lub komórkową iPhone’a oraz przesyła pliki przez Wi-Fi między iPhonem a zegarkiem Wear OS.";
+"NSPhotoLibraryAddUsageDescription" = "Loxis zapisuje w bibliotece Zdjęcia obrazy, zrzuty ekranu i filmy otrzymane z zegarka Wear OS.";
+"NSHealthShareUsageDescription" = "Loxis odczytuje dane aplikacji Zdrowie, aby zapobiegać duplikatom podczas synchronizacji z zegarkiem Wear OS.";
+"NSHealthUpdateUsageDescription" = "Loxis zapisuje kroki, tętno, fazy snu i treningi z zegarka Wear OS w aplikacji Zdrowie.";

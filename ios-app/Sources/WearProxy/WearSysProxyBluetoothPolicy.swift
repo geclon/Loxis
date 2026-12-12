@@ -1,0 +1,145 @@
+import Foundation
+import CoreBluetooth
+
+extension WearSysProxyManager {
+    public static let serviceUUID = CBUUID(string: "3675C0FF-21A6-4F96-9984-09D4F10C64F9")
+    public static let configCharUUID = CBUUID(string: "C8625A0B-28C8-4460-874D-0CF9A7538B46")
+    public static let pingCharUUID = CBUUID(string: "BEDA5ED3-F6EA-4EBA-81B6-71314980E3A8")
+    public static let keepAliveServiceUUID = CBUUID(string: "7A1F0010-A898-43E2-B168-302C369E686F")
+    public static let keepAliveCharUUID = CBUUID(string: "7A1F0011-A898-43E2-B168-302C369E686F")
+    public static let keepAliveIntervalCharUUID = CBUUID(string: "7A1F0012-A898-43E2-B168-302C369E686F")
+    public static let mediaRouteStateCharUUID = CBUUID(string: "7A1F0013-A898-43E2-B168-302C369E686F")
+    public static let mediaRouteCmdCharUUID = CBUUID(string: "7A1F0014-A898-43E2-B168-302C369E686F")
+    public static let keepAliveCharacteristicValue = Data("GW7-KA".utf8)
+    public static let keepAliveResetPayload = Data("RESET".utf8)
+    public static let keepAliveProbePayload = Data("PROBE".utf8)
+    public static let keepAliveCallActivePayload = Data("CALL:1".utf8)
+    public static let keepAliveCallInactivePayload = Data("CALL:0".utf8)
+    public static let keepAliveCharacteristicProperties: CBCharacteristicProperties = [.read, .notify]
+    public static let keepAliveCharacteristicPermissions: CBAttributePermissions = [.readable]
+    public static let keepAliveIntervalCharacteristicProperties: CBCharacteristicProperties = [.write, .writeWithoutResponse]
+    public static let keepAliveIntervalCharacteristicPermissions: CBAttributePermissions = [.writeable]
+
+    public static func makeKeepAliveCharacteristic() -> CBMutableCharacteristic {
+        CBMutableCharacteristic(
+            type: keepAliveCharUUID,
+            properties: keepAliveCharacteristicProperties,
+            value: nil,
+            permissions: keepAliveCharacteristicPermissions
+        )
+    }
+
+    public static func makeKeepAliveIntervalCharacteristic() -> CBMutableCharacteristic {
+        CBMutableCharacteristic(
+            type: keepAliveIntervalCharUUID,
+            properties: keepAliveIntervalCharacteristicProperties,
+            value: nil,
+            permissions: keepAliveIntervalCharacteristicPermissions
+        )
+    }
+
+    static func makeKeepAliveService() -> CBMutableService {
+        let service = CBMutableService(type: keepAliveServiceUUID, primary: true)
+        service.characteristics = [
+            makeKeepAliveCharacteristic(),
+            makeKeepAliveIntervalCharacteristic(),
+            CBMutableCharacteristic(type: mediaRouteStateCharUUID, properties: [.read, .notify],
+                                    value: nil, permissions: [.readable]),
+            CBMutableCharacteristic(type: mediaRouteCmdCharUUID, properties: [.write, .writeWithoutResponse],
+                                    value: nil, permissions: [.writeable])
+        ]
+        return service
+    }
+
+    public static func parseBleIntervalMs(from data: Data) -> Int? {
+        guard let raw = String(data: data, encoding: .utf8) else { return nil }
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = cleaned.lowercased()
+        if lower.hasSuffix("ms") || lower.hasSuffix("мс") {
+            cleaned = String(cleaned.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let value = Int(cleaned), value > 0 else { return nil }
+        return value
+    }
+
+    public static func keepAliveReadPayload(forOffset offset: Int) -> Data? {
+        guard offset >= 0, offset <= keepAliveCharacteristicValue.count else {
+            return nil
+        }
+        return keepAliveCharacteristicValue.subdata(in: offset..<keepAliveCharacteristicValue.count)
+    }
+
+    public static func reconnectBackoffDelay(attempt: Int) -> TimeInterval {
+        guard attempt > 0 else { return initialReconnectBackoffSeconds }
+        let shift = min(attempt - 1, 5)
+        let delay = initialReconnectBackoffSeconds * pow(2.0, Double(shift))
+        return min(delay, maxReconnectBackoffSeconds)
+    }
+
+    public static let minScanDiscoveryRssi = -85
+    private static let excludedPeripheralNameTokens = [
+        "[tv]", " tv", "tv ", "series", "soundbar", "qled", "crystal uhd",
+        "monitor", "fridge", "washer", "bravia", "webos"
+    ]
+    private static let targetWatchNameTokens = [
+        "galaxy watch", "watch", "sm-l300", "gw7", "loxis", "wear"
+    ]
+
+    public static func seedChangeId(storedValue: Int) -> Int {
+        return max(storedValue, 10) + 1
+    }
+
+    internal enum DesiredLatencyTier: Equatable {
+        case low, medium, high
+    }
+
+    internal static func desiredLatencyTier(for gear: LinkPowerGear, sleepHighLatencyEnabled: Bool) -> DesiredLatencyTier {
+        switch gear {
+        // Watch Central can select 30 ms for balanced without a CoreBluetooth medium holdoff.
+        case .activeBurst, .interactiveBalanced: return .low
+        case .dozeSleep: return sleepHighLatencyEnabled ? .high : .medium
+        }
+    }
+
+    public static func isTargetWatch(name: String, serviceUUIDs: [CBUUID] = []) -> Bool {
+        // Accept if peripheral advertises ProxyGattServer (3675C0FF)
+        if serviceUUIDs.contains(Self.serviceUUID) {
+            return true
+        }
+        let lower = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !lower.isEmpty else { return false }
+        if lower == "tv" || excludedPeripheralNameTokens.contains(where: { lower.contains($0) }) {
+            return false
+        }
+        return targetWatchNameTokens.contains(where: { lower.contains($0) })
+    }
+
+    /// Rejects weak/noisy peripherals (e.g., RSSI -100 or unknown 127) unless our `3675C0FF` service UUID is
+    /// advertised, while filtering out TVs and non-watch peripherals via `isTargetWatch`.
+    public static func shouldAcceptDiscoveredPeripheral(
+        name: String,
+        serviceUUIDs: [CBUUID] = [],
+        rssi: Int
+    ) -> Bool {
+        guard isTargetWatch(name: name, serviceUUIDs: serviceUUIDs) else {
+            return false
+        }
+        if serviceUUIDs.contains(Self.serviceUUID) {
+            return true
+        }
+        return rssi != 127 && rssi >= minScanDiscoveryRssi
+    }
+
+    static func serviceUnavailableRetryDelay(initialInterval: TimeInterval, attempt: Int) -> TimeInterval {
+        let multiplier = 1 << min(attempt, 4)
+        return min(30, max(0.05, initialInterval) * Double(multiplier))
+    }
+
+    internal static func shouldAcceptModifiedServices(
+        peripheralID: UUID,
+        watchPeripheralID: UUID?,
+        connectionState: ConnectionState
+    ) -> Bool {
+        watchPeripheralID == peripheralID || (watchPeripheralID == nil && connectionState == .serviceUnavailable)
+    }
+}

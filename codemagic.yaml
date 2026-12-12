@@ -1,0 +1,67 @@
+workflows:
+  ios-unsigned-ipa:
+    name: Loxis iOS tests and unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: "26.2"
+    scripts:
+      - name: Confirm Xcode and iPhone SDK
+        script: |
+          set -e
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Run Swift package tests
+        script: swift test --package-path ios-app
+      - name: Generate Xcode project
+        script: |
+          set -e
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          cd ios-app
+          xcodegen generate
+          sed -i '' 's/objectVersion = 77;/objectVersion = 56;/g' Loxis.xcodeproj/project.pbxproj
+      - name: Test background audio and diagnostics on iOS Simulator
+        script: |
+          set -e
+          SIMULATOR_ID=$(xcrun simctl list devices booted -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next((d["udid"] for group in devices.values() for d in group if d["name"].startswith("iPhone")), ""))
+          ')
+          if [ -z "$SIMULATOR_ID" ]; then
+            SIMULATOR_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for group in devices.values() for d in group if d["name"].startswith("iPhone")))
+          ')
+          fi
+          xcodebuild test -project ios-app/Loxis.xcodeproj \
+            -scheme KeepAliveTests \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Build and package unsigned IPA
+        script: |
+          set -e
+          xcodebuild -project ios-app/Loxis.xcodeproj \
+            -scheme Loxis \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios-app/build \
+            LOXIS_GIT_SHA="$(git rev-parse HEAD)" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+          APP_PATH="ios-app/build/Build/Products/Release-iphoneos/Loxis.app"
+          test -d "$APP_PATH"
+          codesign --force --sign - --entitlements ios-app/Sources/Loxis.entitlements --timestamp=none "$APP_PATH"
+          codesign -d --entitlements :- "$APP_PATH"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qr Loxis.ipa Payload
+    artifacts:
+      - Loxis.ipa

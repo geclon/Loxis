@@ -1,0 +1,683 @@
+import CoreBluetooth
+import Foundation
+
+internal final class WearSysProxyKeepAlivePeripheralController {
+    weak var manager: WearSysProxyManager!
+    let bleQueue: DispatchQueue
+
+    init(queue: DispatchQueue) {
+        bleQueue = queue
+    }
+
+    var pendingMediaRouteNotify = false
+    var keepAliveProbeForTesting: ((Data) -> Bool)?
+    var keepAliveResetForTesting: ((Data) -> Bool?)?
+    var phoneCallNotifyForTesting: ((Data) -> Bool)?
+    var isKeepAliveServiceAdded = false
+    var isKeepAliveServiceAdding = false
+    var keepAliveCharacteristic: CBMutableCharacteristic?
+    var keepAliveIntervalCharacteristic: CBMutableCharacteristic?
+    var keepAliveService: CBMutableService?
+    var pendingKeepAliveResetNotify = false
+    var pendingWiFiDropNotify: Data?
+    var pendingPhoneCallStateNotify: Bool? = nil
+    var resetTargetCentralIDs: Set<UUID> = []
+    var pendingKeepAliveProbeNotify = false
+    var pendingAdaptiveReprobeNotify = false
+    var bleIntervalProbeTimer: DispatchSourceTimer?
+    var bleIntervalProbeRetryCount: Int = 0
+    var currentBleIntervalMs: Int?
+    var simulatedPeripheralStateForTesting: CBManagerState?
+    private var didServeOnPeripheralManager = false
+    private(set) var peripheralRefreshPending = false
+    // A power toggle can preserve the local GATT database. A new Watch
+    // subscription is link state and can arrive after poweredOn.
+    private struct SuspendedRegistration {
+        let service: CBMutableService
+        let notify: CBMutableCharacteristic
+        let interval: CBMutableCharacteristic
+
+        var isValid: Bool {
+            guard service.uuid == WearSysProxyManager.keepAliveServiceUUID, service.isPrimary,
+                  let characteristics = service.characteristics else { return false }
+            return notify.uuid == WearSysProxyManager.keepAliveCharUUID &&
+                interval.uuid == WearSysProxyManager.keepAliveIntervalCharUUID &&
+                notify.properties.contains(.notify) && interval.properties.contains(.write) &&
+                characteristics.contains { $0 === notify } && characteristics.contains { $0 === interval }
+        }
+    }
+    private var suspended: SuspendedRegistration?
+    var simulatedKeepAliveHasSubscribersForTesting = false
+    var bleIntervalProbeAttemptCountForTesting: Int = 0
+    var effectivePeripheralState: CBManagerState {
+        simulatedPeripheralStateForTesting ?? manager.peripheralManager?.state ?? .unknown
+    }
+
+    func teardownPeripheralServerIfNeeded() {
+        suspended = nil
+        manager.l2cap.unpublishL2capChannelIfNeeded()
+        if let pm = manager.peripheralManager, pm.state == .poweredOn {
+            pm.stopAdvertising()
+        }
+        // Keep 7A1F0010 registered while Bluetooth is .poweredOn so iOS doesn't spam
+        // Service Changed Indication (which triggers 30s ATT value indication timeouts).
+    }
+
+    func resetKeepAliveGattState(preserveRegistration: Bool = false) {
+        if !preserveRegistration {
+            suspended = nil
+        } else if isKeepAliveServiceAdded, !isKeepAliveServiceAdding,
+                  let service = keepAliveService, let notify = keepAliveCharacteristic,
+                  let interval = keepAliveIntervalCharacteristic {
+            suspended = SuspendedRegistration(service: service, notify: notify, interval: interval)
+        }
+        #if os(iOS)
+        manager.feature.resetLink()
+        #endif
+        pendingWiFiDropNotify = nil
+        isKeepAliveServiceAdded = false
+        isKeepAliveServiceAdding = false
+        keepAliveCharacteristic = nil
+        keepAliveIntervalCharacteristic = nil
+        keepAliveService = nil
+        pendingKeepAliveResetNotify = false
+        pendingAdaptiveReprobeNotify = false
+        pendingMediaRouteNotify = false
+        pendingPhoneCallStateNotify = nil
+    }
+
+    func handlePeripheralManagerUnavailable(preserveRegistration: Bool = false) {
+        manager.adaptive.clearAdaptiveConnection()
+        manager.sessionGeneration &+= 1
+        manager.acl.stopAclResetTimers()
+        manager.acl.isAclResetTeardownInProgress = false
+        manager.gatt.stopL2capRetryTimer()
+        manager.gatt.stopDiscoveryTimeoutTimer()
+        manager.connector.stopConnectTimeoutTimer()
+        manager.gatt.stopServiceUnavailableRetryTimer()
+        manager.connector.stopWatchCentralGraceTimer()
+        manager.acl.clearWatchCentralOnlyWindow()
+        manager.l2cap.bluetoothUnavailable(preserveListener: preserveRegistration)
+        resetKeepAliveGattState(preserveRegistration: preserveRegistration)
+        resetBleIntervalIfNeeded()
+        manager.logMessage("⚠️ Peripheral manager powered off")
+    }
+
+    // MARK: - L2CAP Server & KeepAlive GATT (CBPeripheralManagerDelegate)
+
+    func ensureKeepAliveServiceAndAdvertising() {
+        guard !peripheralRefreshPending, manager.shouldRun,
+              !manager.acl.isAclResetTeardownInProgress,
+              let pm = manager.peripheralManager,
+              pm.state == .poweredOn else { return }
+        if !isKeepAliveServiceAdded {
+            guard !isKeepAliveServiceAdding else { return }
+            isKeepAliveServiceAdding = true
+            let service = WearSysProxyManager.makeKeepAliveService()
+            let characteristics = service.characteristics
+            keepAliveCharacteristic = characteristics?.first { $0.uuid == WearSysProxyManager.keepAliveCharUUID } as? CBMutableCharacteristic
+            keepAliveIntervalCharacteristic = characteristics?.first { $0.uuid == WearSysProxyManager.keepAliveIntervalCharUUID } as? CBMutableCharacteristic
+            keepAliveService = service
+            manager.logMessage("📡 Adding KeepAlive GATT service (7A1F0010)...")
+            pm.add(service)
+            return
+        }
+        #if os(iOS)
+        guard manager.feature.prepareFeatureServiceForAdvertising(on: pm) else { return }
+        #endif
+        startKeepAliveAdvertisingIfNeeded()
+    }
+
+    func startKeepAliveAdvertisingIfNeeded() {
+        guard manager.shouldRun,
+              !manager.acl.isAclResetTeardownInProgress,
+              isKeepAliveServiceAdded,
+              let pm = manager.peripheralManager,
+              pm.state == .poweredOn else { return }
+        if !pm.isAdvertising {
+            pm.startAdvertising([
+                CBAdvertisementDataServiceUUIDsKey: [WearSysProxyManager.keepAliveServiceUUID]
+            ])
+        }
+    }
+
+    #if os(iOS)
+    func peripheralManager(_ peripheral: CBPeripheralManager, willRestoreState dict: [String: Any]) {
+        guard peripheral === manager.peripheralManager else { return }
+        guard let restoredServices = dict[CBPeripheralManagerRestoredStateServicesKey] as? [CBMutableService] else { return }
+        manager.feature.queueRestoredServices(restoredServices, on: peripheral)
+        if let restoredKeepAlive = restoredServices.first(where: { $0.uuid == WearSysProxyManager.keepAliveServiceUUID }) {
+            isKeepAliveServiceAdded = true
+            isKeepAliveServiceAdding = false
+            keepAliveService = restoredKeepAlive
+            keepAliveCharacteristic = restoredKeepAlive.characteristics?.first(where: { $0.uuid == WearSysProxyManager.keepAliveCharUUID }) as? CBMutableCharacteristic
+            keepAliveIntervalCharacteristic = restoredKeepAlive.characteristics?.first(where: { $0.uuid == WearSysProxyManager.keepAliveIntervalCharUUID }) as? CBMutableCharacteristic
+            manager.logMessage("♻️ Reused restored KeepAlive GATT service (7A1F0010)")
+        }
+    }
+    #endif
+
+    func recordPeripheralBluetoothPowerLoss() {
+        guard didServeOnPeripheralManager else { return }
+        didServeOnPeripheralManager = false
+        peripheralRefreshPending = true
+    }
+
+    func consumePeripheralRefreshOnPowerOn(featureRegistrationValid: Bool = false) -> Bool {
+        defer { suspended = nil }
+        if peripheralRefreshPending {
+            peripheralRefreshPending = false
+            guard let registration = suspended, registration.isValid,
+                  featureRegistrationValid, manager.shouldRun, !manager.isStoppedByUser,
+                  !manager.acl.isAclResetTeardownInProgress,
+                  !isKeepAliveServiceAdded, !isKeepAliveServiceAdding else {
+                manager.logMessage("Peripheral recovery: refresh, cached=\(suspended != nil), " +
+                    "keepAliveValid=\(suspended?.isValid == true), " +
+                    "featureValid=\(featureRegistrationValid)")
+                manager.l2cap.discardSuspendedListener()
+                return true
+            }
+            keepAliveService = registration.service
+            keepAliveCharacteristic = registration.notify
+            keepAliveIntervalCharacteristic = registration.interval
+            isKeepAliveServiceAdded = true
+            manager.logMessage("Peripheral recovery: retained manager and GATT services, adaptiveActive=\(manager.adaptive.isAdaptiveEpochActive)")
+            manager.adaptive.flushAdaptiveNotifications()
+            manager.l2cap.resumeSuspendedListener()
+        }
+        didServeOnPeripheralManager = true
+        return false
+    }
+
+    func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
+        switch peripheral.state {
+        case .poweredOn:
+            manager.logMessage("✅ Peripheral manager powered on (L2CAP server ready)")
+            #if os(iOS)
+            manager.feature.applyRestoredServices(on: peripheral)
+            let featureValid = manager.featureChannel.hasRegistration(on: peripheral)
+            #else
+            let featureValid = false
+            #endif
+            if consumePeripheralRefreshOnPowerOn(featureRegistrationValid: featureValid) {
+                manager.refreshPeripheralManagerAfterPowerCycle(peripheral)
+                return
+            }
+            if manager.shouldRun && !manager.acl.isAclResetTeardownInProgress {
+                ensureKeepAliveServiceAndAdvertising()
+                manager.l2cap.publishL2CAP()
+                if manager.connectionState == .discovering, manager.gatt.discoveryTimeoutTimer == nil,
+                   !manager.l2cap.isL2capSessionActiveOrStarting,
+                   let watch = manager.connector.watchPeripheral, watch.state == .connected {
+                    manager.gatt.startDiscoveryTimeoutTimer(for: watch)
+                    watch.discoverServices(nil)
+                }
+                scheduleBleIntervalProbeWithRetryIfNeeded()
+            }
+        case .poweredOff, .resetting:
+            recordPeripheralBluetoothPowerLoss()
+            handlePeripheralManagerUnavailable(preserveRegistration: peripheral.state == .poweredOff)
+        case .unauthorized, .unsupported:
+            handlePeripheralManagerUnavailable()
+        default:
+            break
+        }
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
+        #if os(iOS)
+        if manager.feature.didAdd(service, on: peripheral, error: error) { return }
+        #endif
+        guard service.uuid == WearSysProxyManager.keepAliveServiceUUID else { return }
+        isKeepAliveServiceAdding = false
+        if let error = error {
+            resetKeepAliveGattState()
+            manager.logMessage("⚠️ Failed to add KeepAlive GATT service: \(error.localizedDescription)")
+            return
+        }
+        isKeepAliveServiceAdded = true
+        if let addedChar = service.characteristics?.first(where: { $0.uuid == WearSysProxyManager.keepAliveCharUUID }) as? CBMutableCharacteristic {
+            keepAliveCharacteristic = addedChar
+        }
+        if let addedInterval = service.characteristics?.first(where: { $0.uuid == WearSysProxyManager.keepAliveIntervalCharUUID }) as? CBMutableCharacteristic {
+            keepAliveIntervalCharacteristic = addedInterval
+        }
+        if let addedService = service as? CBMutableService {
+            keepAliveService = addedService
+        }
+        manager.logMessage("✅ KeepAlive GATT service (7A1F0010) added")
+        guard manager.shouldRun, !manager.acl.isAclResetTeardownInProgress else { return }
+        if peripheral.state == .poweredOn {
+            #if os(iOS)
+            guard manager.feature.prepareFeatureServiceForAdvertising(on: peripheral) else { return }
+            #endif
+            startKeepAliveAdvertisingIfNeeded()
+        }
+    }
+
+    func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {
+        if let error = error {
+            manager.logMessage("⚠️ KeepAlive BLE advertising failed (7A1F0010): \(error.localizedDescription)")
+            return
+        }
+        manager.logMessage("📣 KeepAlive BLE advertising started (7A1F0010)")
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
+        #if os(iOS)
+        defer { manager.feature.validatePeer() }
+        if manager.feature.didSubscribe(to: characteristic) { return }
+        #endif
+        if characteristic.uuid == WearSysProxyManager.mediaRouteStateCharUUID {
+            notifyMediaRouteSnapshot(manager.mediaRouteCompanion.snapshot, central: central)
+            return
+        }
+        let isKeepAliveChar = characteristic.uuid == WearSysProxyManager.keepAliveCharUUID &&
+            (keepAliveCharacteristic == nil || characteristic == keepAliveCharacteristic)
+        guard isKeepAliveChar else { return }
+        manager.logMessage("🔔 Watch subscribed to KeepAlive notifications (7A1F0011, central: \(central.identifier))")
+        if manager.callStateMonitor.hasActiveCall {
+            sendPhoneCallStateNotification(active: true, to: central)
+        }
+        if manager.acl.isAwaitingAclResetRestart {
+            manager.acl.pendingWatchCentralAfterTeardown = central
+            return
+        }
+        if !manager.adaptive.isAdaptiveEpochActive || manager.adaptive.activeAdaptiveCentralID == central.identifier {
+            manager.adaptive.keepAliveCentral = central
+        }
+        manager.adaptive.applyDesiredConnectionLatency(for: central)
+        manager.connector.reattachWatchOnActiveAclIfNeeded(for: central, reason: "subscribed to KeepAlive 7A1F0011")
+        requestBleIntervalProbeIfNeeded()
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
+        #if os(iOS)
+        defer { manager.feature.validatePeer() }
+        if manager.feature.didUnsubscribe(central, from: characteristic) { return }
+        #endif
+        let isKeepAliveChar = characteristic.uuid == WearSysProxyManager.keepAliveCharUUID &&
+            (keepAliveCharacteristic == nil || characteristic == keepAliveCharacteristic)
+        guard isKeepAliveChar else { return }
+        if manager.adaptive.confirmedBurstLatencyPeerID == central.identifier { manager.adaptive.confirmedBurstLatencyPeerID = nil }
+        if manager.adaptive.activeAdaptiveCentralID == central.identifier { manager.adaptive.resetAdaptivePower() }
+        manager.adaptive.pendingAdaptiveNotifications.removeAll { $0.centralID == central.identifier }
+        if (keepAliveCharacteristic?.subscribedCentrals?.isEmpty ?? true) {
+            pendingWiFiDropNotify = nil
+            pendingAdaptiveReprobeNotify = false
+            pendingKeepAliveProbeNotify = false
+            pendingPhoneCallStateNotify = nil
+        }
+        if manager.adaptive.keepAliveCentral?.identifier == central.identifier { manager.adaptive.keepAliveCentral = nil }
+        if manager.adaptive.lastRequestedLatency?.centralID == central.identifier { manager.adaptive.lastRequestedLatency = nil }
+        manager.logMessage("🔕 Watch unsubscribed from KeepAlive notifications (7A1F0011, central: \(central.identifier))")
+    }
+
+    func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
+        defer {
+            if pendingMediaRouteNotify {
+                notifyMediaRouteSnapshot(manager.mediaRouteCompanion.snapshot)
+            }
+            #if os(iOS)
+            if peripheral === manager.peripheralManager { manager.feature.platformReady() }
+            #endif
+        }
+        manager.adaptive.flushAdaptiveNotifications()
+        flushPendingKeepAliveNotifications(peripheral: peripheral)
+    }
+
+    func sendKeepAliveReset(
+        to subscribers: [CBCentral],
+        characteristic: CBMutableCharacteristic,
+        peripheral: CBPeripheralManager?
+    ) -> Bool? {
+        guard !manager.adaptive.pendingAdaptiveNotifications.contains(where: \.isEpochRollback) else { return false }
+        if let keepAliveResetForTesting {
+            return keepAliveResetForTesting(WearSysProxyManager.keepAliveResetPayload)
+        }
+        guard let peripheral, peripheral.state == .poweredOn, !subscribers.isEmpty else { return nil }
+        return peripheral.updateValue(WearSysProxyManager.keepAliveResetPayload, for: characteristic, onSubscribedCentrals: subscribers)
+    }
+
+    func sendPhoneCallStateNotification(active: Bool, to central: CBCentral? = nil) {
+        guard manager.shouldRun else { return }
+        let characteristic = keepAliveCharacteristic
+        let subscribers = characteristic?.subscribedCentrals ?? []
+        // A queued update may still be owed to other subscribers.
+        let targets = pendingPhoneCallStateNotify == nil ? central.map { [$0] } ?? subscribers : subscribers
+        guard !targets.isEmpty || phoneCallNotifyForTesting != nil else {
+            pendingPhoneCallStateNotify = nil
+            return
+        }
+        guard !manager.adaptive.pendingAdaptiveNotifications.contains(where: \.isEpochRollback),
+              !pendingKeepAliveResetNotify else {
+            pendingPhoneCallStateNotify = active
+            return
+        }
+        let payload = active ? WearSysProxyManager.keepAliveCallActivePayload : WearSysProxyManager.keepAliveCallInactivePayload
+        let didSend: Bool
+        if let phoneCallNotifyForTesting {
+            didSend = phoneCallNotifyForTesting(payload)
+        } else if let peripheralManager = manager.peripheralManager, peripheralManager.state == .poweredOn, let characteristic {
+            didSend = peripheralManager.updateValue(payload, for: characteristic, onSubscribedCentrals: targets)
+        } else {
+            return
+        }
+        pendingPhoneCallStateNotify = didSend ? nil : active
+    }
+
+    func sendWiFiDropNotification(_ payload: Data, peripheral: CBPeripheralManager?) {
+        guard manager.shouldRun, let peripheral, peripheral.state == .poweredOn,
+              let char = keepAliveCharacteristic else { return }
+        let subscribers = char.subscribedCentrals ?? []
+        let recipients = subscribers.filter { $0.maximumUpdateValueLength >= payload.count }
+        if !recipients.isEmpty, !pendingKeepAliveResetNotify,
+           !manager.adaptive.pendingAdaptiveNotifications.contains(where: \.isEpochRollback),
+           peripheral.updateValue(payload, for: char, onSubscribedCentrals: recipients) {
+            pendingWiFiDropNotify = nil
+        } else if !subscribers.isEmpty {
+            pendingWiFiDropNotify = payload
+        }
+    }
+
+    func flushPendingKeepAliveNotifications(peripheral: CBPeripheralManager?) {
+        guard !manager.adaptive.pendingAdaptiveNotifications.contains(where: \.isEpochRollback) else { return }
+        defer {
+            let probePending = !manager.adaptive.isAdaptiveEpochActive &&
+                (pendingAdaptiveReprobeNotify || (pendingKeepAliveProbeNotify && currentBleIntervalMs == nil))
+            if !pendingKeepAliveResetNotify, pendingPhoneCallStateNotify == nil, !probePending,
+               let payload = pendingWiFiDropNotify {
+                sendWiFiDropNotification(payload, peripheral: peripheral)
+            }
+        }
+        let subscribers = keepAliveCharacteristic?.subscribedCentrals ?? []
+        if !manager.adaptive.isAdaptiveEpochActive && pendingKeepAliveResetNotify {
+            let targets = subscribers.filter { resetTargetCentralIDs.contains($0.identifier) }
+            if manager.acl.isAclResetTeardownInProgress, manager.shouldRun, let char = keepAliveCharacteristic {
+                pendingKeepAliveResetNotify =
+                    sendKeepAliveReset(to: targets, characteristic: char, peripheral: peripheral) == false
+            } else {
+                pendingKeepAliveResetNotify = false
+            }
+        }
+        if !pendingKeepAliveResetNotify, let active = pendingPhoneCallStateNotify {
+            sendPhoneCallStateNotification(active: active)
+        }
+        guard !manager.adaptive.isAdaptiveEpochActive, manager.shouldRun, effectivePeripheralState == .poweredOn,
+              let char = keepAliveCharacteristic else { return }
+        let hasSubscribers = !subscribers.isEmpty || simulatedKeepAliveHasSubscribersForTesting
+        guard hasSubscribers else {
+            pendingAdaptiveReprobeNotify = false
+            return
+        }
+        if pendingAdaptiveReprobeNotify {
+            if sendKeepAliveProbePayload(to: subscribers, characteristic: char, peripheral: peripheral) {
+                pendingAdaptiveReprobeNotify = false
+                pendingKeepAliveProbeNotify = false
+                manager.logMessage("📡 Resent pending PROBE (0xD7) to Watch (7A1F0011)")
+            }
+        } else if pendingKeepAliveProbeNotify && currentBleIntervalMs == nil && !subscribers.isEmpty,
+           let peripheral, peripheral.state == .poweredOn {
+            let didSend = peripheral.updateValue(WearSysProxyManager.keepAliveProbePayload, for: char, onSubscribedCentrals: nil)
+            if didSend {
+                pendingKeepAliveProbeNotify = false
+                manager.logMessage("📡 Resent pending PROBE to Watch (7A1F0011)")
+            }
+        }
+    }
+
+    func sendKeepAliveProbePayload(
+        to subscribers: [CBCentral],
+        characteristic: CBMutableCharacteristic,
+        peripheral: CBPeripheralManager?
+    ) -> Bool {
+        if let keepAliveProbeForTesting {
+            return keepAliveProbeForTesting(WearSysProxyManager.keepAliveProbePayload)
+        }
+        guard let peripheral, peripheral.state == .poweredOn, !subscribers.isEmpty else {
+            return false
+        }
+        return peripheral.updateValue(WearSysProxyManager.keepAliveProbePayload, for: characteristic, onSubscribedCentrals: subscribers)
+    }
+
+    func triggerAdaptiveReprobeIfNeeded() {
+        guard manager.shouldRun, !manager.adaptive.isAdaptiveEpochActive,
+              let char = keepAliveCharacteristic else { return }
+        let subscribers = char.subscribedCentrals ?? []
+        let hasSubscribers = !subscribers.isEmpty || simulatedKeepAliveHasSubscribersForTesting
+        guard hasSubscribers else { return }
+        manager.logMessage("♻️ Adaptive BLE enabled; requesting a new HELLO from Watch")
+        guard !manager.acl.isAclResetTeardownInProgress, manager.adaptive.pendingAdaptiveNotifications.isEmpty else {
+            pendingAdaptiveReprobeNotify = true
+            return
+        }
+        let didSend = sendKeepAliveProbePayload(to: subscribers, characteristic: char, peripheral: manager.peripheralManager)
+        pendingAdaptiveReprobeNotify = !didSend
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
+        let reqChar = request.characteristic
+        if reqChar.uuid == WearSysProxyManager.mediaRouteStateCharUUID {
+            guard manager.shouldRun, let payload = IosMediaRouteCompanion.encodeSnapshot(manager.mediaRouteCompanion.snapshot) else {
+                peripheral.respond(to: request, withResult: .unlikelyError)
+                return
+            }
+            guard request.offset >= 0, request.offset <= payload.count else {
+                peripheral.respond(to: request, withResult: .invalidOffset)
+                return
+            }
+            request.value = payload.subdata(in: request.offset..<payload.count)
+            peripheral.respond(to: request, withResult: .success)
+            return
+        }
+        let isKeepAliveChar = reqChar.uuid == WearSysProxyManager.keepAliveCharUUID &&
+            (keepAliveCharacteristic == nil || reqChar == keepAliveCharacteristic)
+        guard isKeepAliveChar else {
+            peripheral.respond(to: request, withResult: .attributeNotFound)
+            return
+        }
+        guard let payload = WearSysProxyManager.keepAliveReadPayload(forOffset: request.offset) else {
+            peripheral.respond(to: request, withResult: .invalidOffset)
+            return
+        }
+        request.value = payload
+        peripheral.respond(to: request, withResult: .success)
+        manager.adaptive.applyLegacyKeepAliveReadLatency(for: request.central)
+
+        if manager.acl.isAwaitingAclResetRestart {
+            manager.acl.pendingWatchCentralAfterTeardown = request.central
+            return
+        }
+
+        // If Watch just read KeepAlive while we are waiting to attach, reattach immediately on the active LE ACL
+        manager.connector.reattachWatchOnActiveAclIfNeeded(for: request.central, reason: "read KeepAlive 7A1F0011")
+        requestBleIntervalProbeIfNeeded()
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
+        guard let first = requests.first else { return }
+        #if os(iOS)
+        if manager.feature.didReceiveWrite(requests, first: first, on: peripheral) { return }
+        #endif
+        var result: CBATTError.Code = .success
+        var mediaCommands: [IosMediaRouteCommand] = []
+        for request in requests {
+            let reqChar = request.characteristic
+            if reqChar.uuid == WearSysProxyManager.mediaRouteCmdCharUUID {
+                guard manager.shouldRun else {
+                    result = .writeNotPermitted
+                    continue
+                }
+                guard request.offset == 0 else {
+                    result = .invalidOffset
+                    continue
+                }
+                mediaCommands.append(IosMediaRouteCompanion.parseCommand(request.value ?? Data()))
+                continue
+            }
+            let isIntervalChar = reqChar.uuid == WearSysProxyManager.keepAliveIntervalCharUUID &&
+                (keepAliveIntervalCharacteristic == nil || reqChar == keepAliveIntervalCharacteristic)
+            guard isIntervalChar else {
+                result = .attributeNotFound
+                continue
+            }
+            guard request.offset == 0 else {
+                result = .invalidOffset
+                continue
+            }
+            if let data = request.value {
+                handleKeepAliveIntervalWriteData(data, from: request.central)
+            }
+        }
+        peripheral.respond(to: first, withResult: result)
+        if result == .success {
+            for command in mediaCommands {
+                manager.mediaRouteCompanion.execute(command)
+            }
+        }
+    }
+
+    func notifyMediaRouteSnapshot(_ snapshot: IosMediaRouteSnapshot, central: CBCentral? = nil) {
+        guard manager.shouldRun,
+              let peripheral = manager.peripheralManager, peripheral.state == .poweredOn,
+              let characteristic = keepAliveService?.characteristics?.first(where: {
+                  $0.uuid == WearSysProxyManager.mediaRouteStateCharUUID
+              }) as? CBMutableCharacteristic,
+              let payload = IosMediaRouteCompanion.encodeSnapshot(snapshot) else { return }
+
+        let centrals = central.map { [$0] } ?? characteristic.subscribedCentrals ?? []
+        // A snapshot must fit in one notification. Smaller MTUs can use GATT reads.
+        let recipients = centrals.filter { $0.maximumUpdateValueLength >= payload.count }
+        if central == nil { pendingMediaRouteNotify = false }
+        guard !recipients.isEmpty else { return }
+        if !manager.adaptive.pendingAdaptiveNotifications.isEmpty || pendingKeepAliveResetNotify ||
+            pendingAdaptiveReprobeNotify ||
+            (pendingKeepAliveProbeNotify && currentBleIntervalMs == nil) ||
+            !peripheral.updateValue(payload, for: characteristic, onSubscribedCentrals: recipients) {
+            pendingMediaRouteNotify = true
+        }
+    }
+
+    @discardableResult
+    func handleKeepAliveIntervalWriteData(
+        _ data: Data, from central: CBCentral? = nil, peerID: UUID? = nil
+    ) -> Int? {
+        if WiFiDropBleSignal.isBleWakeRequest(data) {
+            manager.onBleDropWakeRequest?()
+            return nil
+        }
+        if data == WiFiDropBleSignal.wakeRequestPayload {
+            manager.onWiFiDropWakeRequest?()
+            return nil
+        }
+        if LinkPowerProtocol.isBinaryFrame(data: data) {
+            guard let frame = LinkPowerFrame.decode(data: data), let id = central?.identifier ?? peerID else { return nil }
+            if manager.acl.isAwaitingAclResetRestart && frame.type == .hello {
+                if let central {
+                    manager.acl.pendingWatchCentralAfterTeardown = central
+                }
+                manager.acl.pendingHelloAfterTeardown = (frame, id, central)
+            } else {
+                manager.adaptive.handleAdaptiveFrame(frame, from: id, central: central)
+            }
+            return nil
+        }
+        guard let ms = WearSysProxyManager.parseBleIntervalMs(from: data) else { return nil }
+        if manager.acl.isAwaitingAclResetRestart {
+            if let central = central {
+                manager.acl.pendingWatchCentralAfterTeardown = central
+            }
+            manager.acl.pendingIntervalDataAfterTeardown = (data, central, peerID)
+            return ms
+        }
+        if manager.adaptive.isAdaptiveEpochActive {
+            if let senderID = central?.identifier ?? peerID, senderID != manager.adaptive.activeAdaptiveCentralID { return ms }
+            // A legacy GATT RTT estimate can arrive after the controller observation.
+            guard manager.adaptive.lastAdaptiveObservation == nil else { return ms }
+        }
+        stopBleIntervalProbeTimer()
+        pendingKeepAliveProbeNotify = false
+        currentBleIntervalMs = ms
+        manager.onBleIntervalChange?(ms)
+        manager.logMessage("📶 Watch reported BLE interval: \(ms)ms")
+        guard !manager.adaptive.isAdaptiveEpochActive else { return ms }
+
+        if ms >= 25, let senderID = central?.identifier ?? peerID, senderID == manager.adaptive.confirmedBurstLatencyPeerID {
+            manager.adaptive.confirmedBurstLatencyPeerID = nil
+        }
+
+        if ms <= 20 {
+            manager.logMessage("🎉 BLE interval optimized to \(ms)ms (Watch role[Central])")
+            if let central = central {
+                manager.connector.reattachWatchOnActiveAclIfNeeded(for: central, reason: "reported a \(ms)ms interval")
+            }
+        }
+        return ms
+    }
+
+    func resetBleIntervalIfNeeded() {
+        guard currentBleIntervalMs != nil else { return }
+        currentBleIntervalMs = nil
+        manager.onBleIntervalChange?(nil)
+    }
+
+    func requestBleIntervalProbeIfNeeded() {
+        guard !manager.adaptive.isAdaptiveEpochActive else { return }
+        guard manager.shouldRun,
+              currentBleIntervalMs == nil,
+              manager.connectionState != .connecting,
+              manager.connectionState != .discovering,
+              effectivePeripheralState == .poweredOn,
+              let char = keepAliveCharacteristic else {
+            return
+        }
+        if manager.gatt.lastProxyConfigWriteAt > 0,
+           (ProcessInfo.processInfo.systemUptime - manager.gatt.lastProxyConfigWriteAt) < 5.0 {
+            return
+        }
+        let hasSubscribers = !(char.subscribedCentrals?.isEmpty ?? true) || simulatedKeepAliveHasSubscribersForTesting
+        guard hasSubscribers else { return }
+        bleIntervalProbeAttemptCountForTesting += 1
+        guard let pm = manager.peripheralManager, pm.state == .poweredOn else {
+            return
+        }
+        let didSend = pm.updateValue(WearSysProxyManager.keepAliveProbePayload, for: char, onSubscribedCentrals: nil)
+        if didSend {
+            pendingKeepAliveProbeNotify = false
+            manager.logMessage("📡 Sent PROBE to Watch (7A1F0011) to refresh the BLE interval")
+        } else {
+            pendingKeepAliveProbeNotify = true
+        }
+    }
+
+    func stopBleIntervalProbeTimer() {
+        bleIntervalProbeTimer?.cancel()
+        bleIntervalProbeTimer = nil
+        bleIntervalProbeRetryCount = 0
+    }
+
+    func scheduleBleIntervalProbeWithRetryIfNeeded() {
+        guard !manager.adaptive.isAdaptiveEpochActive else { return }
+        requestBleIntervalProbeIfNeeded()
+        guard currentBleIntervalMs == nil, bleIntervalProbeTimer == nil else { return }
+        let gen = manager.sessionGeneration
+        bleIntervalProbeRetryCount = 0
+        let timer = DispatchSource.makeTimerSource(queue: bleQueue)
+        timer.schedule(deadline: .now() + 1.5, repeating: 2.5, leeway: .milliseconds(250))
+        timer.setEventHandler { [weak manager] in
+            guard let strongManager = manager,
+                  strongManager.shouldRun,
+                  !strongManager.isStoppedByUser,
+                  strongManager.sessionGeneration == gen,
+                  strongManager.keepAlive.currentBleIntervalMs == nil,
+                  strongManager.keepAlive.bleIntervalProbeRetryCount < 12 else {
+                manager?.keepAlive.stopBleIntervalProbeTimer()
+                return
+            }
+            strongManager.keepAlive.bleIntervalProbeRetryCount += 1
+            strongManager.keepAlive.requestBleIntervalProbeIfNeeded()
+        }
+        bleIntervalProbeTimer = timer
+        timer.resume()
+    }
+}

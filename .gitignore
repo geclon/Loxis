@@ -1,0 +1,72 @@
+# Gradle / Android
+.gradle/
+.kotlin/
+gradle.bat
+**/gradle.bat
+build/
+**/build/
+*.apk
+*.aab
+
+# iOS / Xcode
+*.ipa
+.DS_Store
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+!ios-app/project.yml
+
+# Local Android Tools
+tools/platform-tools/
+tools/*.zip
+tools/*.apk
+
+# IDE
+.idea/
+*.iml
+.vscode/
+dist/
+build-artifacts/
+__pycache__/
+*.pyc
+
+# Machine-specific settings and credentials
+local.properties
+key.properties
+keystore.properties
+signing.properties
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+*.p12
+*.p8
+*.pfx
+*.key
+*.pem
+*.mobileprovision
+*.provisionprofile
+*.cer
+*.keystore.lock
+*.xcuserstate
+xcuserdata/
+.swiftpm/
+.build/
+
+# Device diagnostics and generated artifacts
+*.log
+*.log.*
+*.pcap
+*.pcapng
+*.hprof
+*.xcresult/
+*.dSYM/
+*.xcarchive/
+*.xctestrun
+/outputs/
+/logs/
+/scratch/
+/research/
+/Loxis-Watch.zip
+/platform-tools/

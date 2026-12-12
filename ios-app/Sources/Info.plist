@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Loxis</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Loxis File</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.image</string>
+                <string>public.movie</string>
+                <string>public.audio</string>
+                <string>public.item</string>
+                <string>public.data</string>
+                <string>public.content</string>
+            </array>
+        </dict>
+    </array>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$(MARKETING_VERSION)</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.loxis.app.drop</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>loxisdrop</string>
+            </array>
+        </dict>
+    </array>
+    <key>LoxisGitSHA</key>
+    <string>$(LOXIS_GIT_SHA)</string>
+    <key>CFBundleVersion</key>
+    <string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>LSRequiresIPhoneOS</key>
+    <true/>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Loxis uses Bluetooth for a secure connection with your Wear OS watch and proxy network routing.</string>
+    <key>NSBluetoothPeripheralUsageDescription</key>
+    <string>Loxis uses Bluetooth to connect with your Wear OS watch.</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>Loxis reads reminders to sync them with your Wear OS watch.</string>
+    <key>NSRemindersUsageDescription</key>
+    <string>Loxis reads reminders to sync them with your Wear OS watch.</string>
+    <key>NSContactsUsageDescription</key>
+    <string>Loxis syncs iPhone contacts to your Wear OS watch at your request.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Loxis routes TCP and UDP requests from your watch over the iPhone local or cellular network and transfers files over Wi-Fi between iPhone and Wear OS watch.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_loxisdrop._tcp</string>
+        <string>_loxiswatch._tcp</string>
+    </array>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>Loxis saves photos, screenshots, and videos received from your Wear OS watch to your Photo Library.</string>
+    <key>NSHealthShareUsageDescription</key>
+    <string>Loxis reads Health data to prevent duplicate entries while syncing with your Wear OS watch.</string>
+    <key>NSHealthUpdateUsageDescription</key>
+    <string>Loxis writes steps, heart rate, sleep stages, and workouts from your Wear OS watch into Health.</string>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>bluetooth-central</string>
+        <string>bluetooth-peripheral</string>
+        <string>audio</string>
+    </array>
+    <key>UILaunchScreen</key>
+    <dict/>
+    <key>UIFileSharingEnabled</key>
+    <true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationPortraitUpsideDown</string>
+    </array>
+    <key>UISupportedInterfaceOrientations~ipad</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationPortraitUpsideDown</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+</dict>
+</plist>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="gw7_synced_contacts.json" />
+    <exclude domain="file" path="gw7_synced_contacts.json.bak" />
+    <exclude domain="file" path="gw7_synced_contacts.json.new" />
+    <exclude domain="file" path="loxisdrop/watchfs-staging/contacts" />
+</full-backup-content>

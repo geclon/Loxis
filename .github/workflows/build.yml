@@ -1,0 +1,201 @@
+name: Build Loxis
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-latest
+    outputs:
+      wear: ${{ steps.filter.outputs.wear }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check WearOS paths
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "wear=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED=""
+          FALLBACK=0
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+              if ! CHANGED=$(git -c core.quotepath=false diff --name-only HEAD^1 HEAD 2>/dev/null); then
+                FALLBACK=1
+              fi
+            else
+              BASE_REF="$GITHUB_BASE_REF"
+              if ! git rev-parse --verify "origin/$BASE_REF" >/dev/null 2>&1; then
+                git fetch --no-tags origin "$BASE_REF" 2>/dev/null || true
+              fi
+              if git rev-parse --verify "origin/$BASE_REF" >/dev/null 2>&1; then
+                if ! CHANGED=$(git -c core.quotepath=false diff --name-only "origin/$BASE_REF...HEAD" 2>/dev/null); then
+                  FALLBACK=1
+                fi
+              else
+                FALLBACK=1
+              fi
+            fi
+          else
+            BEFORE="${{ github.event.before }}"
+            SHA="${{ github.sha }}"
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              FALLBACK=1
+            elif ! CHANGED=$(git -c core.quotepath=false diff --name-only "$BEFORE" "$SHA" 2>/dev/null); then
+              FALLBACK=1
+            fi
+          fi
+
+          if [ "$FALLBACK" -eq 1 ]; then
+            echo "wear=true" >> "$GITHUB_OUTPUT"
+          elif printf '%s\n' "$CHANGED" | grep -qE '^(wear-app/|tools/|LICENSES/|LICENSE$|THIRD_PARTY_NOTICES\.md$|NOTICE\.md$|\.github/workflows/build\.yml$)'; then
+            echo "wear=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "wear=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-ios:
+    name: Build iOS App (.ipa)
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Confirm Xcode and iPhone SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Run Swift Package tests (if present)
+        run: |
+          if [ -f "ios-app/Package.swift" ]; then
+            echo "Running swift test in ios-app..."
+            cd ios-app && swift test
+          else
+            echo "No Package.swift found, proceeding to XcodeGen."
+          fi
+
+      - name: Install XcodeGen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: |
+          cd ios-app
+          xcodegen generate
+          sed -i '' 's/objectVersion = 77;/objectVersion = 56;/g' Loxis.xcodeproj/project.pbxproj
+
+      - name: Test background audio and diagnostics
+        run: |
+          set -euo pipefail
+          simulator=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for devices in json.load(sys.stdin)["devices"].values() for d in devices if d["name"].startswith("iPhone")))')
+          xcodebuild test -project ios-app/Loxis.xcodeproj -scheme KeepAliveTests \
+            -destination "platform=iOS Simulator,id=$simulator" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
+
+      - name: Build Unsigned iOS App
+        run: |
+          xcodebuild -project ios-app/Loxis.xcodeproj \
+            -scheme Loxis \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios-app/build \
+            LOXIS_GIT_SHA="$(git rev-parse HEAD)" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          APP_PATH=$(find ios-app/build/Build/Products -name "Loxis.app" -type d | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Error: Loxis.app not found in build products"
+            exit 1
+          fi
+          echo "Found app bundle at: $APP_PATH"
+          codesign --force --sign - --entitlements ios-app/Sources/Loxis.entitlements --timestamp=none "$APP_PATH"
+          codesign -d --entitlements :- "$APP_PATH"
+          cp -R "$APP_PATH" Payload/
+          zip -r Loxis.ipa Payload
+
+      - name: Upload iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Loxis-iOS
+          path: Loxis.ipa
+          if-no-files-found: error
+
+  build-wear:
+    name: Build WearOS App (.apk)
+    needs: changes
+    if: needs.changes.outputs.wear == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Accept Android SDK Licenses
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build WearOS App with Gradle
+        run: |
+          cd wear-app
+          gradle testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Locate and Copy APK
+        run: |
+          APK_PATH=$(find wear-app/app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "Error: APK not found in wear-app/app/build/outputs/apk/debug"
+            exit 1
+          fi
+          echo "Found APK at: $APK_PATH"
+          cp "$APK_PATH" Loxis-WearOS.apk
+
+      - name: Package the watch installer for testing
+        run: |
+          set -euo pipefail
+          mkdir -p build-artifacts/watch
+          cp Loxis-WearOS.apk tools/setup-watch.bat tools/install-tools.bat LICENSE NOTICE.md THIRD_PARTY_NOTICES.md build-artifacts/watch/
+          cp -R LICENSES build-artifacts/watch/
+          cd build-artifacts/watch
+          zip -qr ../../Loxis-Watch.zip .
+
+      - name: Upload WearOS APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Loxis-WearOS
+          path: Loxis-WearOS.apk
+          if-no-files-found: error
+
+      - name: Upload watch installer for testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: Loxis-Watch-debug
+          path: Loxis-Watch.zip
+          if-no-files-found: error
