@@ -1,6 +1,5 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-set "adbPath=%~dp0platform-tools\adb.exe"
 set "toolsDir=%~dp0"
 set "watchAddr="
 set "noPause="
@@ -19,15 +18,37 @@ shift
 goto args
 
 :setup
-if exist "%adbPath%" goto apk
-for %%A in (adb.exe) do set "adbPath=%%~$PATH:A"
-if defined adbPath goto apk
-if exist "%toolsDir%install-tools.bat" call "%toolsDir%install-tools.bat" --nopause
 set "adbPath=%toolsDir%platform-tools\adb.exe"
-if not exist "%adbPath%" (
-    echo Could not find Android platform-tools after setup.
-    goto failed
-)
+if exist "%adbPath%" goto checkTools
+for %%A in (adb.exe) do set "adbPath=%%~$PATH:A"
+if defined adbPath goto checkTools
+set "adbPath=%toolsDir%platform-tools\adb.exe"
+echo Downloading Android platform tools from Google to this folder...
+powershell.exe -NoProfile -Command ^
+    "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop';" ^
+    "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12;" ^
+    "$archive = Join-Path $env:toolsDir ('platform-tools-' + [Guid]::NewGuid().ToString('N') + '.zip');" ^
+    "Add-Type -AssemblyName System.IO.Compression.FileSystem;" ^
+    "$staging = $archive + '.unpacked';" ^
+    "try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip' -OutFile $archive; [IO.Compression.ZipFile]::ExtractToDirectory($archive, $staging);" ^
+    "$tools = Join-Path $staging 'platform-tools'; if (!(Test-Path -LiteralPath (Join-Path $tools 'adb.exe'))) { throw 'ADB is missing from the download' };" ^
+    "Copy-Item -LiteralPath $tools -Destination $env:toolsDir -Recurse -Force }" ^
+    "finally { foreach ($file in @($archive, $staging)) { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Recurse -Force } } }"
+if errorlevel 1 goto toolsFailed
+if not exist "%adbPath%" goto toolsFailed
+
+:checkTools
+"%adbPath%" version >nul 2>&1 && goto apk
+
+:toolsFailed
+echo Could not prepare ADB. Check your internet connection and try again.
+echo If needed, download Platform Tools for Windows from Google:
+echo https://developer.android.com/tools/releases/platform-tools
+echo Extract the platform-tools folder beside setup-watch.bat, then press R.
+choice /c RC /n /m "[R]etry or [C]ancel: "
+if errorlevel 2 goto cancelled
+if errorlevel 1 goto setup
+goto cancelled
 
 :apk
 set "apkPath=%toolsDir%Loxis-WearOS.apk"

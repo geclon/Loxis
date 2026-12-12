@@ -49,7 +49,6 @@ Open **Downloads**. Right-click **`Loxis-Watch.zip`** and choose **Extract All �
 ```text
 Loxis-WearOS.apk     The watch app
 setup-watch.bat      The file you run
-install-tools.bat    A helper that setup runs for you
 ```
 
 ### 2. Get your watch ready
@@ -72,7 +71,7 @@ install-tools.bat    A helper that setup runs for you
 
 The script asks before installation. Press **B** for Basic to set up the bridge, Bluetooth, notification posting and background use. Press **F** for Full to also grant the file, media, contact, call log, notification listener, Accessibility and Do Not Disturb permissions above. Press **C** to cancel. Choosing Basic later does not revoke existing grants. Read [what Loxis can access](PRIVACY.md) and continue only if you’re comfortable with this access.
 
-Double-click **`setup-watch.bat`** in the folder you extracted. If Windows hides file endings, look for **setup-watch**. The helper downloads Google’s ADB tool if needed.
+Double-click **`setup-watch.bat`** in the folder you extracted. If Windows hides file endings, look for **setup-watch**. This is the only file you need to run. If your PC needs ADB, the installer downloads it from Google into this folder. If the download fails, check your internet connection and press **R** to retry.
 
 ### 4. Pair your PC and watch
 

@@ -181,7 +181,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build-artifacts/watch
-          cp Loxis-WearOS.apk tools/setup-watch.bat tools/install-tools.bat LICENSE NOTICE.md THIRD_PARTY_NOTICES.md build-artifacts/watch/
+          cp Loxis-WearOS.apk tools/setup-watch.bat LICENSE NOTICE.md THIRD_PARTY_NOTICES.md build-artifacts/watch/
           cp -R LICENSES build-artifacts/watch/
           cd build-artifacts/watch
           zip -qr ../../Loxis-Watch.zip .
