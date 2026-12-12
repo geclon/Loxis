@@ -6,9 +6,9 @@
 }
 :root {
   color-scheme: dark;
-  --ink: #0b0b0c;
+  --ink: #000;
   --text: #f7f7f5;
-  --accent: #f79455;
+  --accent: #89e4cf;
   --muted: #b2b2b5;
   --line: #303032;
   --gap: clamp(54px, 7vw, 108px);
@@ -30,33 +30,32 @@ svg {width: 1.15em; height: 1.15em; fill: none; stroke: currentColor; stroke-wid
 header, footer, nav, .actions {display: flex; align-items: center; justify-content: space-between; gap: 2rem}
 header {min-height: 88px; border-bottom: 1px solid var(--line)}
 .brand, nav a, .cta, .guide, .file, .release {display: inline-flex; align-items: center; justify-content: center; min-height: 44px; gap: .52rem; text-decoration: none}
-.brand {font-size: 1.58rem; font-weight: 650; letter-spacing: -.055em}
-.brand svg {width: 1.24em; height: 1.24em}
+.brand {font-size: 1.58rem; font-weight: 600; letter-spacing: -.04em; gap: 12px}
+.brand img {border: 1px solid #38383a; border-radius: 12px}
 nav, .guide {font-weight: 500; font-size: .96rem; letter-spacing: -.02em}
 nav {color: #cbcbce}
 .github {color: var(--text)}
 .guide svg, nav svg {width: 1em; height: 1em; transition: transform .2s}
 .guide:hover svg, nav a:hover svg {transform: translate(2px,-2px)}
 nav a:hover, .guide:hover {color: var(--accent)}
-.hero {display: grid; grid-template-columns: 54% 46%; align-items: center; padding-block: clamp(36px,4.7vw,76px)}
-.release, .kicker {font-family: "SFMono-Regular", Consolas, monospace; font-size: .8rem; font-weight: 500; letter-spacing: .09em; text-transform: uppercase}
-.release {color: #d5d5d7; gap: .75rem}
-.release span {background: var(--accent); border-radius: 50%; width: .6rem; height: .6rem}
-h1 {font-size: clamp(3.4rem, 6.76vw, 5.7rem); line-height: 1.015; font-weight: 570; letter-spacing: -.074em; margin: 1rem 0 1.55rem}
-h1 span {color: var(--accent)}
+.hero {display: grid; grid-template-columns: 54% 46%; align-items: center; padding-block: clamp(35px,4vw,62px)}
+.kicker {font-family: "SFMono-Regular", Consolas, monospace; font-size: .8rem; font-weight: 500; letter-spacing: .09em; text-transform: uppercase}
+.release {color: #bdbec0; font-weight: 500; letter-spacing: .025em}
+h1 {font-size: clamp(3.4rem, 6.76vw, 5.7rem); line-height: 1.015; font-weight: 570; letter-spacing: -.056em; margin: 1rem 0 1.55rem}
 p {color: var(--muted); letter-spacing: -.012em; max-width: 54ch; text-wrap: pretty}
 .copy p {font-size: clamp(1.07rem,1.44vw,1.23rem); max-width: 42ch; line-height: 1.55}
 .actions {justify-content: start; gap: 1.7rem; margin-top: 2rem; flex-wrap: wrap}
 .cta, .file {border-radius: 100px; padding: .9rem 1.55rem; font-weight: 620; line-height: 1.4; background: var(--accent); color: var(--ink); letter-spacing: -.02em; transition: transform .18s}
 .cta:hover, .file:hover {transform: translateY(-2px)}
 .cta:active, .file:active {transform: scale(.97)}
-.art {width: 100%; aspect-ratio: 1; display: grid; place-items: center; isolation: isolate; overflow: clip}
-.art > * {grid-area: 1/1}
-.art img {display: block; width: 100%; height: auto; transform: rotate(14deg); mix-blend-mode: screen}
-.art {background: var(--ink)}
-.scale {width: 90%; aspect-ratio: 1; border-radius: 50%;
-  background: repeating-conic-gradient(from 0deg,#4d4d50 0 .28deg, transparent .28deg 3deg);
-  mask: radial-gradient(closest-side, transparent 95%, #111 95.3%)}
+.art, .demo a {display: block}
+.art img, .demo img {display: block; width: 100%; height: auto}
+.demo {display: grid; grid-template-columns: 1fr 1fr; gap: 5%}
+.demo article {border-top: 1px solid var(--line); padding-top: 2rem}
+.demo a {width: 94%; margin: auto}
+.demo h3 {margin: 1.4rem 0 .4rem}
+.demo p {max-width: 46ch}
+.guide {border-bottom: 1px solid currentColor; min-height: 0; padding-block: 4px}
 #features {padding: 2.6rem 0 var(--gap); border-top: 1px solid var(--line)}
 .kicker {color: var(--muted)}
 .features {display: grid; grid-template-columns: repeat(2,1fr); column-gap: 8%}
@@ -70,7 +69,7 @@ h3 {font-size: 1.32rem; line-height: 1.4; font-weight: 550; letter-spacing: -.03
 h2:not(.kicker) {font-weight: 560; font-size: clamp(2.6rem,5vw,4.5rem); line-height: 1.06; letter-spacing: -.065em}
 .paper h2 {margin: 1.1rem 0}
 .columns .guide {margin-top: 1.5rem}
-.paper .guide:hover {color: #95461e}
+.paper .guide:hover {color: #235f4e}
 .downloads article {border-bottom: 1px solid var(--line); padding-bottom: 1.7rem; margin-bottom: 1.7rem}
 .downloads article p {margin: .7rem 0 1.2rem}
 .file {background: var(--ink); color: var(--text); padding: .8rem 1.2rem}
@@ -95,14 +94,16 @@ footer {border-top: 1px solid var(--line); padding-block: 2.5rem; flex-wrap: wra
   header .brand {font-size: 1.36rem; gap: .36rem}
   nav {font-size: .9rem; gap: 1rem}
   header nav a:first-child {display: none}
-  .hero, .features, .columns {grid-template-columns: 1fr}
+  .hero, .features, .columns, .demo {grid-template-columns: 1fr}
+  .demo {gap: 2.5rem}
+  .brand img {width: 36px; height: 36px; border-radius: 9px}
   .hero {padding: 32px 0 22px}
   h1 {font-size: clamp(2.6rem,12.15vw,4.55rem); margin: .6rem 0 1.25rem}
   .actions {gap: 1.1rem; margin-top: 1.45rem}
   .cta {padding: .85rem 1.2rem}
-  .guide {font-size: .9rem}
-  .art {max-width: 390px; width: 94%; margin: 1.9rem auto 0}
-  .art img {transform: rotate(10deg) scale(.96)}
+  .guide {font-size: .9rem; min-height: 44px}
+  .art, .demo a {max-width: 410px; width: 100%}
+  .art {margin: 2rem auto 0}
   .features article:nth-child(n+2) {border-top: 1px solid var(--line)}
   .features article {padding-block: 1.5rem}
   .columns {gap: 2rem}

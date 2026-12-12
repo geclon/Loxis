@@ -6,6 +6,8 @@ With Wi-Fi and LTE off on the watch, I can still load a web page through my iPho
 
 **[Website](https://geclon.github.io/Loxis/)** · **[Download the beta](https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.1)** · **[Installation guide](INSTALL.md)** · [Share your test results](https://github.com/geclon/Loxis/issues/1)
 
+![Loxis on iPhone showing the Bluetooth bridge, L Drop and watch controls](docs/screens/iphone.webp)
+
 ## What you need
 
 - A Galaxy Watch running Wear OS with initial setup complete.
@@ -29,6 +31,10 @@ With Wi-Fi and LTE off on the watch, I can still load a web page through my iPho
 - **Native watch apps over Bluetooth.** Compatible Wear OS apps can use your iPhone’s internet connection with Wi-Fi and LTE off on the watch. Try refreshing Samsung Weather or looking up a new place in Google Maps. Each app’s account, location and phone requirements still apply.
 
 You can also use [Apple Shortcuts](INSTALL.md#work-and-sleep) to put the watch on vibrate during work or turn on power saving overnight.
+
+![Galaxy Watch showing the BLE interval, Find watch and clipboard controls](docs/screens/watch.png)
+
+[See L Drop and watch storage](docs/screens/transfer.webp) · [See both devices connected](docs/screens/bridge.webp)
 
 ## Compatibility
 
