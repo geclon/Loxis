@@ -57,7 +57,7 @@ install-tools.bat    A helper that setup runs for you
 1. Connect your watch and PC to the **same trusted Wi-Fi**. Keep the watch awake.
 2. On a Galaxy Watch, open **Settings → About watch → Software information**. Tap **Software version** until the watch says developer mode is on. Skip this step if you already see **Developer options**.
 3. Go back to **Settings → Developer options**. Turn on **ADB debugging** and **Wireless debugging**. These let the PC install the app.
-4. Open **Wireless debugging → Pair new device**. Leave the address and code on screen.
+4. Stay on **Wireless debugging**. If you see your PC under **Paired devices**, you can skip pairing.
 
 [Samsung’s pictures](https://developer.samsung.com/health/sensor/guide/connect-watch.html) can help you find these screens. You can skip the Android Studio steps.
 
@@ -74,15 +74,22 @@ The script asks before installation. Press **B** for Basic to set up the bridge,
 
 Double-click **`setup-watch.bat`** in the folder you extracted. If Windows hides file endings, look for **setup-watch**. The helper downloads Google’s ADB tool if needed.
 
-**The watch shows two different addresses.** The words in angle brackets stand for the numbers on your screen. Type the numbers from your watch, including the colon. Press **Enter** after each answer.
+### 4. Pair your PC and watch
 
-| When the PC asks for… | Look here on your watch | What to enter |
-| --- | --- | --- |
-| 1. Pair new device IP:port | **Pair new device** | `<WATCH_IP>:<PAIR_PORT>` |
-| 2. Pairing code | Stay on that screen | `<PAIRING_CODE>` |
-| 3. Connection IP:port | **Go back one screen** to **Wireless debugging → IP address & port** | `<WATCH_IP>:<CONNECT_PORT>` |
+**Already paired?** Press **Enter** at the first address prompt. Go straight to step 5.
 
-Already paired with this PC? Press **Enter** at the first question and use the address in row 3.
+**First time?** Tap **Pair new device** on your watch and keep that screen open.
+
+1. At **Pairing IP:port**, type the full address, including the colon. It looks like `192.0.2.20:37123`. Press **Enter**.
+2. At **Pairing code**, type the separate **six-digit** code from the same screen. A code can start with zero, like `042681`. Press **Enter**.
+
+Use your watch’s own numbers. In the example, `37123` is the port. If pairing fails, reopen **Pair new device** and enter the new address and code. The installer stays open.
+
+### 5. Connect and install
+
+Go back one screen to **Wireless debugging → IP address & port**. At **Connection IP:port**, enter that whole address, for example `192.0.2.20:40891`. The part after the colon changes. Entering just `40891` won’t work.
+
+If the connection fails, check the address again and retry in the same window. Type **P** to pair again or **Q** to cancel. If installation fails, choose **R** to retry or **A** to enter a new connection address.
 
 Approve the connection on the watch if asked. Wait for **Loxis installation and watch setup finished**. Turn off **Wireless debugging** and **ADB debugging** when you’re done.
 
@@ -140,7 +147,7 @@ For waking up, choose the action that starts with **Disable**. The [Waking Up tr
 | I can’t find SideStore | Open **LiveContainer → Apps** and check the top left. If there’s no SideStore button, check that you installed [LiveContainer + SideStore](https://livecontainer.github.io/docs/installation/lc_sidestore). |
 | Loxis appears only inside LiveContainer | Open **SideStore → My Apps → +** and choose the IPA there. Look for Loxis on the iPhone Home Screen. |
 | The PC can’t connect | Wake the watch. Check the Wi-Fi on both devices. Read **IP address & port** again. The last number can change. |
-| **Loxis setup did not complete** | Read the line just above that message. Fix the problem and run **setup-watch.bat** again. If the PC already paired, skip the pairing code. |
+| **Loxis setup did not complete** | Check that the ZIP is fully extracted and that the APK and both scripts are together. If setup asks for an address again, retry in the same window. |
 | The installer can’t find the app | Extract the ZIP first. Keep `Loxis-WearOS.apk` beside `setup-watch.bat`. |
 | The installer says **Warning** | The feature named in the warning may still need permission. Check **Diagnostics** in Loxis on your watch. |
 | Bluetooth works but the channel is closed | On the watch, open **Loxis → Diagnostics**. Tap **Apply SysProxy** if shown. On the iPhone, tap **Retry SysProxy search** if available. |

@@ -48,25 +48,90 @@ if errorlevel 3 exit /b 1
 if not errorlevel 1 exit /b 1
 set "fullSetup="
 if errorlevel 2 set "fullSetup=1"
-if defined watchAddr goto connect
-echo Enable Wireless debugging on the watch and connect the PC to the same Wi-Fi.
+setlocal EnableDelayedExpansion
 set "pairAddr="
-set /p "pairAddr=Pair new device IP:port (press Enter if already paired): "
-if not defined pairAddr goto address
-setlocal EnableDelayedExpansion
-"!adbPath!" pair "!pairAddr!" || goto failed
-endlocal
-:address
-set /p "watchAddr=Connection IP:port from the main Wireless debugging screen: "
-if not defined watchAddr goto failed
+echo.
+echo Keep the watch awake. Connect it and this PC to the same Wi-Fi.
+echo Watch: Settings ^> Developer options ^> Wireless debugging.
+echo Use the numbers on YOUR watch. The examples below are made up.
+if defined watchAddr goto checkConnection
 
-:connect
-setlocal EnableDelayedExpansion
-"!adbPath!" connect "!watchAddr!" || goto failed
-"!adbPath!" -s "!watchAddr!" get-state || goto failed
-"!adbPath!" -s "!watchAddr!" install -r -t "!apkPath!" || goto failed
+:pair
+echo.
+echo STEP 1 - Has this PC already been paired with your watch?
+echo   YES: Press Enter to skip pairing and go to Step 2.
+echo   NO:  Tap Pair new device on the watch. Keep that screen open.
+echo        Find IP address ^& port. Example: 192.0.2.20:37123
+echo        You will enter the six-digit code separately.
+set "pairAddr="
+set /p "pairAddr=Pairing IP:port [Enter = already paired, Q = cancel]: "
+if not defined pairAddr goto address
+if /i "!pairAddr!"=="Q" goto cancelled
+set "endpoint=!pairAddr!"
+call :validateAddress
+if errorlevel 1 goto pair
+
+:code
+echo.
+echo On the SAME screen, find the six-digit Wi-Fi pairing code.
+echo Example: 042681. The number after the colon is the port.
+set "pairCode="
+set /p "pairCode=Pairing code [6 digits, Enter = new pairing address, Q = cancel]: "
+if not defined pairCode goto pair
+if /i "!pairCode!"=="Q" goto cancelled
+rem Read input as data. Do not put the pairing code on the process command line.
+powershell.exe -NoProfile -Command ^
+    "$code = $env:pairCode; $env:pairCode = $null;" ^
+    "if ($code -notmatch '^[0-9]{6}$') { exit 2 };" ^
+    "$reply = $code | & $env:adbPath pair $env:pairAddr;" ^
+    "if ($LASTEXITCODE -ne 0 -or -not ($reply -match 'Successfully paired')) { exit 1 }"
+set "pairCode="
+if errorlevel 3 goto pairFailed
+if errorlevel 2 (
+    echo Enter exactly six digits, including any zero at the start.
+    echo If you entered a port, look for Wi-Fi pairing code instead.
+    goto code
+)
+if errorlevel 1 goto pairFailed
+echo Paired successfully. You can now leave the pairing screen.
+goto address
+
+:pairFailed
+echo.
+echo Pairing failed. The code may have expired.
+echo Close Pair new device, open it again and use the NEW address and code.
+echo If your PC is already listed under Paired devices, press Enter below.
+goto pair
+
+:address
+echo.
+echo STEP 2 - Connect to your watch
+echo Return to the main Wireless debugging screen. Close Pair new device.
+echo Find IP address ^& port. The port is different from the pairing port.
+echo Example: 192.0.2.20:40891  ^(type the full address, including the colon^).
+set "watchAddr="
+set /p "watchAddr=Connection IP:port [P = pair again, Q = cancel]: "
+if not defined watchAddr goto connectFailed
+if /i "!watchAddr!"=="P" goto pair
+if /i "!watchAddr!"=="Q" goto cancelled
+
+:checkConnection
+set "endpoint=!watchAddr!"
+call :validateAddress
+if errorlevel 1 goto address
+if "!watchAddr!"=="!pairAddr!" (
+    echo That was the pairing address. Go back one screen on the watch.
+    goto address
+)
+echo Connecting... Approve the request on the watch if asked.
+"!adbPath!" connect "!watchAddr!" || goto connectFailed
+rem Some adb versions exit successfully even when connect reports a refusal.
+powershell.exe -NoProfile -Command "$state = & $env:adbPath -s $env:watchAddr get-state; if ($LASTEXITCODE -ne 0 -or $state -ne 'device') { exit 1 }" || goto connectFailed
+echo.
+echo STEP 3 - Installing Loxis. Keep the watch awake.
+"!adbPath!" -s "!watchAddr!" install -r -t "!apkPath!" || goto installFailed
 echo Granting WRITE_SECURE_SETTINGS...
-"!adbPath!" -s "!watchAddr!" shell pm grant com.loxis.wear android.permission.WRITE_SECURE_SETTINGS || goto failed
+"!adbPath!" -s "!watchAddr!" shell pm grant com.loxis.wear android.permission.WRITE_SECURE_SETTINGS || goto grantFailed
 if not defined fullSetup goto background
 echo Granting external storage access...
 "!adbPath!" -s "!watchAddr!" shell appops set com.loxis.wear MANAGE_EXTERNAL_STORAGE allow || echo Warning: could not grant MANAGE_EXTERNAL_STORAGE via appops.
@@ -139,6 +204,47 @@ echo Loxis installation and watch setup finished. Open Loxis on the watch and al
 if not defined noPause pause
 exit /b 0
 
+:validateAddress
+rem Validate both interactive and command-line addresses before calling adb.
+powershell.exe -NoProfile -Command ^
+    "$a = $env:endpoint;" ^
+    "if ($a -match '^[0-9]+$') { Write-Host 'You entered only a number. Copy the full IP address AND port, including the colon.'; exit 1 };" ^
+    "if ($a -notmatch '^((?:[0-9]{1,3}\.){3}[0-9]{1,3}):([0-9]{1,5})$') { Write-Host 'Use four numbers separated by dots, then a colon and the port.'; exit 1 };" ^
+    "$ip = $Matches[1]; $port = [int]$Matches[2];" ^
+    "foreach ($part in $ip.Split('.')) { if ([int]$part -gt 255 -or $part -match '^0[0-9]') { Write-Host 'Check the IP address on your watch.'; exit 1 } };" ^
+    "if ($ip -match '^(0|127)\.' -or [int]$ip.Split('.')[0] -ge 224) { Write-Host 'Use the Wi-Fi IP address of your watch.'; exit 1 };" ^
+    "if ($port -lt 1 -or $port -gt 65535) { Write-Host 'Check the port after the colon.'; exit 1 }; exit 0"
+exit /b %errorlevel%
+
+:connectFailed
+echo.
+echo Could not connect. Wake the watch and check that both devices use the same Wi-Fi.
+echo Read IP address ^& port again. It can change when Wi-Fi reconnects.
+echo If you already paired, just retry Step 2. Otherwise type P.
+goto address
+
+:installFailed
+echo.
+echo Android could not install Loxis. Read the error above.
+echo For INSTALL_FAILED_UPDATE_INCOMPATIBLE, the old app uses another signing key.
+echo Back up your data before removing it. Setup never uninstalls your apps.
+goto retryInstall
+
+:grantFailed
+echo.
+echo Loxis is installed, but the required system permission was not granted.
+echo Check the watch for a permission request and keep debugging enabled.
+
+:retryInstall
+choice /c RAC /n /m "[R]etry on this address, [A]nother address or [C]ancel: "
+if errorlevel 3 goto cancelled
+if errorlevel 2 goto address
+if errorlevel 1 goto checkConnection
+
+:cancelled
+echo Setup cancelled.
+exit /b 1
+
 :invalidArgs
 echo Expected one watch connection address. See --help.
 :failed
@@ -150,5 +256,6 @@ exit /b 1
 echo Usage: setup-watch.bat [IP:port] [--nopause]
 echo Place Loxis-WearOS.apk beside this script. Omit the address for first-time pairing.
 echo For an already paired watch, use the IP:port from the Wireless debugging screen.
+echo Press P at the connection prompt to pair again. Use Q to cancel.
 echo --nopause skips the final pause. Setup always asks you to choose Basic, Full or Cancel.
 exit /b 0
