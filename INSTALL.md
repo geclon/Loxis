@@ -1,8 +1,21 @@
 # Get Loxis on your iPhone and watch
 
-You’ll install two apps, then connect them. Keep this page open on your PC so you can follow along on your phone and watch.
+Keep this page open on your PC so you can follow along on your phone and watch.
 
-[Download](#downloads) · [Install on iPhone](#iphone) · [Install on watch](#watch) · [Connect](#connect) · [Try it](#try-it) · [Get help](#get-help)
+[Before you start](#before-you-start) · [Download](#downloads) · [Install on iPhone](#iphone) · [Install on watch](#watch) · [Connect](#connect) · [Try it](#try-it) · [Get help](#get-help)
+
+## Before you start
+
+**Can you open apps on your watch?** If it’s new or you’ve reset it, complete the watch’s initial setup first. Loxis can’t activate the watch for you.
+
+Next, pair your watch with your **iPhone**. If your watch is already listed under **My Devices** in **Settings → Bluetooth**, [skip to downloads](#downloads).
+
+1. Keep the watch near your iPhone and turn on Bluetooth on both devices.
+2. On your iPhone, open **Settings → Bluetooth**. Tap your watch’s name under **Other Devices**.
+3. If both screens show a code, check that the numbers match. Confirm pairing on both devices.
+4. Once the watch appears under **My Devices**, continue to **Downloads** below.
+
+Later, the installer will ask you to pair the watch with your **Windows PC** over Wi-Fi. This gives the PC permission to install the watch app using ADB. The PC uses a separate code from **Wireless debugging** on the watch.
 
 ## Downloads
 
@@ -17,7 +30,7 @@ You’ll install two apps, then connect them. Keep this page open on your PC so 
 
 **Page empty or only showing Source code?** Wait for the two app files above. **Code → Download ZIP** gives you the developer files.
 
-**Page says 404?** While Loxis is private, sign in to GitHub on both devices with an account that has access.
+**Page says 404?** Open [Loxis Releases](https://github.com/geclon/Loxis/releases) and choose the file again under **Assets**. You can download both files without a GitHub account.
 
 ## iPhone
 
@@ -75,7 +88,7 @@ Double-click **`setup-watch.bat`** in the folder you extracted. If Windows hides
 
 ### 4. Pair your PC and watch
 
-**Already paired?** Press **Enter** at the first address prompt. Go straight to step 5.
+**Is this PC listed under Wireless debugging → Paired devices on the watch?** If so, press **Enter** at the first address prompt and go straight to step 5.
 
 **First time?** Tap **Pair new device** on your watch and keep that screen open.
 
@@ -97,7 +110,7 @@ Approve the connection on the watch if asked. Wait for **Loxis installation and 
 1. Keep your watch near your iPhone. Turn on Bluetooth on both. Keep the iPhone online.
 2. Open **Loxis** on your watch. Allow Bluetooth or **Nearby devices** if asked.
 3. On the iPhone, open **Loxis → Bridge**. Tap **Start bridge**. If you see **Stop bridge**, it’s already running.
-4. Accept the Bluetooth pairing request if it appears. This pairs the watch with your **iPhone**. The earlier code paired it with your **PC**.
+4. If another Bluetooth pairing request appears, check that it’s for your watch and iPhone, then confirm it.
 5. Look for **Channel open** next to **SysProxy** on the iPhone. The watch may take a little longer to show **Connected**.
 
 ## Try it

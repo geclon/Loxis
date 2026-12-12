@@ -4,12 +4,16 @@ I use a Galaxy Watch7 with my iPhone. I built Loxis to get the two working toget
 
 Loxis brings iPhone notifications, calls and music controls to your Wear OS watch. You install it on both devices, then use the watch as usual.
 
-[Download and installation guide](INSTALL.md)
+## Before you start
+
+1. **Finish setting up your watch.** If it’s new or you’ve reset it, follow the setup steps on the watch until you can open its apps. Loxis can’t activate the watch for you.
+2. **Pair the watch with your iPhone.** Turn on Bluetooth on both devices. On your iPhone, open **Settings → Bluetooth**, tap your watch’s name and confirm pairing on both screens. If it’s already paired, skip this step.
+3. **[Download and install Loxis](INSTALL.md).** During installation, you’ll also pair the watch with your Windows PC over Wi-Fi. This separate step lets the PC install the watch app using ADB.
 
 ## What works
 
 - **Messages.** You can reply to iMessages from the watch when the notification has a **Reply** button. Other apps can show alerts without supporting replies.
-- **Calls.** Sync your contacts and recent calls. To talk through the watch, pair it in your iPhone’s Bluetooth settings and turn on **Bluetooth calls** in Loxis.
+- **Calls.** Sync your contacts and recent calls. To talk through the watch, turn on **Bluetooth calls** in Loxis.
 - **Music.** Start a song on your iPhone. You can pause it, skip tracks and change the volume in the watch’s usual music player.
 - **Reminders.** See your synced Apple Reminders in Loxis on the watch.
 - **Files and text.** L Drop transfers photos, videos and files over Wi-Fi or Bluetooth. The clipboard works both ways, so you can copy a long link on your phone and paste it on the watch.
@@ -18,9 +22,9 @@ Loxis brings iPhone notifications, calls and music controls to your Wear OS watc
 
 You can also use [Apple Shortcuts](INSTALL.md#work-and-sleep) to put the watch on vibrate during work or turn on power saving overnight.
 
-## Before you install
+## Compatibility
 
-I’ve tested this beta on a **Galaxy Watch7 running Wear OS 6 and One UI Watch 8**. I haven’t confirmed other models yet. You’ll need to finish the watch’s initial setup before installing Loxis.
+I’ve tested this beta on a **Galaxy Watch7 running Wear OS 6 and One UI Watch 8**. I haven’t confirmed other models yet.
 
 The [guide](INSTALL.md) uses an iPhone running iOS 16 or later, SideStore inside LiveContainer, and a Windows PC. You only need the PC for setup.
 
