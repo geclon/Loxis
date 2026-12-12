@@ -1,6 +1,6 @@
-# Loxis — Galaxy Watch for iPhone
+# Loxis — Galaxy Watch to iPhone Bridge
 
-I built Loxis so I could keep using my Samsung Galaxy Watch7 with my iPhone. It’s a free, open-source pair of apps for iOS and Wear OS.
+Loxis is a free, open-source Wear OS companion for iPhone. I built it so I could keep using my Samsung Galaxy Watch7 with my iPhone.
 
 With Wi-Fi and LTE off on the watch, I can still load a web page through my iPhone over Bluetooth. When an iMessage notification has a **Reply** button, I can answer from my wrist.
 
@@ -26,13 +26,15 @@ With Wi-Fi and LTE off on the watch, I can still load a web page through my iPho
 - **Reminders.** See your synced Apple Reminders in Loxis on the watch.
 - **Files and text.** L Drop transfers photos, videos and files over Wi-Fi or Bluetooth. The clipboard works both ways, so you can copy a long link on your phone and paste it on the watch.
 - **Find my phone or watch.** Make either device ring or vibrate from the other while they’re connected.
-- **Internet.** Your watch can use your iPhone’s connection over Bluetooth, even away from Wi-Fi.
+- **Native watch apps over Bluetooth.** Compatible Wear OS apps can use your iPhone’s internet connection with Wi-Fi and LTE off on the watch. Try refreshing Samsung Weather or looking up a new place in Google Maps. Each app’s account, location and phone requirements still apply.
 
 You can also use [Apple Shortcuts](INSTALL.md#work-and-sleep) to put the watch on vibrate during work or turn on power saving overnight.
 
 ## Compatibility
 
 I’ve tested this beta on a **Galaxy Watch7 running Wear OS 6 and One UI Watch 8**. I haven’t confirmed other models yet.
+
+Loxis doesn’t sync steps, heart rate or sleep to Apple Health.
 
 After Bluetooth reconnects, the watch may get online before you can ring your phone. In testing, Find and Shortcuts sometimes took about a minute to come back.
 
@@ -51,3 +53,5 @@ Loxis may send a song title and artist to iTunes, Deezer or YouTube to find cove
 ## License
 
 Loxis source code is available under the [GNU General Public License v3.0](LICENSE). See [the licensing notice](NOTICE.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
+
+The first public beta predates this change. See the [license at the Beta 1 tag](https://github.com/geclon/Loxis/blob/v1.0.0-beta.1/LICENSE) for that release.

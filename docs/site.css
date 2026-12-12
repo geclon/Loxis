@@ -1,0 +1,121 @@
+@font-face {
+  font-family: Geist;
+  src: url("geist.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  --ink: #0b0b0c;
+  --text: #f7f7f5;
+  --accent: #f79455;
+  --muted: #b2b2b5;
+  --line: #303032;
+  --gap: clamp(54px, 7vw, 108px);
+  font: 16px/1.6 Geist, "Segoe UI", sans-serif;
+  color: var(--text);
+  background: var(--ink);
+  scroll-behavior: smooth;
+}
+* {box-sizing: border-box}
+body, h1, h2, h3, p {margin: 0}
+a {color: inherit; text-underline-offset: .2em}
+a:hover {text-decoration-thickness: 2px}
+a:focus-visible, summary:focus-visible {outline: 3px solid var(--accent); outline-offset: 5px}
+.skip {position: fixed; top: -200px; padding: .8rem; background: var(--text); color: var(--ink); z-index: 2}
+.skip:focus {top: 0}
+.wrap {width: min(88%, 1180px); margin-inline: auto}
+svg {width: 1.15em; height: 1.15em; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round}
+.defs {position: absolute; width: 0; height: 0}
+header, footer, nav, .actions {display: flex; align-items: center; justify-content: space-between; gap: 2rem}
+header {min-height: 88px; border-bottom: 1px solid var(--line)}
+.brand, nav a, .cta, .guide, .file, .release {display: inline-flex; align-items: center; justify-content: center; min-height: 44px; gap: .52rem; text-decoration: none}
+.brand {font-size: 1.58rem; font-weight: 650; letter-spacing: -.055em}
+.brand svg {width: 1.24em; height: 1.24em}
+nav, .guide {font-weight: 500; font-size: .96rem; letter-spacing: -.02em}
+nav {color: #cbcbce}
+.github {color: var(--text)}
+.guide svg, nav svg {width: 1em; height: 1em; transition: transform .2s}
+.guide:hover svg, nav a:hover svg {transform: translate(2px,-2px)}
+nav a:hover, .guide:hover {color: var(--accent)}
+.hero {display: grid; grid-template-columns: 54% 46%; align-items: center; padding-block: clamp(36px,4.7vw,76px)}
+.release, .kicker {font-family: "SFMono-Regular", Consolas, monospace; font-size: .8rem; font-weight: 500; letter-spacing: .09em; text-transform: uppercase}
+.release {color: #d5d5d7; gap: .75rem}
+.release span {background: var(--accent); border-radius: 50%; width: .6rem; height: .6rem}
+h1 {font-size: clamp(3.4rem, 6.76vw, 5.7rem); line-height: 1.015; font-weight: 570; letter-spacing: -.074em; margin: 1rem 0 1.55rem}
+h1 span {color: var(--accent)}
+p {color: var(--muted); letter-spacing: -.012em; max-width: 54ch; text-wrap: pretty}
+.copy p {font-size: clamp(1.07rem,1.44vw,1.23rem); max-width: 42ch; line-height: 1.55}
+.actions {justify-content: start; gap: 1.7rem; margin-top: 2rem; flex-wrap: wrap}
+.cta, .file {border-radius: 100px; padding: .9rem 1.55rem; font-weight: 620; line-height: 1.4; background: var(--accent); color: var(--ink); letter-spacing: -.02em; transition: transform .18s}
+.cta:hover, .file:hover {transform: translateY(-2px)}
+.cta:active, .file:active {transform: scale(.97)}
+.art {width: 100%; aspect-ratio: 1; display: grid; place-items: center; isolation: isolate; overflow: clip}
+.art > * {grid-area: 1/1}
+.art img {display: block; width: 100%; height: auto; transform: rotate(14deg); mix-blend-mode: screen}
+.art {background: var(--ink)}
+.scale {width: 90%; aspect-ratio: 1; border-radius: 50%;
+  background: repeating-conic-gradient(from 0deg,#4d4d50 0 .28deg, transparent .28deg 3deg);
+  mask: radial-gradient(closest-side, transparent 95%, #111 95.3%)}
+#features {padding: 2.6rem 0 var(--gap); border-top: 1px solid var(--line)}
+.kicker {color: var(--muted)}
+.features {display: grid; grid-template-columns: repeat(2,1fr); column-gap: 8%}
+.features article {display: grid; grid-template-columns: 28px auto; column-gap: 1.3rem; padding-block: 2rem}
+.features article:nth-child(n+3) {border-top: 1px solid var(--line)}
+.features svg {width: 1.7rem; height: 1.7rem; color: var(--accent); margin-top: .12rem}
+.features p {grid-column: 2; margin-top: .5rem}
+h3 {font-size: 1.32rem; line-height: 1.4; font-weight: 550; letter-spacing: -.03em}
+.columns {display: grid; grid-template-columns: 40% 52%; gap: 8%; padding-block: var(--gap)}
+.paper {background: var(--text); color: var(--ink); --muted: #464649; --line: #cdcdce}
+h2:not(.kicker) {font-weight: 560; font-size: clamp(2.6rem,5vw,4.5rem); line-height: 1.06; letter-spacing: -.065em}
+.paper h2 {margin: 1.1rem 0}
+.columns .guide {margin-top: 1.5rem}
+.paper .guide:hover {color: #95461e}
+.downloads article {border-bottom: 1px solid var(--line); padding-bottom: 1.7rem; margin-bottom: 1.7rem}
+.downloads article p {margin: .7rem 0 1.2rem}
+.file {background: var(--ink); color: var(--text); padding: .8rem 1.2rem}
+.small, footer p {font-size: .91rem; margin-top: .7rem}
+details {border-top: 1px solid var(--line)}
+details:last-child {border-bottom: 1px solid var(--line)}
+summary {list-style: none; font-size: 1.1rem; padding: 1.25rem 0; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-weight: 500; letter-spacing: -.02em}
+summary::-webkit-details-marker {display: none}
+summary::after {content: "+"; color: var(--accent); font-size: 1.5rem; line-height: 1}
+details[open] summary::after {content: "−"}
+details p {padding-bottom: 1.5rem}
+footer {border-top: 1px solid var(--line); padding-block: 2.5rem; flex-wrap: wrap}
+@media (max-width: 1000px) {
+  .wrap {width: 90%}
+  .actions, nav {gap: 1.2rem}
+  .features {column-gap: 5%}
+  .features article {column-gap: .85rem}
+}
+@media (max-width: 767px) {
+  .wrap {width: min(89%,540px)}
+  header {min-height: 72px; gap: .65rem}
+  header .brand {font-size: 1.36rem; gap: .36rem}
+  nav {font-size: .9rem; gap: 1rem}
+  header nav a:first-child {display: none}
+  .hero, .features, .columns {grid-template-columns: 1fr}
+  .hero {padding: 32px 0 22px}
+  h1 {font-size: clamp(2.6rem,12.15vw,4.55rem); margin: .6rem 0 1.25rem}
+  .actions {gap: 1.1rem; margin-top: 1.45rem}
+  .cta {padding: .85rem 1.2rem}
+  .guide {font-size: .9rem}
+  .art {max-width: 390px; width: 94%; margin: 1.9rem auto 0}
+  .art img {transform: rotate(10deg) scale(.96)}
+  .features article:nth-child(n+2) {border-top: 1px solid var(--line)}
+  .features article {padding-block: 1.5rem}
+  .columns {gap: 2rem}
+  footer, footer nav {gap: 1rem}
+  footer nav {flex-wrap: wrap}
+}
+@media (max-width: 380px) {
+  header nav a:nth-child(3) {display: none}
+  .actions {gap: .8rem}
+  .cta {padding-inline: .95rem}
+  .guide {font-size: .86rem}
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {scroll-behavior: auto}
+  * {transition: none !important}
+}
