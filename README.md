@@ -60,4 +60,4 @@ Loxis may send a song title and artist to iTunes, Deezer or YouTube to find cove
 
 Loxis source code is available under the [GNU General Public License v3.0](LICENSE). See [the licensing notice](NOTICE.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
-The first public beta predates this change. See the [license at the Beta 1 tag](https://github.com/geclon/Loxis/blob/v1.0.0-beta.1/LICENSE) for that release.
+The [Beta 1 source code](https://github.com/geclon/Loxis/tree/v1.0.0-beta.1) is also licensed under [GPL-3.0-only](https://github.com/geclon/Loxis/blob/v1.0.0-beta.1/NOTICE.md).
