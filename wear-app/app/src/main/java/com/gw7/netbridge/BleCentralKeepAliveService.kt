@@ -24,6 +24,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.gw7.netbridge.diagnostics.BleDiagnosticReason
 import com.gw7.netbridge.feature.FeatureChannel
+import com.gw7.netbridge.map.ClassicIphoneLocator
 import java.util.UUID
 
 /**
@@ -159,6 +160,7 @@ class BleCentralKeepAliveService : Service() {
         WearSysProxySettingsEnforcer.setSetupSkipped(this, false)
         featureClients.start { liveService = this }
         hfpCalls.start()
+        ClassicIphoneLocator.startPassiveCarKitSdp(this)
         ensureNotificationChannel()
         Log.i(TAG, "Loxis ${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} git=${BuildConfig.GIT_SHA}")
         linkMonitor.start()
@@ -190,6 +192,7 @@ class BleCentralKeepAliveService : Service() {
         mainHandler.post {
             if (!destroyed) {
                 hfpCalls.refreshSettings()
+                ClassicIphoneLocator.startPassiveCarKitSdp(this)
                 if (action == ACTION_HFP_RECONNECT) hfpCalls.onManualReconnect()
                 bleConnector.connectToCompanion(forceReconnect = forceReconnect)
                 when (action) {
@@ -219,6 +222,7 @@ class BleCentralKeepAliveService : Service() {
             featureClients.unregisterPreferenceListeners()
         }
         bleConnector.destroy()
+        ClassicIphoneLocator.stopPassiveCarKitSdp()
         featureClients.stop()
         classicCoexistence.clear()
         stateMachine.onStopped()

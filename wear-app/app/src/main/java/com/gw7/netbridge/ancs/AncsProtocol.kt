@@ -16,11 +16,13 @@ object AncsProtocol {
     internal const val ACTION_ID_NEGATIVE = 1
     internal const val APP_IDENTIFIER = 0
     internal const val TITLE = 1
+    internal const val SUBTITLE = 2
     internal const val MESSAGE = 3
     internal const val DISPLAY_NAME = 0
-    internal const val DEFAULT_TITLE_LENGTH = 64
-    internal const val DEFAULT_MESSAGE_LENGTH = 256
-    internal val NOTIFICATION_ATTRIBUTE_IDS = listOf(APP_IDENTIFIER, TITLE, MESSAGE)
+    internal const val DEFAULT_TITLE_LENGTH = 256
+    internal const val DEFAULT_SUBTITLE_LENGTH = 256
+    internal const val DEFAULT_MESSAGE_LENGTH = 1024
+    internal val NOTIFICATION_ATTRIBUTE_IDS = listOf(APP_IDENTIFIER, TITLE, SUBTITLE, MESSAGE)
     internal val APP_ATTRIBUTE_IDS = listOf(DISPLAY_NAME)
 }
 
@@ -77,12 +79,14 @@ data class AncsNotificationEvent(
 fun buildGetNotificationAttributesCommand(
     uid: Long,
     maxTitleLength: Int = AncsProtocol.DEFAULT_TITLE_LENGTH,
-    maxMessageLength: Int = AncsProtocol.DEFAULT_MESSAGE_LENGTH
+    maxMessageLength: Int = AncsProtocol.DEFAULT_MESSAGE_LENGTH,
+    maxSubtitleLength: Int = AncsProtocol.DEFAULT_SUBTITLE_LENGTH
 ): ByteArray {
-    checkLengths(maxTitleLength, maxMessageLength)
+    checkLengths(maxTitleLength, maxSubtitleLength, maxMessageLength)
     return notificationPrefix(uid) + byteArrayOf(
         AncsProtocol.APP_IDENTIFIER.toByte(),
         AncsProtocol.TITLE.toByte(), maxTitleLength.toByte(), (maxTitleLength shr 8).toByte(),
+        AncsProtocol.SUBTITLE.toByte(), maxSubtitleLength.toByte(), (maxSubtitleLength shr 8).toByte(),
         AncsProtocol.MESSAGE.toByte(), maxMessageLength.toByte(), (maxMessageLength shr 8).toByte()
     )
 }
@@ -111,8 +115,8 @@ private fun appPrefix(appId: String): ByteArray {
     return byteArrayOf(AncsProtocol.GET_APP_ATTRIBUTES.toByte()) + appId.encodeToByteArray() + 0.toByte()
 }
 
-private fun checkLengths(title: Int, message: Int) {
-    require(title in 0..0xFFFF && message in 0..0xFFFF)
+private fun checkLengths(title: Int, subtitle: Int, message: Int) {
+    require(title in 0..0xFFFF && subtitle in 0..0xFFFF && message in 0..0xFFFF)
 }
 
 private fun Byte.unsigned(): Int = toInt() and 0xFF
@@ -123,7 +127,8 @@ sealed interface ParseResult {
         val uid: Long,
         val appId: String,
         val title: String,
-        val message: String
+        val message: String,
+        val subtitle: String = ""
     ) : ParseResult
     data class AppAttributes(val appId: String, val displayName: String) : ParseResult
     data class Error(val reason: String) : ParseResult
@@ -151,17 +156,23 @@ class AncsDataSourceAssembler {
         uid: Long,
         requestedAttrIds: List<Int>,
         maxTitleLength: Int = AncsProtocol.DEFAULT_TITLE_LENGTH,
-        maxMessageLength: Int = AncsProtocol.DEFAULT_MESSAGE_LENGTH
+        maxMessageLength: Int = AncsProtocol.DEFAULT_MESSAGE_LENGTH,
+        maxSubtitleLength: Int = AncsProtocol.DEFAULT_SUBTITLE_LENGTH
     ) {
-        checkLengths(maxTitleLength, maxMessageLength)
+        checkLengths(maxTitleLength, maxSubtitleLength, maxMessageLength)
         response = Response(
             notificationPrefix(uid),
             checkedIds(requestedAttrIds),
-            mapOf(AncsProtocol.TITLE to maxTitleLength, AncsProtocol.MESSAGE to maxMessageLength)
+            mapOf(
+                AncsProtocol.TITLE to maxTitleLength,
+                AncsProtocol.SUBTITLE to maxSubtitleLength,
+                AncsProtocol.MESSAGE to maxMessageLength
+            )
         ) { fields ->
             ParseResult.NotificationAttributes(
                 uid, fields[AncsProtocol.APP_IDENTIFIER].orEmpty(),
-                fields[AncsProtocol.TITLE].orEmpty(), fields[AncsProtocol.MESSAGE].orEmpty()
+                fields[AncsProtocol.TITLE].orEmpty(), fields[AncsProtocol.MESSAGE].orEmpty(),
+                fields[AncsProtocol.SUBTITLE].orEmpty()
             )
         }
     }

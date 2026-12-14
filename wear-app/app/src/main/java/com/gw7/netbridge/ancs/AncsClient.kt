@@ -655,7 +655,7 @@ internal class AncsClient private constructor(private val context: Context) {
         } else null
         val posted = poster.postOrUpdate(
             request.event, appId, appName, attributes.title, attributes.message, cachedIcon,
-            request.alertOnFirstPost, recipient
+            request.alertOnFirstPost, recipient, subtitle = attributes.subtitle
         )
         _activeNotificationCount.value = poster.activeCount
         if (!posted) {

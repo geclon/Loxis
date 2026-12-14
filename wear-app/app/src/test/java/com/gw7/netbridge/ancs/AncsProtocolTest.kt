@@ -48,11 +48,11 @@ class AncsProtocolTest {
     @Test
     fun encodesNotificationAttributesCommandWithLittleEndianUidAndLimits() {
         assertArrayEquals(
-            bytes(0, 0x78, 0x56, 0x34, 0xF2, 0, 1, 64, 0, 3, 0, 1),
+            bytes(0, 0x78, 0x56, 0x34, 0xF2, 0, 1, 0, 1, 2, 0, 1, 3, 0, 4),
             buildGetNotificationAttributesCommand(0xF2345678L)
         )
         assertArrayEquals(
-            bytes(0, 1, 0, 0, 0, 0, 1, 0x34, 0x12, 3, 0xFF, 0xFF),
+            bytes(0, 1, 0, 0, 0, 0, 1, 0x34, 0x12, 2, 0, 1, 3, 0xFF, 0xFF),
             buildGetNotificationAttributesCommand(1, 0x1234, 0xFFFF)
         )
         assertThrows(IllegalArgumentException::class.java) { buildGetNotificationAttributesCommand(-1) }
@@ -137,6 +137,25 @@ class AncsProtocolTest {
             assembler.feed(byteArrayOf(response.last()))
         )
         assertTrue(assembler.feed(response) is ParseResult.Error)
+    }
+
+    @Test
+    fun acceptsLongCyrillicTitleAndSubtitleAndMessageWithHigherLimits() {
+        val assembler = AncsDataSourceAssembler()
+        val uid = 77L
+        val title = "Я".repeat(60) // 120 UTF-8 bytes (> 64 old limit, <= 256)
+        val subtitle = "Брат"
+        val message = "Ї".repeat(200) // 400 UTF-8 bytes (> 256 old limit, <= 1024)
+        val response = bytes(0, uid.toInt(), 0, 0, 0) +
+            tuple(AncsProtocol.APP_IDENTIFIER, "com.apple.MobileSMS") +
+            tuple(AncsProtocol.TITLE, title) +
+            tuple(AncsProtocol.SUBTITLE, subtitle) +
+            tuple(AncsProtocol.MESSAGE, message)
+        assembler.expectNotificationAttributes(uid, AncsProtocol.NOTIFICATION_ATTRIBUTE_IDS)
+        assertEquals(
+            ParseResult.NotificationAttributes(uid, "com.apple.MobileSMS", title, message, subtitle),
+            assembler.feed(response)
+        )
     }
 
     @Test

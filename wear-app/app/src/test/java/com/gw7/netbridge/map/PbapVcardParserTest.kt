@@ -15,16 +15,16 @@ import org.robolectric.annotation.Config
 @Config(manifest = Config.NONE, sdk = [34])
 class PbapVcardParserTest {
     @Test
-    fun decodesV21QuotedPrintableAndPrefersEmailOverPhone() {
+    fun decodesV21QuotedPrintableAndPrefersMobilePhoneOverEmail() {
         val card = listOf(
             "BEGIN:VCARD", "VERSION:2.1", "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D0=9E=D0=BB=",
             "=D0=B5=D0=BD=D0=B0", "EMAIL;INTERNET:olena@example.com", "TEL;HOME:+1 202 555 0102",
             "item1.TEL;CELL;VOICE:\u202A+1 202 555-0103\u202C", "END:VCARD"
         ).joinToString("\r\n")
-        assertEquals(mapOf("олена" to RecipientHandle.Email("olena@example.com")), PbapClient.parseVcards(card))
+        assertEquals(mapOf("олена" to RecipientHandle.Phone("+12025550103")), PbapClient.parseVcards(card))
         assertEquals(
-            mapOf("олена" to RecipientHandle.Phone("+12025550103")),
-            PbapClient.parseVcards(card.lineSequence().filterNot { it.startsWith("EMAIL") }.joinToString("\r\n"))
+            mapOf("олена" to RecipientHandle.Email("olena@example.com")),
+            PbapClient.parseVcards(card.lineSequence().filterNot { it.contains("TEL") }.joinToString("\r\n"))
         )
     }
 
@@ -43,16 +43,29 @@ class PbapVcardParserTest {
     fun normalizesDirectRecipientHandles() {
         assertEquals(
             RecipientHandle.Phone("+12025550103"),
-            PbapContactStore.resolveDirectHandle("\u202A+1\u00A0202 555-0103\u202C")
+            PbapContactStore.resolveDirectHandle("\u202A+1\u00A0202 555-0103\u202C", "US")
         )
-        assertNull(PbapContactStore.resolveDirectHandle("+123456"))
-        assertNull(PbapContactStore.resolveDirectHandle("025550103"))
+        assertEquals(
+            RecipientHandle.Phone("+12025550103"),
+            PbapContactStore.resolveDirectHandle("(202) 555-0103", "US")
+        )
+        assertNull(PbapContactStore.resolveDirectHandle("+123456", "US"))
+        assertNull(PbapContactStore.resolveDirectHandle("025550103", "US"))
         assertEquals(
             RecipientHandle.Email("name+tag@example.com"),
-            PbapContactStore.resolveDirectHandle("\u2066Name <mailto:name+tag@example.com>\u2069")
+            PbapContactStore.resolveDirectHandle("\u2066Name <mailto:name+tag@example.com>\u2069", "US")
         )
-        assertNull(PbapContactStore.resolveDirectHandle("123456"))
-        assertNull(PbapContactStore.resolveDirectHandle("Ada Lovelace"))
+        assertNull(PbapContactStore.resolveDirectHandle("123456", "US"))
+        assertNull(PbapContactStore.resolveDirectHandle("Ada Lovelace", "US"))
+    }
+
+    @Test
+    fun fallsBackToCleanedLocalNumberInPbapVcardsForUnknownRegion() {
+        val card = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Local Friend\r\nTEL;TYPE=CELL:(050) 123-4567\r\nEND:VCARD\r\n"
+        assertEquals(
+            mapOf("local friend" to RecipientHandle.Phone("0501234567")),
+            PbapClient.parseVcards(card, countryIso = "ZZ")
+        )
     }
 
     @Test

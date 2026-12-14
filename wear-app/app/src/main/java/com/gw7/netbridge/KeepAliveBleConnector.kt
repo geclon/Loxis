@@ -46,6 +46,7 @@ internal class KeepAliveBleConnector(internal val host: BleCentralKeepAliveServi
     fun handleBluetoothOff() {
         host.linkMonitor.releaseRecovery()
         host.hfpCalls.onBluetoothStateChanged(false)
+        com.gw7.netbridge.map.ClassicIphoneLocator.stopPassiveCarKitSdp()
         host.sysProxyRecovery.cancel("bt_off")
         preferHighPriorityScanOnce = false
         cancelPendingRetry()
@@ -62,6 +63,7 @@ internal class KeepAliveBleConnector(internal val host: BleCentralKeepAliveServi
     fun handleBluetoothOn() {
         host.linkMonitor.beginRecovery()
         host.hfpCalls.onBluetoothStateChanged(true)
+        com.gw7.netbridge.map.ClassicIphoneLocator.startPassiveCarKitSdp(host)
         connectToCompanion(forceReconnect = true)
         host.sysProxyRecovery.schedule(SYSPROXY_RECOVERY_START_DELAY_MS, "bt_state_on")
     }

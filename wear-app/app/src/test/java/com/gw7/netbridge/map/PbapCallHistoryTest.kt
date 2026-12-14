@@ -147,4 +147,34 @@ class PbapCallHistoryTest {
         assertEquals(Instant.parse("2026-11-27T10:00:00Z").toEpochMilli(), entries[1].timestampMs)
         assertNull(entries[2].number)
     }
+
+    @Test
+    fun fallsBackToStructuredNWhenFnIsMissingAndPrefersFnOtherwise() {
+        val history = """
+            BEGIN:VCARD
+            VERSION:3.0
+            N:Shevchenko;Taras;Hryhorovych;;
+            TEL:+380501112233
+            X-IRMC-CALL-DATETIME;TYPE=RECEIVED:20261127T090000Z
+            END:VCARD
+            BEGIN:VCARD
+            VERSION:2.1
+            N;ENCODING=QUOTED-PRINTABLE:=D0=9A=D0=BE=D0=B2=D0=B0=D0=BB=D1=8C;=D0=9E=D0=BB=D0=B5=D0=BD=D0=B0;;;
+            FN:Olena Preferred
+            TEL:+380501112244
+            X-IRMC-CALL-DATETIME;TYPE=DIALED:20261127T100000Z
+            END:VCARD
+            BEGIN:VCARD
+            VERSION:3.0
+            N:;;;;
+            TEL:+380501112255
+            X-IRMC-CALL-DATETIME;TYPE=MISSED:20261127T110000Z
+            END:VCARD
+        """.trimIndent()
+        val entries = PbapClient.parseCallHistory(history, ZoneOffset.UTC)
+        assertEquals(3, entries.size)
+        assertEquals("Taras Hryhorovych Shevchenko", entries[0].name)
+        assertEquals("Olena Preferred", entries[1].name)
+        assertNull(entries[2].name)
+    }
 }

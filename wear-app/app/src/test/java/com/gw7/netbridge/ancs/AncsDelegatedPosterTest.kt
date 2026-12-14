@@ -339,12 +339,39 @@ class AncsDelegatedPosterTest {
         assertEquals(listOf("Привіт", "Дякую"), messages(retried).map { it.text.toString() })
     }
 
+    @Test
+    fun hidesReplyActionAndSetsGroupTitleForImessageGroupChatSubtitle() {
+        assertTrue(post(uid = 50, sender = "Сімʼя", subtitle = "Брат", text = "Всім привіт"))
+        val groupNotif = checkNotNull(shadow.delegatedPost).second
+        assertTrue(groupNotif.actions.isNullOrEmpty())
+        assertTrue(groupNotif.extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION))
+        assertEquals("Сімʼя", groupNotif.extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString())
+        val msg = messages(groupNotif).single()
+        assertEquals("Брат", msg.senderPerson?.name?.toString())
+        assertTrue(poster.unresolvedSenders().isEmpty())
+    }
+
+    @Test
+    fun cancelClearsThreadNotificationAndSummaryAcrossPosterRestart() {
+        val threadId = AncsNotificationPoster.threadNotificationId(IMESSAGE, "+12025550103")
+        assertTrue(post(uid = 101))
+        assertTrue(manager.activeNotifications.any { it.tag == TAG && it.id == threadId })
+        assertTrue(manager.activeNotifications.any { it.tag == SUMMARY && it.id == IMESSAGE.hashCode() })
+
+        val restartedPoster = AncsNotificationPoster(context)
+        restartedPoster.cancel(101)
+        assertTrue(Triple(SHELL, TAG, threadId) in shadow.delegatedCancels)
+        assertTrue(Triple(SHELL, SUMMARY, IMESSAGE.hashCode()) in shadow.delegatedCancels)
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
+
     private fun post(
         uid: Long = 42,
         appId: String = IMESSAGE,
         name: String = "Повідомлення",
         sender: String = "+12025550103",
-        text: String = "Привіт"
+        text: String = "Привіт",
+        subtitle: String = ""
     ) = poster.postOrUpdate(
         AncsNotificationEvent(
             AncsEventId.ADDED,
@@ -353,7 +380,7 @@ class AncsDelegatedPosterTest {
             1,
             uid
         ),
-        appId, name, sender, text, null
+        appId, name, sender, text, null, subtitle = subtitle
     )
 
     private fun replyToken(notification: Notification): String {

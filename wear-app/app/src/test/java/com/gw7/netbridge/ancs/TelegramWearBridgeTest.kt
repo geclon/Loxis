@@ -103,10 +103,10 @@ class TelegramWearBridgeTest {
         })
     }
 
-    private fun incoming(uid: Byte, title: String = "Alex", message: String = "See you") {
+    private fun incoming(uid: Byte, title: String = "Alex", message: String = "See you", subtitle: String = "") {
         phone.notify(source, byteArrayOf(0, 0, AncsCategoryId.SOCIAL.id.toByte(), 1, uid, 0, 0, 0))
         phone.notify(data, byteArrayOf(0, uid, 0, 0, 0) +
-            attribute(0, TelegramWearBridge.IOS_BUNDLE) + attribute(1, title) + attribute(3, message))
+            attribute(0, TelegramWearBridge.IOS_BUNDLE) + attribute(1, title) + attribute(2, subtitle) + attribute(3, message))
     }
 
     private fun attribute(id: Byte, text: String): ByteArray {

@@ -27,6 +27,7 @@ import com.gw7.netbridge.feature.FeatureSuite
 import com.gw7.netbridge.map.ImessageReplyReceiver
 import com.gw7.netbridge.map.PbapContactStore
 import com.gw7.netbridge.map.RecipientHandle
+import com.gw7.netbridge.map.detectDefaultCountryIso
 import java.util.UUID
 
 internal class AncsNotificationPoster(
@@ -36,7 +37,7 @@ internal class AncsNotificationPoster(
     data class ReplyTarget(val senderTitle: String, val messageSnippet: String, val recipient: RecipientHandle?)
 
     private data class ThreadKey(val appId: String, val sender: String)
-    private data class Bubble(val uid: Long?, val text: String, val time: Long)
+    private data class Bubble(val uid: Long?, val text: String, val time: Long, val senderName: String = "")
 
     private data class PostedNotification(
         val uid: Long,
@@ -44,6 +45,7 @@ internal class AncsNotificationPoster(
         val appId: String,
         val appName: String,
         val title: String,
+        val subtitle: String = "",
         val message: String,
         val categoryId: Int,
         val channelId: String,
@@ -55,6 +57,7 @@ internal class AncsNotificationPoster(
         val recipient: RecipientHandle?,
         val token: String,
         val thread: ThreadKey?,
+        val isGroupChat: Boolean = false,
         val delegated: Boolean,
         val failure: String?,
         val timestamp: Long
@@ -62,6 +65,9 @@ internal class AncsNotificationPoster(
 
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val activeUids = LinkedHashMap<Long, PostedNotification>()
+    private val mirrorPrefs by lazy { context.getSharedPreferences(MIRROR_PREFS, Context.MODE_PRIVATE) }
+    private val persistedMirror = LinkedHashMap<Long, Pair<Int, String>>()
+    private var mirrorLoaded = false
     private val threads = object : LinkedHashMap<ThreadKey, List<Bubble>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ThreadKey, List<Bubble>>?) = size > 64
     }
@@ -89,17 +95,23 @@ internal class AncsNotificationPoster(
         cachedIcon: Bitmap?,
         alertOnFirstPost: Boolean = event.shouldAlert,
         recipient: RecipientHandle? = null,
-        contactPhoto: Bitmap? = null
+        contactPhoto: Bitmap? = null,
+        subtitle: String = ""
     ): Boolean {
         val uid = event.uid
         val previous = activeUids[uid]
         val preExisting = previous?.preExisting ?: event.eventFlags.has(AncsEventFlags.PRE_EXISTING)
         val isCall = event.categoryId == AncsCategoryId.INCOMING_CALL.id
         val isMessengerApp = !isCall && delegatedChannel(appId) != GENERAL_CHANNEL
+        val isGroupChat = appId == IMESSAGE && subtitle.isNotBlank()
         val senderKey = senderThreadKey(title, appDisplayName, appId, uid)
         val thread = if (isMessengerApp) ThreadKey(appId, senderKey) else null
         val notificationId = if (thread != null) threadNotificationId(appId, senderKey) else uid.toInt()
-        val replyTo = if (appId == IMESSAGE) recipient ?: PbapContactStore.resolveDirectHandle(title) else recipient
+        val replyTo = when {
+            isGroupChat -> null
+            appId == IMESSAGE -> recipient ?: PbapContactStore.resolveDirectHandle(title, detectDefaultCountryIso(context))
+            else -> recipient
+        }
         val resolvedPhoto = contactPhoto
             ?: previous?.takeIf { it.title == title && it.contactPhoto != null }?.contactPhoto
             ?: if (isMessengerApp || isCall) contactPhotoResolver(title, replyTo) else null
@@ -116,6 +128,7 @@ internal class AncsNotificationPoster(
             appId = appId,
             appName = appDisplayName,
             title = title,
+            subtitle = subtitle,
             message = message,
             categoryId = event.categoryId,
             channelId = previous?.channelId ?: if (alertOnFirstPost) ALERTS_CHANNEL else SILENT_CHANNEL,
@@ -128,6 +141,7 @@ internal class AncsNotificationPoster(
             recipient = replyTo,
             token = previousThreadOwner?.takeIf { sameThread }?.token ?: UUID.randomUUID().toString(),
             thread = thread,
+            isGroupChat = isGroupChat,
             delegated = previousThreadOwner?.delegated ?: false,
             failure = previous?.takeIf { sameThread && it.message == message }?.failure,
             timestamp = previous?.timestamp ?: now
@@ -152,6 +166,7 @@ internal class AncsNotificationPoster(
         }
         activeUids.remove(uid)
         activeUids[uid] = updated
+        persistMirrorEntry(uid, notificationId, appId)
         if (previous != null && (previous.appId != appId || previous.delegated != updated.delegated)) {
             updateSummary(previous.appId, previous.delegated)
         }
@@ -161,13 +176,13 @@ internal class AncsNotificationPoster(
 
     @Synchronized
     fun unresolvedSenders(): List<String> = activeUids.values
-        .filter { it.appId == IMESSAGE && it.recipient == null && it.title.isNotBlank() }
+        .filter { it.appId == IMESSAGE && !it.isGroupChat && it.recipient == null && it.title.isNotBlank() }
         .map { it.title }.distinct()
 
     @Synchronized
     fun refreshRecipients(resolve: (String) -> RecipientHandle?) {
         val resolved = unresolvedSenders().associateWith(resolve)
-        updateActive(IMESSAGE, { it.recipient == null && resolved[it.title] != null }) {
+        updateActive(IMESSAGE, { !it.isGroupChat && it.recipient == null && resolved[it.title] != null }) {
             val handle = resolved[it.title]
             it.copy(
                 recipient = handle,
@@ -178,8 +193,8 @@ internal class AncsNotificationPoster(
 
     @Synchronized
     fun replyTarget(uid: Long, token: String): ReplyTarget? {
-        val direct = activeUids[uid]?.takeIf { it.token == token && it.appId == IMESSAGE }
-        val target = direct ?: activeUids.values.lastOrNull { it.token == token && it.appId == IMESSAGE }
+        val direct = activeUids[uid]?.takeIf { it.token == token && it.appId == IMESSAGE && !it.isGroupChat }
+        val target = direct ?: activeUids.values.lastOrNull { it.token == token && it.appId == IMESSAGE && !it.isGroupChat }
         return target?.let { ReplyTarget(it.title, it.message, it.recipient) }
     }
 
@@ -263,15 +278,16 @@ internal class AncsNotificationPoster(
     private fun incomingHistory(uid: Long, posted: PostedNotification): List<Bubble> {
         val thread = posted.thread ?: return emptyList()
         val history = threads[thread].orEmpty()
+        val senderLabel = if (posted.isGroupChat) posted.subtitle else ""
         if (posted.message.isBlank()) return history.filterNot { it.uid == uid }
         if (history.any { it.uid == uid }) {
-            return history.map { if (it.uid == uid) it.copy(text = posted.message) else it }
+            return history.map { if (it.uid == uid) it.copy(text = posted.message, senderName = senderLabel) else it }
         }
         val previous = activeUids[uid]
         if (history.isNotEmpty() && previous?.thread == thread && previous.message == posted.message) {
             return history
         }
-        return (history + Bubble(uid, posted.message, posted.timestamp)).takeLast(maxBubbles(posted.appId))
+        return (history + Bubble(uid, posted.message, posted.timestamp, senderLabel)).takeLast(maxBubbles(posted.appId))
     }
 
     private fun notify(uid: Long, posted: PostedNotification, history: List<Bubble>): PostedNotification? {
@@ -337,6 +353,12 @@ internal class AncsNotificationPoster(
         val appIcon = posted.artwork ?: createMonogramIcon(displayName, posted.appId)
         val avatarOrAppIcon = posted.contactPhoto ?: appIcon
         val senderTitle = posted.title.ifBlank { displayName }
+        val subtitle = posted.subtitle.trim()
+        val contentTitle = if (!posted.isGroupChat && subtitle.isNotBlank() && subtitle != senderTitle) {
+            "$senderTitle · $subtitle"
+        } else {
+            senderTitle
+        }
         val isCall = posted.categoryId == AncsCategoryId.INCOMING_CALL.id
         val locusKey = when {
             isCall -> "${posted.appId}:call:$uid"
@@ -346,7 +368,7 @@ internal class AncsNotificationPoster(
         val builder = Notification.Builder(builderContext, channel)
             .setSmallIcon(smallIcon)
             .setLargeIcon(Icon.createWithBitmap(avatarOrAppIcon))
-            .setContentTitle(senderTitle)
+            .setContentTitle(contentTitle)
             .setContentText(posted.failure ?: posted.message)
             .setGroup(groupKey(posted.appId))
             .setGroupAlertBehavior(
@@ -412,21 +434,32 @@ internal class AncsNotificationPoster(
             "${posted.appId}:${posted.notificationId}"
         }
         val sender = Person.Builder()
-            .setName(senderTitle)
+            .setName(contentTitle)
             .setKey(personKey)
             .setUri("ios://${posted.appId}")
             .setIcon(Icon.createWithBitmap(avatarOrAppIcon))
             .build()
         val style = Notification.MessagingStyle(user)
-            .setGroupConversation(false)
-            .setConversationTitle(null)
+            .setGroupConversation(posted.isGroupChat)
+            .setConversationTitle(if (posted.isGroupChat) senderTitle else null)
         if (posted.thread != null) {
             val effective = history.ifEmpty {
-                listOf(Bubble(uid, posted.message.ifEmpty { senderTitle }, posted.timestamp))
+                listOf(Bubble(uid, posted.message.ifEmpty { senderTitle }, posted.timestamp, if (posted.isGroupChat) subtitle else ""))
             }
             val historyLimit = maxBubbles(posted.appId) - if (posted.failure == null) 0 else 1
             val bubbles = effective.takeLast(historyLimit)
-            bubbles.forEach { style.addMessage(it.text, it.time, if (it.uid == null) null else sender) }
+            bubbles.forEach { bubble ->
+                val bubblePerson = when {
+                    bubble.uid == null -> null
+                    posted.isGroupChat && bubble.senderName.isNotBlank() -> Person.Builder()
+                        .setName(bubble.senderName)
+                        .setKey("${personKey}:${bubble.senderName}")
+                        .setUri("ios://${posted.appId}")
+                        .build()
+                    else -> sender
+                }
+                style.addMessage(bubble.text, bubble.time, bubblePerson)
+            }
             posted.failure?.let {
                 style.addMessage(
                     it,
@@ -440,11 +473,13 @@ internal class AncsNotificationPoster(
                 )
             }
         } else {
-            val body = posted.failure ?: posted.message.ifEmpty { senderTitle }
+            val body = posted.failure ?: posted.message.ifEmpty { contentTitle }
             style.addMessage(body, posted.timestamp, sender)
         }
         builder.setStyle(style)
-        if (posted.appId == IMESSAGE) builder.addAction(replyAction(uid, posted, displayName, channel, delegated))
+        if (posted.appId == IMESSAGE && !posted.isGroupChat) {
+            builder.addAction(replyAction(uid, posted, displayName, channel, delegated))
+        }
         return builder.build()
     }
 
@@ -534,9 +569,10 @@ internal class AncsNotificationPoster(
         }
         val threadEntries = activeUids.entries.filter { it.value.thread == thread }.map { it.key to it.value }
         threadEntries.forEach { (id, _) -> activeUids.remove(id) }
+        removeMirrorEntries(threadEntries.map { it.first })
         threads.remove(thread)
         cancelPostedId(dismissed.notificationId)
-        updateSummary(dismissed.appId, dismissed.delegated)
+        updateSummary(dismissed.appId, dismissed.delegated, cancelledNotificationId = dismissed.notificationId)
         return threadEntries.map { (id, posted) -> id to posted.dismissible }
     }
 
@@ -549,7 +585,44 @@ internal class AncsNotificationPoster(
 
     @Synchronized
     fun cancel(uid: Long) {
-        val removed = activeUids.remove(uid) ?: return
+        ensureMirrorLoaded()
+        val removed = activeUids.remove(uid)
+        if (removed == null) {
+            val stale = persistedMirror[uid]
+            if (stale != null) {
+                removeMirrorEntries(listOf(uid))
+                val (staleNotifId, staleAppId) = stale
+                val notifStillUsed = activeUids.values.any { it.notificationId == staleNotifId } ||
+                    persistedMirror.values.any { it.first == staleNotifId }
+                if (!notifStillUsed) cancelPostedId(staleNotifId)
+                val appStillUsed = activeUids.values.any { it.appId == staleAppId } ||
+                    persistedMirror.values.any { it.second == staleAppId }
+                if (!appStillUsed && visibleGroup(staleAppId).none { it.tag == TAG && it.id != staleNotifId }) {
+                    cancelSummary(staleAppId)
+                }
+            } else {
+                val visibleMatch = try {
+                    manager?.activeNotifications.orEmpty().firstOrNull { it.tag == TAG && it.id == uid.toInt() }
+                } catch (_: SecurityException) {
+                    null
+                }
+                cancelPostedId(uid.toInt())
+                val groupKey = visibleMatch?.notification?.group
+                if (!groupKey.isNullOrBlank() && groupKey.startsWith("ios_app_")) {
+                    val staleAppId = groupKey.removePrefix("ios_app_")
+                    val others = try {
+                        manager?.activeNotifications.orEmpty().any {
+                            it.tag == TAG && it.notification.group == groupKey && it.id != uid.toInt()
+                        }
+                    } catch (_: SecurityException) {
+                        true
+                    }
+                    if (!others) cancelSummary(staleAppId)
+                }
+            }
+            return
+        }
+        removeMirrorEntries(listOf(uid))
         val thread = removed.thread
         if (thread != null) {
             val remainingBubbles = threads[thread].orEmpty().filterNot { it.uid == uid }
@@ -557,31 +630,40 @@ internal class AncsNotificationPoster(
             if (remainingInThread.isNotEmpty()) {
                 threads[thread] = remainingBubbles
                 val latest = remainingInThread.last()
-                if (latest.notificationId in showingIds()) {
-                    notify(latest.uid, latest, remainingBubbles)?.let { activeUids[latest.uid] = it }
+                if (latest.delegated || latest.notificationId in showingIds()) {
+                    notify(latest.uid, latest, remainingBubbles)?.let {
+                        activeUids[latest.uid] = it
+                        persistMirrorEntry(latest.uid, it.notificationId, it.appId)
+                    }
                 }
-                updateSummary(removed.appId, removed.delegated)
+                updateSummary(removed.appId, removed.delegated, cancelledNotificationId = removed.notificationId)
                 return
             }
             threads.remove(thread)
         }
-        cancelPostedId(removed.notificationId)
-        updateSummary(removed.appId, removed.delegated)
+        val notifStillUsed = activeUids.values.any { it.notificationId == removed.notificationId } ||
+            persistedMirror.values.any { it.first == removed.notificationId }
+        if (!notifStillUsed) cancelPostedId(removed.notificationId)
+        updateSummary(removed.appId, removed.delegated, cancelledNotificationId = removed.notificationId)
     }
 
     @Synchronized
     fun cancelAllForSession() {
-        activeUids.values.map { it.notificationId }.distinct().forEach(::cancelPostedId)
-        activeUids.values.map { it.appId }.distinct().forEach(::cancelSummary)
+        ensureMirrorLoaded()
+        val notifIds = (activeUids.values.map { it.notificationId } + persistedMirror.values.map { it.first }).distinct()
+        val appIds = (activeUids.values.map { it.appId } + persistedMirror.values.map { it.second }).distinct()
+        notifIds.forEach(::cancelPostedId)
+        appIds.forEach { cancelSummary(it) }
         activeUids.clear()
         threads.clear()
+        clearMirrorEntries()
     }
 
-    private fun updateSummary(appId: String, delegated: Boolean) {
+    private fun updateSummary(appId: String, delegated: Boolean, cancelledNotificationId: Int? = null) {
         val children = activeUids.values.filter { it.appId == appId }
         if (children.isEmpty()) {
-            // After an upgrade some posted siblings may still await ANCS replay.
-            if (visibleGroup(appId).none { it.tag == TAG }) cancelSummary(appId)
+            // Exclude the just-cancelled id in case manager.activeNotifications lags asynchronously.
+            if (visibleGroup(appId).none { it.tag == TAG && it.id != cancelledNotificationId }) cancelSummary(appId)
             return
         }
         val routed = children.filter { it.delegated == delegated }
@@ -626,13 +708,13 @@ internal class AncsNotificationPoster(
         if (delegated != false) {
             try {
                 manager?.cancelAsPackage(SHELL, SUMMARY_TAG, appId.hashCode())
-            } catch (_: SecurityException) {
+            } catch (_: RuntimeException) {
             }
         }
         if (delegated != true) {
             try {
                 manager?.cancel(SUMMARY_TAG, appId.hashCode())
-            } catch (_: SecurityException) {
+            } catch (_: RuntimeException) {
             }
         }
     }
@@ -687,15 +769,54 @@ internal class AncsNotificationPoster(
     private fun cancelDelegatedId(notificationId: Int) {
         try {
             manager?.cancelAsPackage(SHELL, TAG, notificationId)
-        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
         }
     }
 
     private fun cancelLocalId(notificationId: Int) {
         try {
             manager?.cancel(TAG, notificationId)
-        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
         }
+    }
+
+    private fun ensureMirrorLoaded() {
+        if (mirrorLoaded) return
+        mirrorLoaded = true
+        runCatching {
+            for ((key, raw) in mirrorPrefs.all) {
+                val uid = key.toLongOrNull() ?: continue
+                val str = raw as? String ?: continue
+                val sep = str.indexOf('|')
+                if (sep <= 0) continue
+                val notifId = str.substring(0, sep).toIntOrNull() ?: continue
+                persistedMirror[uid] = notifId to str.substring(sep + 1)
+            }
+        }
+    }
+
+    private fun persistMirrorEntry(uid: Long, notifId: Int, appId: String) {
+        ensureMirrorLoaded()
+        persistedMirror[uid] = notifId to appId
+        runCatching { mirrorPrefs.edit().putString(uid.toString(), "$notifId|$appId").apply() }
+    }
+
+    private fun removeMirrorEntries(uids: Iterable<Long>) {
+        ensureMirrorLoaded()
+        val removed = uids.filter { persistedMirror.remove(it) != null }
+        if (removed.isNotEmpty()) {
+            runCatching {
+                mirrorPrefs.edit().apply {
+                    removed.forEach { remove(it.toString()) }
+                }.apply()
+            }
+        }
+    }
+
+    private fun clearMirrorEntries() {
+        ensureMirrorLoaded()
+        persistedMirror.clear()
+        runCatching { mirrorPrefs.edit().clear().apply() }
     }
 
     private fun ensureChannels(manager: NotificationManager) {
@@ -721,6 +842,7 @@ internal class AncsNotificationPoster(
         private const val TAG = "gw7_ancs"
         private const val SUMMARY_TAG = "gw7_ancs_summary"
         private const val SHELL = "com.android.shell"
+        private const val MIRROR_PREFS = "ancs_mirror_state"
         private const val ALERTS_CHANNEL = "gw7_ancs_alerts"
         private const val SILENT_CHANNEL = "gw7_ancs_silent"
         const val IMESSAGE = "com.apple.MobileSMS"

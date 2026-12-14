@@ -10,9 +10,11 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
+import android.util.Log
 import com.gw7.netbridge.BleCentralKeepAliveService
 import com.gw7.netbridge.CompanionAddressState
 import com.gw7.netbridge.CompanionTargetResolver
+import java.io.Closeable
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.UUID
@@ -25,8 +27,68 @@ import java.util.concurrent.locks.ReentrantLock
 internal object ClassicIphoneLocator {
     val MAP_MSE: UUID = UUID.fromString("00001132-0000-1000-8000-00805f9b34fb")
     val PBAP_PSE: UUID = UUID.fromString("0000112f-0000-1000-8000-00805f9b34fb")
+    val PBAP_PCE: UUID = UUID.fromString("0000112e-0000-1000-8000-00805f9b34fb")
+    val MAP_MNS: UUID = UUID.fromString("00001133-0000-1000-8000-00805f9b34fb")
     val HFP_AG: UUID = UUID.fromString("0000111f-0000-1000-8000-00805f9b34fb")
     private val HFP_HF: UUID = UUID.fromString("0000111e-0000-1000-8000-00805f9b34fb")
+
+    private val carKitRecords: List<Pair<String, UUID>> = listOf(
+        "PBAP PCE" to PBAP_PCE,
+        "MAP MNS" to MAP_MNS
+    )
+
+    internal class PassiveSdpRegistrar(
+        private val records: List<Pair<String, UUID>> = carKitRecords
+    ) {
+        private val lock = Any()
+        private val sockets = LinkedHashMap<UUID, Closeable>()
+
+        val activeCount: Int
+            get() = synchronized(lock) { sockets.size }
+
+        fun start(openRecord: (String, UUID) -> Closeable?) {
+            synchronized(lock) {
+                for ((name, uuid) in records) {
+                    if (sockets.containsKey(uuid)) continue
+                    val handle = try {
+                        openRecord(name, uuid)
+                    } catch (e: IOException) {
+                        Log.w("ClassicIphoneLocator", "SDP listen failed for $name ($uuid): ${e.message}")
+                        null
+                    } catch (e: SecurityException) {
+                        Log.w("ClassicIphoneLocator", "SDP listen denied for $name ($uuid): ${e.message}")
+                        null
+                    }
+                    if (handle != null) {
+                        sockets[uuid] = handle
+                        Log.i("ClassicIphoneLocator", "Published passive Car-Kit SDP record: $name ($uuid)")
+                    }
+                }
+            }
+        }
+
+        fun stop() {
+            synchronized(lock) {
+                for (handle in sockets.values) {
+                    runCatching { handle.close() }
+                }
+                sockets.clear()
+            }
+        }
+    }
+
+    private val passiveSdp = PassiveSdpRegistrar()
+
+    fun startPassiveCarKitSdp(context: Context) {
+        if (!canConnect(context)) return
+        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return
+        if (!adapter.isEnabled) return
+        passiveSdp.start { name, uuid -> adapter.listenUsingRfcommWithServiceRecord(name, uuid) }
+    }
+
+    fun stopPassiveCarKitSdp() {
+        passiveSdp.stop()
+    }
 
     private val sessionLock = ReentrantLock()
     private val timeouts = ScheduledThreadPoolExecutor(1) { task ->

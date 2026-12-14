@@ -8,6 +8,9 @@ import com.gw7.netbridge.CompanionAddressState.Missing
 import com.gw7.netbridge.CompanionAddressState.Unreadable
 import com.gw7.netbridge.GlobalSettingsStore
 import com.gw7.netbridge.WearSysProxySettingsEnforcer
+import java.io.Closeable
+import java.io.IOException
+import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -77,6 +80,39 @@ class ClassicIphoneLocatorTest {
         assertEquals(Unreadable, companionAddress)
         assertNull(WearSysProxySettingsEnforcer.readCompanionAddressRaw(store))
         assertNull(ClassicIphoneLocator.findHfp(setOf(secondPhone), null, companionAddress, secondPhone))
+    }
+
+    @Test
+    fun passiveCarKitSdpPublishesPbapPceAndMapMnsIdempotentlyAndClosesOnStop() {
+        val opened = mutableListOf<Pair<String, UUID>>()
+        var closed = 0
+        var failMap = true
+        val registrar = ClassicIphoneLocator.PassiveSdpRegistrar()
+
+        registrar.start { name, uuid ->
+            opened += name to uuid
+            if (uuid == ClassicIphoneLocator.MAP_MNS && failMap) {
+                throw IOException("SDP busy")
+            }
+            Closeable { closed++ }
+        }
+        assertEquals(1, registrar.activeCount)
+        assertEquals(
+            listOf("PBAP PCE" to ClassicIphoneLocator.PBAP_PCE, "MAP MNS" to ClassicIphoneLocator.MAP_MNS),
+            opened
+        )
+
+        failMap = false
+        registrar.start { name, uuid ->
+            opened += name to uuid
+            Closeable { closed++ }
+        }
+        assertEquals(2, registrar.activeCount)
+        assertEquals(3, opened.size)
+
+        registrar.stop()
+        assertEquals(0, registrar.activeCount)
+        assertEquals(2, closed)
     }
 
     private fun device(address: String, type: Int, advertisesHfp: Boolean = false): BluetoothDevice {

@@ -66,9 +66,10 @@ internal object PbapClient {
         if (device == null) throw IOException("No bonded iPhone available for Bluetooth")
         val address = device.address.uppercase()
         return try {
+            val countryIso = detectDefaultCountryIso(app)
             coalescePull(address, retryScreenOff = !requireInteractive) {
                 val phonebook = pullPhonebook(app, device, address, "telecom/pb.vcf", -1, timeoutMs, ::checkInteractive)
-                withContext(Dispatchers.Default) { parseVcards(phonebook.decodeToString()) }
+                withContext(Dispatchers.Default) { parseVcards(phonebook.decodeToString(), countryIso) }
             }
         } catch (_: ScreenOff) {
             null
@@ -243,7 +244,8 @@ internal object PbapClient {
     ): List<CallHistoryEntry> =
         buildList {
             var inCard = false
-            var name: String? = null
+            var fullName: String? = null
+            var structuredName: String? = null
             var number: String? = null
             var date: Long? = null
             var kind: CallKind? = null
@@ -253,7 +255,8 @@ internal object PbapClient {
                 var value = line.substringAfter(':', "")
                 if (field == "BEGIN" && value.equals("VCARD", true)) {
                     inCard = true
-                    name = null
+                    fullName = null
+                    structuredName = null
                     number = null
                     date = null
                     kind = null
@@ -262,7 +265,17 @@ internal object PbapClient {
                 if (!inCard) continue
                 if (key.contains("ENCODING=QUOTED-PRINTABLE", true)) value = decodeQuotedPrintable(value)
                 when (field) {
-                    "FN" -> name = unescape(value).trim().takeIf(String::isNotEmpty)
+                    "FN" -> fullName = unescape(value).trim().takeIf(String::isNotEmpty)
+                    "N" -> {
+                        val parts = splitVcard(value, ';')
+                        val family = parts.getOrNull(0)?.trim().orEmpty()
+                        val given = parts.getOrNull(1)?.trim().orEmpty()
+                        val middle = parts.getOrNull(2)?.trim().orEmpty()
+                        structuredName = listOf(given, middle, family)
+                            .filter(String::isNotBlank)
+                            .joinToString(" ")
+                            .takeIf(String::isNotEmpty)
+                    }
                     "TEL" -> if (number == null) {
                         number = unescape(value).trim().removePrefix("tel:").takeIf(String::isNotEmpty)
                     }
@@ -283,7 +296,7 @@ internal object PbapClient {
                         inCard = false
                         val timestamp = date ?: continue
                         val direction = kind ?: defaultKind ?: continue
-                        add(CallHistoryEntry(timestamp, direction, name, number))
+                        add(CallHistoryEntry(timestamp, direction, fullName ?: structuredName, number))
                     }
                 }
             }
@@ -317,7 +330,10 @@ internal object PbapClient {
     private const val DEFAULT_TIMEOUT_MS = 30_000L
     private const val CALL_HISTORY_LIMIT = 50
 
-    fun parseVcards(vcfText: String): Map<String, RecipientHandle> {
+    fun parseVcards(
+        vcfText: String,
+        countryIso: String? = detectDefaultCountryIso()
+    ): Map<String, RecipientHandle> {
         val contacts = mutableMapOf<String, RecipientHandle>()
         val ambiguous = mutableSetOf<String>()
         val names = mutableSetOf<String>()
@@ -352,10 +368,16 @@ internal object PbapClient {
                 "NICKNAME" -> names += splitVcard(value, ',')
                 "TEL", "EMAIL" -> {
                     val address = unescape(value)
-                    val handle = PbapContactStore.resolveDirectHandle(address)
+                    val handle = if (field == "EMAIL") {
+                        validEmail(address)
+                    } else {
+                        normalizePbapPhone(address, countryIso)?.let { RecipientHandle.Phone(it) }
+                    }
                     val candidateRank = when {
-                        field == "EMAIL" && handle is RecipientHandle.Email -> 3
-                        field == "TEL" && handle is RecipientHandle.Phone -> if (mobileType.containsMatchIn(key)) 2 else 1
+                        field == "TEL" && handle is RecipientHandle.Phone && handle.number.startsWith('+') ->
+                            if (mobileType.containsMatchIn(key)) 4 else 3
+                        field == "TEL" && handle is RecipientHandle.Phone -> 2
+                        field == "EMAIL" && handle is RecipientHandle.Email -> 1
                         else -> 0
                     }
                     if (candidateRank > rank) {

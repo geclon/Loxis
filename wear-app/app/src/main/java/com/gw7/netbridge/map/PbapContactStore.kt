@@ -37,7 +37,7 @@ internal class PbapContactStore(private val context: Context) {
     }
 
     fun cachedRecipient(rawTitle: String, phoneAddress: String?): RecipientHandle? =
-        resolveDirectHandle(rawTitle)
+        resolveDirectHandle(rawTitle, detectDefaultCountryIso(context))
             ?: snapshot.takeIf { it.phoneAddress == phoneAddress }?.contacts?.get(normalizeName(rawTitle))
 
     fun resolveRecipient(rawTitle: String, phoneAddress: String? = null): RecipientHandle? {
@@ -69,9 +69,14 @@ internal class PbapContactStore(private val context: Context) {
             val json = JSONObject(file.readFully().decodeToString())
             if (json.optInt("version") != CACHE_VERSION) return
             val entries = json.getJSONObject("contacts")
+            val countryIso = detectDefaultCountryIso(context)
             val contacts = buildMap {
                 for (name in entries.keys()) {
-                    resolveDirectHandle(entries.getString(name))?.let { put(name, it) }
+                    val rawValue = entries.getString(name)
+                    val handle = validEmail(rawValue) ?: normalizePbapPhone(rawValue, countryIso)?.let {
+                        RecipientHandle.Phone(it)
+                    }
+                    handle?.let { put(name, it) }
                 }
             }
             snapshot = Snapshot(
@@ -130,11 +135,18 @@ internal class PbapContactStore(private val context: Context) {
                     uri, arrayOf(data, type, contactId), "$name = ? COLLATE NOCASE", arrayOf(title), null
                 )?.use { cursor ->
                     while (cursor.moveToNext()) {
-                        val handle = cursor.getString(0)?.let(::resolveDirectHandle) ?: continue
+                        val raw = cursor.getString(0) ?: continue
+                        val countryIso = detectDefaultCountryIso(context)
+                        val handle = validEmail(raw) ?: normalizePbapPhone(raw, countryIso)?.let {
+                            RecipientHandle.Phone(it)
+                        } ?: continue
                         val rank = when (handle) {
-                            is RecipientHandle.Email -> 3
-                            is RecipientHandle.Phone ->
-                                if (cursor.getInt(1) == ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE) 2 else 1
+                            is RecipientHandle.Phone -> when {
+                                handle.number.startsWith('+') && cursor.getInt(1) == ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE -> 4
+                                handle.number.startsWith('+') -> 3
+                                else -> 2
+                            }
+                            is RecipientHandle.Email -> 1
                         }
                         ids += cursor.getLong(2)
                         if (rank > bestRank) {
@@ -165,7 +177,10 @@ internal class PbapContactStore(private val context: Context) {
         synchronized(this) {
             if (photoCache.containsKey(key)) return photoCache[key]
         }
-        val bitmap = queryAndroidContactPhoto(cleanTitle(rawTitle), recipient ?: resolveDirectHandle(rawTitle))
+        val bitmap = queryAndroidContactPhoto(
+            cleanTitle(rawTitle),
+            recipient ?: resolveDirectHandle(rawTitle, detectDefaultCountryIso(context))
+        )
         synchronized(this) {
             if (bitmap != null) photoCache[key] = bitmap
         }
@@ -228,14 +243,17 @@ internal class PbapContactStore(private val context: Context) {
 
     companion object {
         private const val TAG = "GW7Pbap"
-        // Older snapshots stored phone numbers even for contacts with a valid email address.
-        private const val CACHE_VERSION = 2
+        // Bump cache version to invalidate snapshots that ranked contact EMAIL over TEL.
+        private const val CACHE_VERSION = 3
         private const val CACHE_LIFETIME_MS = 24 * 60 * 60 * 1000L
         private val formatting = Regex("[\u202A-\u202E\u2066-\u2069\u200E\u200F\uFEFF]")
         private val spaces = Regex("\\s+")
 
-        fun resolveDirectHandle(rawTitle: String): RecipientHandle? =
-            validEmail(rawTitle) ?: normalizeE164(rawTitle)?.let { RecipientHandle.Phone(it) }
+        fun resolveDirectHandle(
+            rawTitle: String,
+            countryIso: String? = detectDefaultCountryIso()
+        ): RecipientHandle? =
+            validEmail(rawTitle) ?: normalizeE164(rawTitle, countryIso)?.let { RecipientHandle.Phone(it) }
 
         fun normalizeName(value: String): String = cleanTitle(value).replace(spaces, " ").lowercase(Locale.ROOT)
 

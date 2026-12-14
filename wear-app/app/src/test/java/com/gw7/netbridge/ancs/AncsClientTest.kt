@@ -276,11 +276,11 @@ class AncsClientTest {
     private fun modify(uid: Byte) =
         phone.notify(source, byteArrayOf(1, 0, 0, 1, uid, 0, 0, 0))
 
-    private fun response(uid: Byte, appId: String = "", title: String = "t", message: String = "m"): ByteArray {
+    private fun response(uid: Byte, appId: String = "", title: String = "t", message: String = "m", subtitle: String = ""): ByteArray {
         fun attribute(id: Byte, value: String): ByteArray {
             val bytes = value.encodeToByteArray()
             return byteArrayOf(id, bytes.size.toByte(), (bytes.size shr 8).toByte()) + bytes
         }
-        return byteArrayOf(0, uid, 0, 0, 0) + attribute(0, appId) + attribute(1, title) + attribute(3, message)
+        return byteArrayOf(0, uid, 0, 0, 0) + attribute(0, appId) + attribute(1, title) + attribute(2, subtitle) + attribute(3, message)
     }
 }

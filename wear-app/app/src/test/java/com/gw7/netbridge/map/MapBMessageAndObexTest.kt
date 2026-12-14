@@ -82,22 +82,47 @@ class MapBMessageAndObexTest {
             }
             assertTrue(next.isSuccess)
             assertEquals(2, pushes.get())
+
+            val prePutActionId = UUID.randomUUID().toString()
+            val prePutAttempts = AtomicInteger()
+            val prePutFailure = IOException("RFCOMM connect failed before PUT")
+            val firstAttempt = MapMasClient.oncePerReplyTracked(prePutActionId) { _ ->
+                prePutAttempts.incrementAndGet()
+                Result.failure(prePutFailure)
+            }
+            assertEquals(prePutFailure, firstAttempt.exceptionOrNull())
+            val retryAttempt = MapMasClient.oncePerReplyTracked(prePutActionId) { markPut ->
+                markPut()
+                prePutAttempts.incrementAndGet()
+                Result.success(Unit)
+            }
+            assertTrue(retryAttempt.isSuccess)
+            assertEquals(2, prePutAttempts.get())
         }
     }
 
     @Test
-    fun normalizesUkrainianNumbersAndRejectsInvalidRecipientsBeforePut() {
-        assertEquals("+380300000000", normalizeE164("030 000-00-00"))
-        assertEquals("+380300000000", normalizeE164("\u200E380 [30] 000.00.00"))
-        assertEquals("+12025550123", normalizeE164("+1 (202) 555–0123"))
-        assertEquals("+12025550123", normalizeE164("\u2066TeL: 00 1 (202) 555–0123\u2069"))
-        assertNull(normalizeE164("300000000"))
-        assertNull(normalizeE164("12025550123"))
-        assertNull(normalizeE164("0201234567"))
-        assertNull(normalizeE164("380201234567"))
-        assertNull(normalizeE164("+123456"))
-        assertNull(normalizeE164("+0123456789"))
-        assertNull(normalizeE164("+1234567890123456"))
+    fun normalizesInternationalAndLocalNumbersAndRejectsInvalidRecipientsBeforePut() {
+        assertEquals("+380300000000", normalizeE164("030 000-00-00", countryIso = "UA"))
+        assertEquals("+380300000000", normalizeE164("\u200E380 [30] 000.00.00", countryIso = "UA"))
+        assertEquals("+12025550123", normalizeE164("+1 (202) 555–0123", countryIso = "UA"))
+        assertEquals("+12025550123", normalizeE164("\u2066TeL: 00 1 (202) 555–0123\u2069", countryIso = "UA"))
+        assertEquals("+12025550123", normalizeE164("(202) 555-0123", countryIso = "US"))
+        assertEquals("+12025550123", normalizeE164("12025550123", countryIso = "US"))
+        assertEquals("+12025550123", normalizeE164("011 1 202 555 0123", countryIso = "US"))
+        assertEquals("+4915123456789", normalizeE164("0151 23456789", countryIso = "DE"))
+        assertEquals("+48501234567", normalizeE164("501 234 567", countryIso = "PL"))
+        assertEquals("+447911123456", normalizeE164("07911 123456", countryIso = "GB"))
+        assertEquals("+971501234567", normalizeE164("050 123 4567", countryIso = "AE"))
+        assertEquals("+380300000000", normalizeE164("380300000000", countryIso = "US"))
+        assertEquals("0501234567", normalizePbapPhone("050 123 4567", countryIso = "ZZ"))
+        assertNull(normalizeE164("300000000", countryIso = "UA"))
+        assertNull(normalizeE164("12025550123", countryIso = "UA"))
+        assertNull(normalizeE164("0201234567", countryIso = "UA"))
+        assertNull(normalizeE164("380201234567", countryIso = "UA"))
+        assertNull(normalizeE164("+123456", countryIso = "US"))
+        assertNull(normalizeE164("+0123456789", countryIso = "US"))
+        assertNull(normalizeE164("+1234567890123456", countryIso = "US"))
         val invalid = RecipientHandle.Phone("MAMA")
         assertThrows(IllegalArgumentException::class.java) { MapMasClient.buildBMessage(invalid, "Hi") }
         assertThrows(IllegalArgumentException::class.java) {
@@ -141,7 +166,8 @@ class MapBMessageAndObexTest {
         val client = ObexClient(ByteArrayInputStream(responses), output)
         client.connect(ByteArray(16))
         MapMasClient.pushInSession(
-            client, RecipientHandle.Phone("030 000-00-00"), "Hi", "mama", "tea & cake after dinner tomorrow?"
+            client, RecipientHandle.Phone("030 000-00-00"), "Hi", "mama", "tea & cake after dinner tomorrow?",
+            countryIso = "UA"
         )
 
         val wire = DataInputStream(ByteArrayInputStream(output.toByteArray()))
@@ -160,8 +186,8 @@ class MapBMessageAndObexTest {
         )
         for (folder in listOf("", "telecom", "msg", "outbox")) assertArrayEquals(path(folder), read(0x85))
         val payload = read(0x82).decodeToString()
-        assertTrue(payload.contains("\r\nEMAIL:mama@example.com\r\n"))
-        assertFalse(payload.contains("TEL:"))
+        assertTrue(payload.contains("\r\nTEL:+380300000000\r\n"))
+        assertFalse(payload.contains("EMAIL:"))
         assertEquals(0, wire.available())
     }
 
@@ -255,8 +281,62 @@ class MapBMessageAndObexTest {
         val responses = connectResponse() + paths(3) + packet(0xC4) + paths(4) + packet(0xA0)
         val client = ObexClient(ByteArrayInputStream(responses), output)
         client.connect(ByteArray(16))
-        MapMasClient.pushInSession(client, RecipientHandle.Phone("030 000-00-00"), "Hi", "mama", null)
+        MapMasClient.pushInSession(
+            client, RecipientHandle.Phone("030 000-00-00"), "Hi", "mama", null, countryIso = "UA"
+        )
         assertTrue(output.toByteArray().decodeToString().contains("\r\nTEL:+380300000000\r\n"))
+    }
+
+    @Test
+    fun prefersOriginatorOrCachedE164OverLocalInboxFallbackWhenLocaleDiffers() {
+        val listing = """
+            <?xml version="1.0"?>
+            <MAP-msg-listing version="1.0">
+              <msg handle="11" datetime="20261020T130000" sender_name="Mama" sender_addressing="0300000000"/>
+            </MAP-msg-listing>
+        """.trimIndent()
+        val messageWithEmail = """
+            BEGIN:BMSG
+            BEGIN:VCARD
+            TEL:0300000000
+            EMAIL:mama@icloud.com
+            END:VCARD
+            BEGIN:BENV
+        """.trimIndent()
+        val emailOut = ByteArrayOutputStream()
+        val emailClient = ObexClient(
+            ByteArrayInputStream(
+                connectResponse() + paths(3) + responseBody(listing) + paths(1) +
+                    responseBody(messageWithEmail) + paths(4) + packet(0xA0)
+            ),
+            emailOut
+        )
+        emailClient.connect(ByteArray(16))
+        MapMasClient.pushInSession(
+            emailClient, RecipientHandle.Phone("+380300000000"), "Hi", "mama", null, countryIso = "US"
+        )
+        assertTrue(emailOut.toByteArray().decodeToString().contains("\r\nEMAIL:mama@icloud.com\r\n"))
+
+        val messageWithoutStrict = """
+            BEGIN:BMSG
+            BEGIN:VCARD
+            TEL:0300000000
+            END:VCARD
+            BEGIN:BENV
+        """.trimIndent()
+        val cachedOut = ByteArrayOutputStream()
+        val cachedClient = ObexClient(
+            ByteArrayInputStream(
+                connectResponse() + paths(3) + responseBody(listing) + paths(1) +
+                    responseBody(messageWithoutStrict) + paths(4) + packet(0xA0)
+            ),
+            cachedOut
+        )
+        cachedClient.connect(ByteArray(16))
+        MapMasClient.pushInSession(
+            cachedClient, RecipientHandle.Phone("+380300000000"), "Hi", "mama", null, countryIso = "US"
+        )
+        assertTrue(cachedOut.toByteArray().decodeToString().contains("\r\nTEL:+380300000000\r\n"))
     }
 
     @Test
