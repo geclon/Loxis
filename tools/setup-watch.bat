@@ -1,15 +1,34 @@
 @echo off
+chcp 65001 >nul
 setlocal EnableExtensions DisableDelayedExpansion
+title Loxis — Watch Setup
 set "toolsDir=%~dp0"
+set "selfBat=%~f0"
+set "LOXIS_SETUP_REV=11"
+set "checkOnly="
+set "repairOnly="
 set "watchAddr="
 set "noPause="
+set "skipUpdateCheck="
+if /i "%LOXIS_SKIP_UPDATE_CHECK%"=="1" set "skipUpdateCheck=1"
+
+call :initUi
+
 :args
-if "%~1"=="" goto setup
+if "%~1"=="" goto startUi
 if /i "%~1"=="--help" goto help
 if /i "%~1"=="-h" goto help
-if "%~1"=="/?" goto help
+if /i "%~1"=="/?" goto help
 if /i "%~1"=="--nopause" (
     set "noPause=1"
+) else if /i "%~1"=="--repair" (
+    set "repairOnly=1"
+    set "skipUpdateCheck=1"
+) else if /i "%~1"=="--check" (
+    set "checkOnly=1"
+    set "skipUpdateCheck=1"
+) else if /i "%~1"=="--skip-update-check" (
+    set "skipUpdateCheck=1"
 ) else (
     if defined watchAddr goto invalidArgs
     set "watchAddr=%~1"
@@ -17,13 +36,34 @@ if /i "%~1"=="--nopause" (
 shift
 goto args
 
+:startUi
+call :banner
+set "runId="
+for /f "delims=" %%G in ('powershell.exe -NoProfile -Command "[guid]::NewGuid().ToString('N')"') do set "runId=%%G"
+if not defined runId goto failed
+if defined checkOnly if defined repairOnly goto invalidArgs
+if defined checkOnly goto setup
+if defined repairOnly goto setup
+if exist "%toolsDir%Loxis-WearOS.apk" goto setup
+echo   %M2%[R] Repair SysProxy%RST%  Runtime 3 + Force BLE 1, no APK needed
+echo   %DIM%[I] Install or update Loxis    [C] Cancel%RST%
+choice /c RIC /n /m "  Choose [R]epair, [I]nstall or [C]ancel: "
+if errorlevel 3 goto cancelled
+if not errorlevel 1 goto cancelled
+if not errorlevel 2 set "repairOnly=1"
+
 :setup
+if defined checkOnly (
+    call :step "1/2" "Connection check only - no installation"
+) else (
+    if defined repairOnly (call :step "1/3" "Preparing ADB for SysProxy Repair") else call :step "1/5" "Preparing Tools and GitHub Releases"
+)
 set "adbPath=%toolsDir%platform-tools\adb.exe"
 if exist "%adbPath%" goto checkTools
 for %%A in (adb.exe) do set "adbPath=%%~$PATH:A"
 if defined adbPath goto checkTools
 set "adbPath=%toolsDir%platform-tools\adb.exe"
-echo Downloading Android platform tools from Google to this folder...
+echo   %DIM%Downloading Android platform-tools from Google...%RST%
 powershell.exe -NoProfile -Command ^
     "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop';" ^
     "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12;" ^
@@ -38,140 +78,246 @@ if errorlevel 1 goto toolsFailed
 if not exist "%adbPath%" goto toolsFailed
 
 :checkTools
-"%adbPath%" version >nul 2>&1 && goto apk
+"%adbPath%" version >nul 2>&1 && goto checkReleases
 
 :toolsFailed
-echo Could not prepare ADB. Check your internet connection and try again.
-echo If needed, download Platform Tools for Windows from Google:
-echo https://developer.android.com/tools/releases/platform-tools
-echo Extract the platform-tools folder beside setup-watch.bat, then press R.
-choice /c RC /n /m "[R]etry or [C]ancel: "
+echo   %RED%[FAIL]%RST% Could not prepare ADB. Check your internet connection and try again.
+echo   %DIM%Manual download: https://developer.android.com/tools/releases/platform-tools%RST%
+echo   %DIM%Extract the platform-tools folder beside setup-watch.bat, then press R.%RST%
+choice /c RC /n /m "  [R]etry or [C]ancel: "
 if errorlevel 2 goto cancelled
 if errorlevel 1 goto setup
 goto cancelled
 
-:apk
+:checkReleases
+echo   %GREEN%[OK]%RST%   ADB ready
+set "ghTag="
+set "ghWearVer="
+set "ghWearCode="
+set "ipaStatus="
+set "releaseMeta=%TEMP%\loxis-release-%runId%.tmp"
+if defined checkOnly goto connectionSetup
+if defined repairOnly goto connectionSetup
+if defined skipUpdateCheck goto locateApk
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$src = Get-Content -LiteralPath $env:selfBat -Raw -Encoding UTF8; $m = [regex]::Match($src, '(?s)###PS_RELEASE_BEGIN###\r?\n(.*?)\r?\n###PS_RELEASE_END###'); if (-not $m.Success) { throw 'Missing release block' }; & ([scriptblock]::Create($m.Groups[1].Value))"
+if errorlevel 1 (
+    echo   %AMBER%[WARN]%RST% GitHub release check unavailable; continuing with local files.
+)
+
+:locateApk
+if exist "%releaseMeta%" (
+    for /f "usebackq tokens=1* delims==" %%A in ("%releaseMeta%") do (
+        if /i "%%A"=="ghTag" set "ghTag=%%B"
+        if /i "%%A"=="ghWearVer" set "ghWearVer=%%B"
+        if /i "%%A"=="ghWearCode" set "ghWearCode=%%B"
+        if /i "%%A"=="ipaStatus" set "ipaStatus=%%B"
+    )
+)
+if exist "%releaseMeta%" del /q "%releaseMeta%" >nul 2>&1
 set "apkPath=%toolsDir%Loxis-WearOS.apk"
 if not exist "%apkPath%" set "apkPath=%toolsDir%..\Loxis-WearOS.apk"
 if not exist "%apkPath%" set "apkPath=%toolsDir%..\wear-app\app\build\outputs\apk\debug\app-debug.apk"
 if not exist "%apkPath%" (
-    echo Place Loxis-WearOS.apk beside setup-watch.bat and run setup again.
+    echo   %RED%[FAIL]%RST% Loxis-WearOS.apk not found.
+    echo   %DIM%Place Loxis-WearOS.apk beside setup-watch.bat or download a release when online.%RST%
     goto failed
 )
-echo.
-echo Basic setup installs Loxis, changes secure settings for the bridge,
-echo grants Bluetooth and notification permissions and allows background use.
-echo Full setup also requests all files, media, contacts, call history,
-echo notification access, Accessibility and Do Not Disturb control.
-echo This will not revoke permissions from a previous installation.
-choice /c BFC /n /m "Choose [B]asic, [F]ull or [C]ancel: "
-if errorlevel 3 exit /b 1
-if not errorlevel 1 exit /b 1
-set "fullSetup="
-if errorlevel 2 set "fullSetup=1"
+echo   %GREEN%[OK]%RST%   Local APK ready
+
+:connectionSetup
 setlocal EnableDelayedExpansion
 set "pairAddr="
-echo.
-echo Keep the watch awake. Connect it and this PC to the same Wi-Fi.
-echo Watch: Settings ^> Developer options ^> Wireless debugging.
-echo Use the numbers on YOUR watch. The examples below are made up.
+set "setupMode="
+set "installedVer="
+set "installedCode="
+set "fullAlready="
+
+if defined checkOnly (
+    call :step "2/2" "Verify Wear OS over Wireless debugging"
+) else (
+    if defined repairOnly (call :step "2/3" "Connect to Watch") else call :step "2/5" "Connect to Watch via Wireless Debugging"
+)
+echo   %DIM%Keep the watch awake and on the same Wi-Fi as this PC.%RST%
+echo   %DIM%Watch: Settings ^> Developer options ^> Wireless debugging%RST%
 if defined watchAddr goto checkConnection
 
+:address
+set "probeMode=discover"
+goto askAddress
+
 :pair
-echo.
-echo STEP 1 - Has this PC already been paired with your watch?
-echo   YES: Press Enter to skip pairing and go to Step 2.
-echo   NO:  Tap Pair new device on the watch. Keep that screen open.
-echo        Find IP address ^& port. Example: 192.0.2.20:37123
-echo        You will enter the six-digit code separately.
-set "pairAddr="
-set /p "pairAddr=Pairing IP:port [Enter = already paired, Q = cancel]: "
-if not defined pairAddr goto address
-if /i "!pairAddr!"=="Q" goto cancelled
+if defined checkOnly goto address
+set "probeMode=pair"
+
+:askAddress
+set "discoverFile=!TEMP!\loxis-discover-!runId!.tmp"
+if exist "!discoverFile!" del /q "!discoverFile!" >nul 2>&1
+set "watchAddr="
+set "requestedPair="
+call :probeAdb
+if errorlevel 1 goto failed
+if not exist "!discoverFile!" goto cancelled
+for /f "usebackq tokens=1* delims==" %%A in ("!discoverFile!") do (
+    if /i "%%A"=="CONNECT" set "watchAddr=%%B"
+    if /i "%%A"=="PAIR" set "requestedPair=%%B"
+)
+del /q "!discoverFile!" >nul 2>&1
+if defined watchAddr goto checkConnection
+if not defined requestedPair goto cancelled
+set "pairAddr=!requestedPair!"
 set "endpoint=!pairAddr!"
 call :validateAddress
 if errorlevel 1 goto pair
 
-:code
 echo.
-echo On the SAME screen, find the six-digit Wi-Fi pairing code.
-echo Example: 042681. The number after the colon is the port.
-set "pairCode="
-set /p "pairCode=Pairing code [6 digits, Enter = new pairing address, Q = cancel]: "
-if not defined pairCode goto pair
-if /i "!pairCode!"=="Q" goto cancelled
-rem Read input as data. Do not put the pairing code on the process command line.
-powershell.exe -NoProfile -Command ^
-    "$code = $env:pairCode; $env:pairCode = $null;" ^
-    "if ($code -notmatch '^[0-9]{6}$') { exit 2 };" ^
-    "$reply = $code | & $env:adbPath pair $env:pairAddr;" ^
-    "if ($LASTEXITCODE -ne 0 -or -not ($reply -match 'Successfully paired')) { exit 1 }"
-set "pairCode="
-if errorlevel 3 goto pairFailed
-if errorlevel 2 (
-    echo Enter exactly six digits, including any zero at the start.
-    echo If you entered a port, look for Wi-Fi pairing code instead.
-    goto code
-)
+echo   %M2%Enter the 6-digit code at the ADB prompt below.%RST%
+"!adbPath!" pair "!pairAddr!"
 if errorlevel 1 goto pairFailed
-echo Paired successfully. You can now leave the pairing screen.
+echo.
+echo   %DIM%If ADB says "Successfully paired", close "Pair new device".%RST%
+echo   %DIM%The main Wireless debugging screen shows the connection port.%RST%
+choice /c CPQ /n /m "  [C] Continue   [P] Pair again   [Q] Quit   > "
+if errorlevel 3 goto cancelled
+if errorlevel 2 goto pair
+if not errorlevel 1 goto cancelled
 goto address
 
 :pairFailed
-echo.
-echo Pairing failed. The code may have expired.
-echo Close Pair new device, open it again and use the NEW address and code.
-echo If your PC is already listed under Paired devices, press Enter below.
-goto pair
-
-:address
-echo.
-echo STEP 2 - Connect to your watch
-echo Return to the main Wireless debugging screen. Close Pair new device.
-echo Find IP address ^& port. The port is different from the pairing port.
-echo Example: 192.0.2.20:40891  ^(type the full address, including the colon^).
-set "watchAddr="
-set /p "watchAddr=Connection IP:port [P = pair again, Q = cancel]: "
-if not defined watchAddr goto connectFailed
-if /i "!watchAddr!"=="P" goto pair
-if /i "!watchAddr!"=="Q" goto cancelled
+echo   %RED%[FAIL]%RST% Pairing failed. Use a fresh pairing address and code.
+goto address
 
 :checkConnection
 set "endpoint=!watchAddr!"
 call :validateAddress
 if errorlevel 1 goto address
 if "!watchAddr!"=="!pairAddr!" (
-    echo That was the pairing address. Go back one screen on the watch.
+    echo   %AMBER%[WARN]%RST% That was the pairing address. Go back one screen on the watch.
     goto address
 )
-echo Connecting... Approve the request on the watch if asked.
-"!adbPath!" connect "!watchAddr!" || goto connectFailed
-rem Some adb versions exit successfully even when connect reports a refusal.
-powershell.exe -NoProfile -Command "$state = & $env:adbPath -s $env:watchAddr get-state; if ($LASTEXITCODE -ne 0 -or $state -ne 'device') { exit 1 }" || goto connectFailed
-echo.
-echo STEP 3 - Installing Loxis. Keep the watch awake.
-"!adbPath!" -s "!watchAddr!" install -r -t "!apkPath!" || goto installFailed
-echo Granting WRITE_SECURE_SETTINGS...
-"!adbPath!" -s "!watchAddr!" shell pm grant com.loxis.wear android.permission.WRITE_SECURE_SETTINGS || goto grantFailed
-if not defined fullSetup goto background
-echo Granting external storage access...
-"!adbPath!" -s "!watchAddr!" shell appops set com.loxis.wear MANAGE_EXTERNAL_STORAGE allow || echo Warning: could not grant MANAGE_EXTERNAL_STORAGE via appops.
-:background
-echo Adding Loxis to the device idle whitelist...
-"!adbPath!" -s "!watchAddr!" shell dumpsys deviceidle whitelist +com.loxis.wear || echo Warning: could not add com.loxis.wear to deviceidle whitelist.
-if not defined fullSetup goto permissions
-echo Enabling the notification listener...
-"!adbPath!" -s "!watchAddr!" shell cmd notification allow_listener com.loxis.wear/com.gw7.netbridge.ancs.TelegramNotificationListenerService || echo Warning: could not enable NotificationListenerService.
-echo Granting Do Not Disturb access...
-"!adbPath!" -s "!watchAddr!" shell cmd notification allow_dnd com.loxis.wear || echo Warning: could not grant Do Not Disturb access.
+echo   %DIM%Verifying !watchAddr!... Keep the watch awake. Please wait.%RST%
+set "watchSerial="
+set "connectFile=!TEMP!\loxis-connect-!runId!.tmp"
+set "probeMode=connect"
+if exist "!connectFile!" del /q "!connectFile!" >nul 2>&1
+call :probeAdb
+if errorlevel 1 goto connectFailed
+if exist "!connectFile!" (
+    for /f "usebackq tokens=1* delims==" %%A in ("!connectFile!") do (
+        if /i "%%A"=="TARGET" set "watchSerial=%%B"
+    )
+    del /q "!connectFile!" >nul 2>&1
+)
+if not defined watchSerial goto connectFailed
+set "installedVer="
+set "installedCode="
+set "fullAlready="
+echo   %GREEN%[OK]%RST%   Verified watch at !watchAddr!
+if defined checkOnly (
+    echo   %GREEN%Connection check passed.%RST% No APK installed or watch settings changed.
+    echo   %DIM%Run setup-watch.bat to install or update Loxis.%RST%
+    if not defined noPause pause
+    exit /b 0
+)
 
-echo Enabling the Loxis accessibility service...
+if defined repairOnly goto repairOnly
+call :step "3/5" "Version Status and Setup Mode"
+set "watchInfoFile=!TEMP!\loxis-watchinfo-!runId!.tmp"
+if exist "!watchInfoFile!" del /q "!watchInfoFile!" >nul 2>&1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$src = Get-Content -LiteralPath $env:selfBat -Raw -Encoding UTF8; $m = [regex]::Match($src, '(?s)###PS_WATCHINFO_BEGIN###\r?\n(.*?)\r?\n###PS_WATCHINFO_END###'); if ($m.Success) { & ([scriptblock]::Create($m.Groups[1].Value)) }"
+if exist "!watchInfoFile!" (
+    for /f "usebackq tokens=1* delims==" %%A in ("!watchInfoFile!") do (
+        if /i "%%A"=="INSTALLED_VER" set "installedVer=%%B"
+        if /i "%%A"=="INSTALLED_CODE" set "installedCode=%%B"
+        if /i "%%A"=="FULL_ALREADY" set "fullAlready=%%B"
+    )
+    del /q "!watchInfoFile!" >nul 2>&1
+)
+
+if defined installedVer (
+    echo   %DIM%On watch     :%RST% %WHITE%Loxis !installedVer! ^(code !installedCode!^)%RST%
+) else (
+    echo   %DIM%On watch     :%RST% %DIM%Not installed yet%RST%
+)
+if defined ghTag (
+    if defined ghWearCode (
+        echo   %DIM%GitHub latest:%RST% %M2%!ghTag! ^(Wear OS !ghWearVer! / code !ghWearCode!^)%RST%
+    ) else (
+        echo   %DIM%GitHub latest:%RST% %M2%!ghTag!%RST%
+    )
+)
+echo.
+
+echo   %DIM%Basic, Full and Repair set Runtime = 3 and Force BLE = 1.%RST%
+echo   %DIM%Removing an old Android bond or restarting requires confirmation.%RST%
+echo.
+if defined installedVer (
+    echo   %M2%%BOLD%[U] Update%RST% %DIM%Quick update via adb install -r ^(keeps settings ^& permissions^)%RST%
+    echo   %M2%%BOLD%[B] Basic%RST%  %DIM%Install + SysProxy settings, Bluetooth, notifications, background%RST%
+    echo   %M2%%BOLD%[F] Full%RST%   %DIM%Also enables files/media, contacts/calls, listener, DND, bezel%RST%
+    echo   %M2%%BOLD%[R] Repair%RST% %DIM%SysProxy and companion check without reinstalling%RST%
+    echo   %DIM%[C] Cancel%RST%
+    echo.
+    choice /c UBFRC /n /m "  Choose [U]pdate, [B]asic, [F]ull, [R]epair or [C]ancel: "
+    if errorlevel 5 goto cancelled
+    if errorlevel 4 goto repairOnly
+    if not errorlevel 1 goto cancelled
+    if errorlevel 3 (set "setupMode=full") else if errorlevel 2 (set "setupMode=basic") else set "setupMode=update"
+) else (
+    echo   %M2%%BOLD%[B] Basic%RST%  %DIM%Installs Loxis, SysProxy settings, Bluetooth, notifications, background%RST%
+    echo   %M2%%BOLD%[F] Full%RST%   %DIM%Also enables files/media, contacts/calls, listener, DND, bezel%RST%
+    echo   %M2%%BOLD%[R] Repair%RST% %DIM%SysProxy and companion check without reinstalling%RST%
+    echo   %DIM%[C] Cancel%RST%
+    echo.
+    choice /c BFRC /n /m "  Choose [B]asic, [F]ull, [R]epair or [C]ancel: "
+    if errorlevel 4 goto cancelled
+    if errorlevel 3 goto repairOnly
+    if not errorlevel 1 goto cancelled
+    if errorlevel 2 (set "setupMode=full") else set "setupMode=basic"
+)
+
+call :step "4/5" "Installing / Updating Loxis on Watch"
+echo   %DIM%Keep the watch awake until installation finishes...%RST%
+"!adbPath!" -s "!watchSerial!" install -r -t "!apkPath!" || goto installFailed
+echo   %GREEN%[OK]%RST%   Loxis-WearOS.apk installed
+
+if /i "!setupMode!"=="update" goto updateOnly
+
+"!adbPath!" -s "!watchSerial!" shell pm grant com.loxis.wear android.permission.WRITE_SECURE_SETTINGS || goto grantFailed
+echo   %GREEN%[OK]%RST%   Granted WRITE_SECURE_SETTINGS
+
+if /i "!setupMode!"=="full" (
+    "!adbPath!" -s "!watchSerial!" shell appops set com.loxis.wear MANAGE_EXTERNAL_STORAGE allow >nul 2>&1 && (
+        echo   %GREEN%[OK]%RST%   Granted external storage access
+    ) || (
+        echo   %AMBER%[WARN]%RST% Could not grant MANAGE_EXTERNAL_STORAGE via appops
+    )
+)
+
+"!adbPath!" -s "!watchSerial!" shell dumpsys deviceidle whitelist +com.loxis.wear >nul 2>&1 && (
+    echo   %GREEN%[OK]%RST%   Added Loxis to battery optimization whitelist
+) || (
+    echo   %AMBER%[WARN]%RST% Could not add com.loxis.wear to deviceidle whitelist
+)
+
+if /i not "!setupMode!"=="full" goto permissions
+
+"!adbPath!" -s "!watchSerial!" shell cmd notification allow_listener com.loxis.wear/com.gw7.netbridge.ancs.TelegramNotificationListenerService >nul 2>&1 && (
+    echo   %GREEN%[OK]%RST%   Enabled notification listener
+) || (
+    echo   %AMBER%[WARN]%RST% Could not enable NotificationListenerService
+)
+
+"!adbPath!" -s "!watchSerial!" shell cmd notification allow_dnd com.loxis.wear >nul 2>&1 && (
+    echo   %GREEN%[OK]%RST%   Granted Do Not Disturb access
+) || (
+    echo   %AMBER%[WARN]%RST% Could not grant Do Not Disturb access
+)
+
 set "a11yService=com.loxis.wear/com.gw7.netbridge.media.BezelAndOutputBridgeService"
 set "curA11y="
 set "newA11y="
 set "a11yRead="
-rem Check that adb succeeded before treating empty output as an empty service list.
-for /f "usebackq delims=" %%S in (`""!adbPath!" -s "!watchAddr!" shell settings get secure enabled_accessibility_services ^&^& echo A11Y_READ_OK"`) do (
+for /f "usebackq delims=" %%S in (`""!adbPath!" -s "!watchSerial!" shell settings get secure enabled_accessibility_services ^&^& echo A11Y_READ_OK"`) do (
     if "%%S"=="A11Y_READ_OK" (set "a11yRead=1") else set "curA11y=%%S"
 )
 if defined a11yRead (
@@ -180,103 +326,1114 @@ if defined a11yRead (
     ) else if /i "!curA11y!"=="null" (
         set "newA11y=!a11yService!"
     ) else (
-        rem Include both separators so a similar component name does not count as a match.
         set "checkA11y=:!curA11y!:"
         if "!checkA11y::com.loxis.wear/com.gw7.netbridge.media.BezelAndOutputBridgeService:=:!"=="!checkA11y!" set "newA11y=!curA11y!:!a11yService!"
     )
     if defined newA11y (
-        "!adbPath!" -s "!watchAddr!" shell settings put secure enabled_accessibility_services "!newA11y!" || echo Warning: could not register the Loxis accessibility service.
+        "!adbPath!" -s "!watchSerial!" shell settings put secure enabled_accessibility_services "!newA11y!" >nul 2>&1 || echo   %AMBER%[WARN]%RST% Could not register accessibility service
     )
-    "!adbPath!" -s "!watchAddr!" shell settings put secure accessibility_enabled 1 || echo Warning: could not enable accessibility.
+    "!adbPath!" -s "!watchSerial!" shell settings put secure accessibility_enabled 1 >nul 2>&1 && (
+        echo   %GREEN%[OK]%RST%   Enabled bezel/media accessibility service
+    ) || (
+        echo   %AMBER%[WARN]%RST% Could not enable accessibility
+    )
 ) else (
-    echo Warning: could not read enabled accessibility services. Skipping accessibility setup.
+    echo   %AMBER%[WARN]%RST% Could not read enabled accessibility services
 )
 
 :permissions
 set "extraPermissions="
-if defined fullSetup set "extraPermissions=android.permission.READ_CONTACTS android.permission.WRITE_CONTACTS android.permission.READ_CALL_LOG android.permission.WRITE_CALL_LOG android.permission.READ_MEDIA_IMAGES android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_AUDIO"
-echo Granting selected permissions...
+if /i "!setupMode!"=="full" set "extraPermissions=android.permission.READ_CONTACTS android.permission.WRITE_CONTACTS android.permission.READ_CALL_LOG android.permission.WRITE_CALL_LOG android.permission.READ_MEDIA_IMAGES android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_AUDIO"
 for %%P in (
     android.permission.BLUETOOTH_CONNECT
     android.permission.BLUETOOTH_SCAN
     android.permission.POST_NOTIFICATIONS
     %extraPermissions%
 ) do (
-    "!adbPath!" -s "!watchAddr!" shell pm grant com.loxis.wear %%P 2>nul || echo Warning: could not grant %%P
+    "!adbPath!" -s "!watchSerial!" shell pm grant com.loxis.wear %%P 2>nul || echo   %AMBER%[WARN]%RST% Could not grant %%P
     if "%%P"=="android.permission.POST_NOTIFICATIONS" (
-        "!adbPath!" -s "!watchAddr!" shell appops set com.loxis.wear POST_NOTIFICATION allow 2>nul || echo Warning: could not set POST_NOTIFICATION appop.
+        "!adbPath!" -s "!watchSerial!" shell appops set com.loxis.wear POST_NOTIFICATION allow 2>nul || echo   %AMBER%[WARN]%RST% Could not set POST_NOTIFICATION appop
     )
 )
+echo   %GREEN%[OK]%RST%   Runtime permissions applied
 
-if not defined fullSetup goto finished
-echo Initializing shell notification delegation...
-set "remoteApk="
-for /f "usebackq tokens=1* delims=:" %%A in (`""!adbPath!" -s "!watchAddr!" shell pm path com.loxis.wear"`) do (
-    if /i "%%A"=="package" if not defined remoteApk set "remoteApk=%%B"
+if /i not "!setupMode!"=="full" goto companionCheck
+call :runShellDelegate
+goto companionCheck
+
+:updateOnly
+echo   %GREEN%[OK]%RST%   Existing settings and granted permissions preserved
+if /i "!fullAlready!"=="1" (
+    call :runShellDelegate
 )
-if defined remoteApk (
-    "!adbPath!" -s "!watchAddr!" shell "CLASSPATH=!remoteApk! app_process /system/bin com.gw7.netbridge.ShellDelegateInit" || echo Warning: ShellDelegateInit did not complete ^(local ANCS channel fallback remains active^).
+if /i "!ipaStatus!"=="unchanged" (
+    echo   %M2%[INFO]%RST% iPhone package is unchanged from the previous published watch release.
+) else if /i "!ipaStatus!"=="changed" (
+    echo   %AMBER%[INFO]%RST% New Loxis.ipa is included in this release — refresh/update Loxis on iPhone via SideStore too.
+)
+
+call :step "5/5" "Update complete - SysProxy settings unchanged"
+goto finished
+
+:repairOnly
+set "setupMode=repair"
+if defined repairOnly (
+    call :step "3/3" "Repair SysProxy"
 ) else (
-    echo Warning: could not locate the installed APK for ShellDelegateInit ^(local ANCS channel fallback remains active^).
+    call :step "4/5" "Repair only - no installation"
 )
+echo   %DIM%Set Runtime to 3 and Force BLE to 1 if needed.%RST%
+echo   %DIM%Forgetting a phone or restarting needs separate confirmation.%RST%
+choice /c YC /n /m "  [Y] Continue   [C] Cancel   > "
+if errorlevel 2 goto cancelled
+if not errorlevel 1 goto cancelled
 
-:finished
-echo Loxis installation and watch setup finished. Open Loxis on the watch and allow any permissions it requests.
+:companionCheck
+if not defined repairOnly call :step "5/5" "SysProxy and Android companion"
+set "probeMode=repair"
+call :probeAdb
+if errorlevel 1 goto failed
 if not defined noPause pause
 exit /b 0
 
+:finished
+echo.
+echo   %M1%────────────────────────────────────────────────────────────%RST%
+echo   %GREEN%%BOLD%Loxis installation and watch setup finished.%RST%
+echo   %DIM%Open Loxis on the watch and allow any permissions it requests,%RST%
+echo   %DIM%then open Loxis on your iPhone and tap Start bridge.%RST%
+echo   %M1%────────────────────────────────────────────────────────────%RST%
+if not defined noPause (
+    echo.
+    pause
+)
+exit /b 0
+
+:runShellDelegate
+set "remoteApk="
+for /f "usebackq tokens=1* delims=:" %%A in (`""!adbPath!" -s "!watchSerial!" shell pm path com.loxis.wear"`) do (
+    if /i "%%A"=="package" if not defined remoteApk set "remoteApk=%%B"
+)
+if defined remoteApk (
+    "!adbPath!" -s "!watchSerial!" shell "CLASSPATH=!remoteApk! app_process /system/bin com.gw7.netbridge.ShellDelegateInit" >nul 2>&1 && (
+        echo   %GREEN%[OK]%RST%   Shell notification delegation initialized
+    ) || (
+        echo   %AMBER%[WARN]%RST% ShellDelegateInit skipped ^(local ANCS fallback stays active^)
+    )
+) else (
+    echo   %AMBER%[WARN]%RST% Could not locate installed APK for ShellDelegateInit
+)
+exit /b 0
+
+
+:probeAdb
+powershell.exe -NoProfile -Command "$src = Get-Content -LiteralPath $env:selfBat -Raw -Encoding UTF8; $m = [regex]::Match($src, '(?s)###PS_CONNECT_BEGIN###\r?\n(.*?)\r?\n###PS_CONNECT_END###'); if (-not $m.Success) { throw 'Missing ADB connection block' }; & ([scriptblock]::Create($m.Groups[1].Value))"
+exit /b %errorlevel%
+
 :validateAddress
-rem Validate both interactive and command-line addresses before calling adb.
+setlocal DisableDelayedExpansion
 powershell.exe -NoProfile -Command ^
     "$a = $env:endpoint;" ^
-    "if ($a -match '^[0-9]+$') { Write-Host 'You entered only a number. Copy the full IP address AND port, including the colon.'; exit 1 };" ^
-    "if ($a -notmatch '^((?:[0-9]{1,3}\.){3}[0-9]{1,3}):([0-9]{1,5})$') { Write-Host 'Use four numbers separated by dots, then a colon and the port.'; exit 1 };" ^
+    "if ($a -match '^[0-9]+$') { Write-Host '  [WARN] Enter the full IP address AND port, including the colon.' -ForegroundColor Yellow; exit 1 };" ^
+    "if ($a -notmatch '^((?:[0-9]{1,3}\.){3}[0-9]{1,3}):([0-9]{1,5})$') { Write-Host '  [WARN] Format must be IPv4:port, e.g. 192.168.1.50:40891.' -ForegroundColor Yellow; exit 1 };" ^
     "$ip = $Matches[1]; $port = [int]$Matches[2];" ^
-    "foreach ($part in $ip.Split('.')) { if ([int]$part -gt 255 -or $part -match '^0[0-9]') { Write-Host 'Check the IP address on your watch.'; exit 1 } };" ^
-    "if ($ip -match '^(0|127)\.' -or [int]$ip.Split('.')[0] -ge 224) { Write-Host 'Use the Wi-Fi IP address of your watch.'; exit 1 };" ^
-    "if ($port -lt 1 -or $port -gt 65535) { Write-Host 'Check the port after the colon.'; exit 1 }; exit 0"
-exit /b %errorlevel%
+    "foreach ($part in $ip.Split('.')) { if ([int]$part -gt 255 -or $part -match '^0[0-9]') { Write-Host '  [WARN] Check the IP address on your watch.' -ForegroundColor Yellow; exit 1 } };" ^
+    "if ($ip -match '^(0|127)\.' -or [int]$ip.Split('.')[0] -ge 224) { Write-Host '  [WARN] Use the Wi-Fi IP address of your watch.' -ForegroundColor Yellow; exit 1 };" ^
+    "if ($port -lt 1 -or $port -gt 65535) { Write-Host '  [WARN] Check the port number after the colon.' -ForegroundColor Yellow; exit 1 }; exit 0"
+if errorlevel 1 (
+    endlocal
+    exit /b 1
+)
+endlocal
+exit /b 0
 
 :connectFailed
 echo.
-echo Could not connect. Wake the watch and check that both devices use the same Wi-Fi.
-echo Read IP address ^& port again. It can change when Wi-Fi reconnects.
-echo If you already paired, just retry Step 2. Otherwise type P.
+echo   %RED%[FAIL]%RST% Could not connect to !watchAddr!.
+echo   %DIM%Wake the watch, verify Wi-Fi on both devices, and re-read IP:port.%RST%
+if defined checkOnly if defined noPause exit /b 1
 goto address
 
 :installFailed
 echo.
-echo Android could not install Loxis. Read the error above.
-echo For INSTALL_FAILED_UPDATE_INCOMPATIBLE, the old app uses another signing key.
-echo Back up your data before removing it. Setup never uninstalls your apps.
+echo   %RED%[FAIL]%RST% Android could not install Loxis ^(see error above^).
+echo   %DIM%For INSTALL_FAILED_UPDATE_INCOMPATIBLE, uninstall the old beta first.%RST%
 goto retryInstall
 
 :grantFailed
 echo.
-echo Loxis is installed, but the required system permission was not granted.
-echo Check the watch for a permission request and keep debugging enabled.
+echo   %RED%[FAIL]%RST% Loxis was installed, but WRITE_SECURE_SETTINGS could not be granted.
+echo   %DIM%Check the watch screen for any permission prompt and keep ADB debugging on.%RST%
 
 :retryInstall
-choice /c RAC /n /m "[R]etry on this address, [A]nother address or [C]ancel: "
+choice /c RAC /n /m "  [R]etry on this address, [A]nother address or [C]ancel: "
 if errorlevel 3 goto cancelled
 if errorlevel 2 goto address
 if errorlevel 1 goto checkConnection
 
 :cancelled
-echo Setup cancelled.
+echo.
+echo   %AMBER%Setup cancelled.%RST%
 exit /b 1
 
 :invalidArgs
-echo Expected one watch connection address. See --help.
+echo   %RED%[FAIL]%RST% Expected at most one watch IP:port. See --help.
 :failed
-echo Loxis setup did not complete.
-if not defined noPause pause
+echo.
+echo   %RED%Loxis setup did not complete.%RST%
+if not defined noPause (
+    echo.
+    pause
+)
 exit /b 1
 
 :help
-echo Usage: setup-watch.bat [IP:port] [--nopause]
-echo Place Loxis-WearOS.apk beside this script. Omit the address for first-time pairing.
-echo For an already paired watch, use the IP:port from the Wireless debugging screen.
-echo Press P at the connection prompt to pair again. Use Q to cancel.
-echo --nopause skips the final pause. Setup always asks you to choose Basic, Full or Cancel.
+call :banner
+echo   %BOLD%Usage:%RST% %~nx0 [IP:port] [--check or --repair] [--nopause] [--skip-update-check]
+echo   %DIM%- --repair restores SysProxy settings without APK installation.%RST%
+echo   %DIM%- --check verifies the watch connection without pairing or installing Loxis.%RST%
+echo.
+echo   %DIM%- Checks GitHub Releases (geclon/Loxis, including betas) with SHA-256 verification.%RST%
+echo   %DIM%- Works offline too: place Loxis-WearOS.apk beside this script.%RST%
+echo   %DIM%- Looks for a Wireless debugging endpoint via adb mdns when available.%RST%
+echo   %DIM%- Modes: [U]pdate (when already installed), [B]asic, [F]ull, [R]epair, [C]ancel.%RST%
+echo   %DIM%- --nopause skips the final pause; --skip-update-check skips GitHub check.%RST%
 exit /b 0
+
+
+:initUi
+set "ESC="
+for /f "delims=" %%E in ('powershell.exe -NoProfile -Command "try { $t='using System;using System.Runtime.InteropServices;public class Vt{[DllImport(\"kernel32.dll\",CharSet=CharSet.Unicode)]public static extern IntPtr CreateFileW(string n,uint a,uint s,IntPtr sec,uint d,uint f,IntPtr t);[DllImport(\"kernel32.dll\")]public static extern bool GetConsoleMode(IntPtr h,out int m);[DllImport(\"kernel32.dll\")]public static extern bool SetConsoleMode(IntPtr h,int m);[DllImport(\"kernel32.dll\")]public static extern bool CloseHandle(IntPtr h);}'; Add-Type $t; $h=[Vt]::CreateFileW('CONOUT$',[uint32]0xC0000000L,3,[IntPtr]::Zero,3,0,[IntPtr]::Zero); if($h -ne [IntPtr](-1)){ $m=0; if([Vt]::GetConsoleMode($h,[ref]$m)){ [void][Vt]::SetConsoleMode($h,$m -bor 4) }; [void][Vt]::CloseHandle($h) } } catch {}; [Console]::Write([char]27)"') do set "ESC=%%E"
+if defined ESC (
+    set "M1=%ESC%[38;2;167;243;208m"
+    set "M2=%ESC%[38;2;94;234;212m"
+    set "M3=%ESC%[38;2;45;212;191m"
+    set "M4=%ESC%[38;2;20;184;166m"
+    set "WHITE=%ESC%[97m"
+    set "DIM=%ESC%[38;2;148;163;184m"
+    set "GREEN=%ESC%[38;2;74;222;128m"
+    set "AMBER=%ESC%[38;2;251;191;36m"
+    set "RED=%ESC%[38;2;248;113;113m"
+    set "BOLD=%ESC%[1m"
+    set "RST=%ESC%[0m"
+) else (
+    set "M1=" & set "M2=" & set "M3=" & set "M4=" & set "WHITE=" & set "DIM=" & set "GREEN=" & set "AMBER=" & set "RED=" & set "BOLD=" & set "RST="
+)
+exit /b 0
+
+:banner
+echo.
+echo   %M1%██╗      ██████╗ ██╗  ██╗██╗███████╗%RST%
+echo   %M2%██║     ██╔═══██╗╚██╗██╔╝██║██╔════╝%RST%
+echo   %M2%██║     ██║   ██║ ╚███╔╝ ██║███████╗%RST%
+echo   %M3%██║     ██║   ██║ ██╔██╗ ██║╚════██║%RST%
+echo   %M4%███████╗╚██████╔╝██╔╝ ██╗██║███████║%RST%
+echo   %M4%╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚═╝╚══════╝%RST%
+echo.
+echo   %WHITE%%BOLD%Loxis%RST%  %DIM%Wear OS Watch Setup  v10.1  ·  iPhone Companion Bridge%RST%
+echo   %M1%────────────────────────────────────────────────────────────%RST%
+echo.
+exit /b 0
+
+:step
+echo.
+echo   %M2%%BOLD%[%~1]%RST% %WHITE%%BOLD%%~2%RST%
+echo   %DIM%────────────────────────────────────────────────────────────%RST%
+exit /b 0
+
+###PS_RELEASE_BEGIN###
+$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+$e = [char]27
+$mint  = "$e[38;2;94;234;212m"
+$green = "$e[38;2;74;222;128m"
+$amber = "$e[38;2;251;191;36m"
+$red   = "$e[38;2;248;113;113m"
+$dim   = "$e[38;2;148;163;184m"
+$white = "$e[97m"
+$bold  = "$e[1m"
+$rst   = "$e[0m"
+
+function Parse-ReleaseMetadata {
+    param(
+        [object[]]$Releases
+    )
+    if (-not $Releases -or $Releases.Count -eq 0) { return $null }
+    $latest = $Releases | Where-Object { $_.assets.name -contains "Loxis-Watch.zip" } | Select-Object -First 1
+    if (-not $latest) { return $null }
+    $tag = "$($latest.tag_name)".Trim()
+    $body = "$($latest.body)"
+
+    $wearVer = ""
+    $wearCode = ""
+    if ($body -match 'Wear OS\s+([^\s\(]+)\s*\((\d+)\)') {
+        $wearVer = $Matches[1]
+        $wearCode = $Matches[2]
+    }
+
+    $watchZipAsset = $latest.assets | Where-Object { $_.name -eq "Loxis-Watch.zip" } | Select-Object -First 1
+    $sumsAsset = $latest.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
+    $previous = $Releases | Where-Object { $_.tag_name -ne $tag -and $_.assets.name -contains "Loxis-Watch.zip" } | Select-Object -First 1
+    $prevSumsAsset = $previous.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
+
+    return [PSCustomObject]@{
+        Tag              = $tag
+        Name             = "$($latest.name)".Trim()
+        Prerelease       = [bool]$latest.prerelease
+        WearVer          = $wearVer
+        WearCode         = $wearCode
+        WatchZipUrl      = if ($watchZipAsset) { "$($watchZipAsset.browser_download_url)" } else { "" }
+        SumsUrl          = if ($sumsAsset) { "$($sumsAsset.browser_download_url)" } else { "" }
+        PrevSumsUrl      = if ($prevSumsAsset) { "$($prevSumsAsset.browser_download_url)" } else { "" }
+        WatchOnlyHint    = ($body -match '(?i)watch-only|no iPhone update')
+    }
+}
+
+function Get-HttpText {
+    param([string]$Url)
+    $resp = Invoke-WebRequest -UseBasicParsing -Uri $Url -TimeoutSec 8
+    if ($resp.Content -is [byte[]]) {
+        return [Text.Encoding]::UTF8.GetString($resp.Content)
+    }
+    return "$($resp.Content)"
+}
+
+function Parse-Sha256Sums {
+    param([string]$Text)
+    $map = @{}
+    foreach ($ln in ($Text -split "\r?\n")) {
+        if ($ln -match '^\s*([0-9A-Fa-f]{64})\s+\*?(.+?)\s*$') {
+            $map[$Matches[2]] = $Matches[1].ToLowerInvariant()
+        }
+    }
+    return $map
+}
+
+$toolsDir = $env:toolsDir
+$selfBat = $env:selfBat
+$metaPath = $env:releaseMeta
+$localTagPath = Join-Path $toolsDir ".loxis-release-tag"
+$localApk = Join-Path $toolsDir "Loxis-WearOS.apk"
+
+$localTag = ""
+if (Test-Path -LiteralPath $localTagPath) {
+    $localTag = (Get-Content -LiteralPath $localTagPath -Raw -Encoding UTF8).Trim()
+}
+
+$headers = @{ "User-Agent" = "Loxis-Watch-Setup/1.0"; "Accept" = "application/vnd.github+json" }
+try {
+    $releasesRaw = Invoke-RestMethod -Uri "https://api.github.com/repos/geclon/Loxis/releases?per_page=10" -Headers $headers -TimeoutSec 6
+    $releases = @($releasesRaw)
+}
+catch {
+    Write-Host "  ${dim}[INFO] Could not reach GitHub Releases (using local files).${rst}"
+    exit 0
+}
+
+$info = Parse-ReleaseMetadata -Releases $releases
+if ($null -eq $info -or [string]::IsNullOrEmpty($info.WatchZipUrl)) {
+    exit 0
+}
+
+$ipaStatus = "unknown"
+$sumsMap = @{}
+if (-not [string]::IsNullOrEmpty($info.SumsUrl)) {
+    try {
+        $sumsText = Get-HttpText -Url $info.SumsUrl
+        $sumsMap = Parse-Sha256Sums -Text $sumsText
+        if ($info.WatchOnlyHint) {
+            $ipaStatus = "unchanged"
+        } elseif (-not [string]::IsNullOrEmpty($info.PrevSumsUrl)) {
+            $prevSumsText = Get-HttpText -Url $info.PrevSumsUrl
+            $prevMap = Parse-Sha256Sums -Text $prevSumsText
+            if ($sumsMap.ContainsKey("Loxis.ipa") -and $prevMap.ContainsKey("Loxis.ipa")) {
+                if ($sumsMap["Loxis.ipa"] -eq $prevMap["Loxis.ipa"]) {
+                    $ipaStatus = "unchanged"
+                } else {
+                    $ipaStatus = "changed"
+                }
+            }
+        }
+    } catch { }
+}
+
+$metaLines = @(
+    "ghTag=$($info.Tag)",
+    "ghWearVer=$($info.WearVer)",
+    "ghWearCode=$($info.WearCode)",
+    "ipaStatus=$ipaStatus"
+)
+[IO.File]::WriteAllLines($metaPath, $metaLines, (New-Object System.Text.UTF8Encoding($false)))
+
+$preBadge = if ($info.Prerelease) { " [pre-release]" } else { "" }
+$verDesc = if ($info.WearCode) { " (Wear OS $($info.WearVer) / code $($info.WearCode))" } else { "" }
+Write-Host "  ${mint}[REL]${rst}  Latest watch package on GitHub: ${white}${bold}$($info.Tag)${rst}${dim}$verDesc$preBadge${rst}"
+
+$hasLocalApk = Test-Path -LiteralPath $localApk
+if ($hasLocalApk -and $localTag -eq $info.Tag) {
+    Write-Host "  ${green}[OK]${rst}   Local APK is marked as $($info.Tag)."
+    exit 0
+}
+
+if (-not $sumsMap.ContainsKey("Loxis-Watch.zip")) {
+    Write-Host "  [WARN] No ZIP checksum published. Keeping local files."
+    exit 0
+}
+$promptMsg = if (-not $hasLocalApk) {
+    "  Local Loxis-WearOS.apk is missing. Download $($info.Tag) from GitHub? [Y/N]"
+} elseif (-not [string]::IsNullOrEmpty($localTag)) {
+    "  Newer release available ($localTag -> $($info.Tag)). Download & verify SHA-256? [Y/N]"
+} else {
+    "  Download $($info.Tag) from GitHub and verify SHA-256 (or N to use local APK)? [Y/N]"
+}
+
+$ans = Read-Host $promptMsg
+if ($ans -notmatch '^(y|yes)$') {
+    Write-Host "  ${dim}[SKIP] Using local APK files.${rst}"
+    exit 0
+}
+
+$staging = Join-Path $env:TEMP ("loxis-rel-" + [Guid]::NewGuid().ToString("N"))
+$zipFile = Join-Path $staging "Loxis-Watch.zip"
+$unpackDir = Join-Path $staging "unpacked"
+New-Item -ItemType Directory -Force -Path $staging | Out-Null
+
+try {
+    Write-Host "  ${dim}Downloading Loxis-Watch.zip ($($info.Tag))...${rst}"
+    $ProgressPreference = "SilentlyContinue"
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri $info.WatchZipUrl -OutFile $zipFile
+
+    if ($sumsMap.ContainsKey("Loxis-Watch.zip")) {
+        $expectedHash = $sumsMap["Loxis-Watch.zip"]
+        $actualHash = (Get-FileHash -LiteralPath $zipFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualHash -ne $expectedHash) {
+            Write-Host "  ${red}[FAIL]${rst} SHA-256 verification failed for Loxis-Watch.zip!"
+            Write-Host "         Expected: $expectedHash"
+            Write-Host "         Actual  : $actualHash"
+            exit 1
+        }
+        Write-Host "  ${green}[OK]${rst}   SHA-256 verified ($($actualHash.Substring(0, 12))...)"
+    }
+
+    [IO.Compression.ZipFile]::ExtractToDirectory($zipFile, $unpackDir)
+    $newApk = Join-Path $unpackDir "Loxis-WearOS.apk"
+    if (-not (Test-Path -LiteralPath $newApk)) {
+        Write-Host "  ${red}[FAIL]${rst} Downloaded archive does not contain Loxis-WearOS.apk."
+        exit 1
+    }
+
+    foreach ($fname in @("Loxis-WearOS.apk", "LICENSE", "NOTICE.md", "THIRD_PARTY_NOTICES.md")) {
+        $srcItem = Join-Path $unpackDir $fname
+        if (Test-Path -LiteralPath $srcItem) {
+            Copy-Item -LiteralPath $srcItem -Destination (Join-Path $toolsDir $fname) -Force
+        }
+    }
+    $licDir = Join-Path $unpackDir "LICENSES"
+    if (Test-Path -LiteralPath $licDir) {
+        Copy-Item -LiteralPath $licDir -Destination $toolsDir -Recurse -Force
+    }
+
+    [IO.File]::WriteAllText($localTagPath, $info.Tag, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "  ${green}[OK]${rst}   Extracted $($info.Tag) into setup folder."
+
+}
+finally {
+    if (Test-Path -LiteralPath $staging) {
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+exit 0
+###PS_RELEASE_END###
+
+###PS_CONNECT_BEGIN###
+$ErrorActionPreference = 'Stop'
+
+function Invoke-LoxisAdb {
+    param([string[]]$AdbArgs, [int]$TimeoutMs = 2500)
+    # No shell is involved; inputs here are fixed tokens or a validated serial/address.
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo.FileName = $env:adbPath
+    $p.StartInfo.Arguments = ($AdbArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $p.StartInfo.UseShellExecute = $false
+    $p.StartInfo.CreateNoWindow = $true
+    $p.StartInfo.RedirectStandardOutput = $true
+    $p.StartInfo.RedirectStandardError = $true
+    try {
+        [void]$p.Start()
+        $out = $p.StandardOutput.ReadToEndAsync()
+        $err = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($TimeoutMs)) {
+            try { $p.Kill() } catch {}
+            return [pscustomobject]@{ Code = -1; Text = 'ADB client timed out.' }
+        }
+        if (-not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($out, $err), 500)) {
+            return [pscustomobject]@{ Code = -1; Text = 'ADB output timed out.' }
+        }
+        return [pscustomobject]@{ Code = $p.ExitCode; Text = (($out.Result + [Environment]::NewLine + $err.Result).Trim()) }
+    } catch {
+        return [pscustomobject]@{ Code = -1; Text = $_.Exception.Message }
+    } finally {
+        $p.Dispose()
+    }
+}
+
+function Get-LoxisServices {
+    param([string]$Text)
+    foreach ($line in ($Text -split '\r?\n')) {
+        # Windows may append " (2)" to an mDNS name after a conflict.
+        if ($line -match '^\s*(.+?)\s+_adb-tls-connect\._tcp\.?\s+((?:[0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]{1,5})\s*$') {
+            [pscustomobject]@{ Name = $Matches[1].TrimEnd('.'); Address = $Matches[2] }
+        }
+    }
+}
+
+function Read-LoxisLine {
+    param([string]$Label)
+    # Keep the prompt and all editing on a fresh, short line. No cursor-up sequences.
+    $prefix = '  ' + $Label + ' > '
+    [Console]::WriteLine()
+    [Console]::Write($prefix)
+    if ([Console]::IsInputRedirected) {
+        $line = [Console]::ReadLine()
+        [Console]::WriteLine()
+        if ($null -eq $line) { return 'Q' }
+        return $line.Trim()
+    }
+    $line = ''
+    while ($true) {
+        $key = [Console]::ReadKey($true)
+        if ($key.Key -eq 'Enter') {
+            [Console]::WriteLine()
+            return $line.Trim()
+        }
+        if ($key.Key -eq 'Escape') {
+            [Console]::WriteLine()
+            return 'Q'
+        }
+        if ($key.Key -eq 'Backspace') {
+            if ($line.Length) {
+                $line = $line.Substring(0, $line.Length - 1)
+                [Console]::Write([string][char]8 + ' ' + [char]8)
+            }
+        } elseif ($line.Length -lt 24 -and -not [char]::IsControl($key.KeyChar)) {
+            $line += $key.KeyChar
+            [Console]::Write($key.KeyChar)
+        }
+    }
+}
+
+function Test-LoxisAddress {
+    param([string]$Value)
+    if ($Value -notmatch '^((?:[0-9]{1,3}\.){3}[0-9]{1,3}):([1-9][0-9]{0,4})$') { return $false }
+    $ip = $Matches[1]
+    $port = [int]$Matches[2]
+    foreach ($part in $ip.Split('.')) {
+        if ([int]$part -gt 255 -or $part -match '^0[0-9]') { return $false }
+    }
+    return ($port -le 65535 -and $ip -notmatch '^(0|127)\.' -and [int]$ip.Split('.')[0] -lt 224)
+}
+
+function Invoke-WatchCmd {
+    param([string[]]$Tokens, [int]$WaitMs = 8000)
+    $reply = Invoke-LoxisAdb (@('-s',$env:watchSerial) + $Tokens) $WaitMs
+    if ($reply.Code -ne 0 -or $reply.Text -match '(?im)^\s*(?:Error:|Exception occurred|Permission denial|java\.lang\.\w+Exception|adb(?:\.exe)?: error)') {
+        throw ('ADB failed during ' + (($Tokens | Select-Object -First 2) -join ' ') + '. Check the watch connection and permissions.')
+    }
+    return $reply.Text.Trim()
+}
+
+function Assert-Watch {
+    $features = Invoke-WatchCmd @('shell','pm','list','features')
+    if ($features -notmatch '(?m)^\s*feature:android\.hardware\.type\.watch\s*$') { throw 'Target is not a verified watch.' }
+    $boot = ''
+    try { $boot = Invoke-WatchCmd @('shell','cat','/proc/sys/kernel/random/boot_id') } catch {}
+    if ($boot -notmatch '^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$') {
+        # Some builds restrict /proc. Compare the same ADB transport instead.
+        $list = Invoke-LoxisAdb @('devices','-l') 3000
+        $matchLine = '(?m)^' + [regex]::Escape($env:watchSerial) + '[ \t]+device[ \t]+[^\r\n]*\btransport_id:(\d+)\b'
+        if ($list.Code -ne 0 -or $list.Text -notmatch $matchLine) { throw 'Unable to confirm the watch session.' }
+        $boot = 'transport-' + $Matches[1]
+    }
+    if ($script:watchBoot -and $script:watchBoot -ne $boot) { throw 'Watch changed or restarted. Connect again.' }
+    $script:watchBoot = $boot
+}
+
+function Get-GlobalValue([string]$Key) {
+    $v = Invoke-WatchCmd @('shell','settings','get','global',$Key)
+    if ($v -notmatch '^(?:null|\d+)$') { throw ("Cannot read " + $Key + '.') }
+    return $v
+}
+
+function Get-WearConnectivityDump {
+    return (Invoke-WatchCmd @('shell','dumpsys','WearConnectivityService') 12000)
+}
+
+function Get-Companion([string]$Dump = '') {
+    if (-not $Dump) { $Dump = Get-WearConnectivityDump }
+    $rows = [regex]::Matches($Dump,'(?im)^\s*Companion address\s*[:=]\s*((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\b[^\r\n]*?\bCompanion OS type\s*[:=]\s*(\w+)\b')
+    if ($rows.Count -ne 1 -or [regex]::Matches($Dump,'(?im)^\s*Companion address\s*[:=]').Count -ne 1) { return $null }
+    $addr = $rows[0].Groups[1].Value.ToUpperInvariant()
+    $os = $rows[0].Groups[2].Value
+    $friendly = ''
+    if ($Dump -match '(?im)^\s*Companion proxy\s*\[\s*((?:(?:XX|[0-9a-f]{2}):){5}[0-9a-f]{2})\s*\][ \t]*([^\r\n]+)') {
+        $proxyMac = $Matches[1]
+        $friendly = $Matches[2].Trim() -replace '[\p{C}]',''
+        if ($proxyMac.Substring(12) -ne $addr.Substring(12) -or ($proxyMac -notmatch 'X' -and $proxyMac -ne $addr)) { return $null }
+    }
+    if ($addr -in @('00:00:00:00:00:00','FF:FF:FF:FF:FF:FF','02:00:00:00:00:00')) { return $null }
+    return [pscustomobject]@{Mac=$addr; OS=$os; Name=$friendly}
+}
+
+function Parse-WatchCompanionState {
+    param(
+        [string]$WearConnectivityText,
+        [string]$BluetoothManagerText
+    )
+
+    $companionMac = ""
+    if ($WearConnectivityText -match 'Companion address=([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})') {
+        $companionMac = $Matches[1].ToUpperInvariant()
+    }
+
+    $companionName = ""
+    if ($WearConnectivityText -match 'Companion proxy\s*\[\s*[^\]]+\s*\]\s*([^\r\n]+)') {
+        $companionName = $Matches[1].Trim()
+    }
+
+    $bonded = @()
+    $inBonded = $false
+    foreach ($rawLine in ($BluetoothManagerText -split "\r?\n")) {
+        $line = $rawLine
+        if (-not $inBonded) {
+            if ($line -match '^\s*Bonded devices:\s*$') {
+                $inBonded = $true
+            }
+            continue
+        }
+
+        if ([string]::IsNullOrWhiteSpace($line) -or $line -match '^\s*(Devices in DB:|Profile:|mCurrentDevice|shim::record)') {
+            break
+        }
+
+        if ($line -match '^\s*(\(Connected\)\s+)?(?:[0-9A-Fa-fX]{2}:){4}([0-9A-Fa-f]{2}:[0-9A-Fa-f]{2})\b(.*)$') {
+            $isConnected = -not [string]::IsNullOrWhiteSpace($Matches[1])
+            $suffix = $Matches[2].ToUpperInvariant()
+            $rest = $Matches[3]
+            $isIphone = ($line -match '00000000-deca-fade-deca-deafdecacafe') -or ($line -match '0x7a020c')
+            $bonded += [PSCustomObject]@{
+                Line        = $line.Trim()
+                Suffix      = $suffix
+                IsConnected = $isConnected
+                IsIphone    = $isIphone
+            }
+        }
+    }
+
+    $companionSuffix = ""
+    if ($companionMac.Length -ge 5) {
+        $companionSuffix = $companionMac.Substring($companionMac.Length - 5).ToUpperInvariant()
+    }
+
+    $companionEntry = $null
+    if (-not [string]::IsNullOrEmpty($companionSuffix)) {
+        $companionEntry = $bonded | Where-Object { $_.Suffix -eq $companionSuffix } | Select-Object -First 1
+    }
+
+    $iphoneEntries = @($bonded | Where-Object { $_.IsIphone })
+
+    return [PSCustomObject]@{
+        CompanionMac    = $companionMac
+        CompanionName   = $companionName
+        CompanionSuffix = $companionSuffix
+        CompanionEntry  = $companionEntry
+        BondedDevices   = $bonded
+        HasIphone       = ($iphoneEntries.Count -gt 0)
+        IphoneEntries   = $iphoneEntries
+    }
+}
+
+function Test-OldAndroid($Device, [string]$Bt) {
+    if (!$Device -or $Device.OS -ne 'Android' -or !$Device.Name -or $Device.Name -match 'iPhone|^null$|^unknown$') { return $false }
+    $state = Parse-WatchCompanionState ("Companion address=" + $Device.Mac) $Bt
+    if (!$state.HasIphone) { return $false }
+    $target = @($state.BondedDevices | Where-Object { $_.Suffix -eq $state.CompanionSuffix })
+    if ($target.Count -ne 1 -or $target[0].IsConnected -or $target[0].IsIphone -or $target[0].Line -match 'iPhone') { return $false }
+    if ($target[0].Line.Length -lt 17) { return $false }
+    $shown = $target[0].Line.Substring(0,17)
+    return ($shown -eq $Device.Mac -or $shown -eq ('XX:XX:XX:XX:' + $state.CompanionSuffix))
+}
+
+function Invoke-V2BluetoothCycle($Before) {
+    Write-Host '  Waiting 5 seconds for the bond change to be saved...'
+    Start-Sleep -Seconds 5
+    Assert-Watch
+    Write-Host '  Restarting Bluetooth on the watch. Keep Wi-Fi connected.'
+    # Keep the v2 order in one remote shell. Always attempt to turn Bluetooth back on.
+    $cycle = 'status=0; cmd bluetooth_manager disable || status=1; cmd bluetooth_manager wait-for-state:STATE_OFF || status=1; sleep 2; sync || status=1; cmd bluetooth_manager enable || status=1; cmd bluetooth_manager wait-for-state:STATE_ON || status=1; sleep 3; exit $status'
+    try {
+        $out = Invoke-WatchCmd @('shell',$cycle) 60000
+        if ($out -match '(?im)unknown command|timed out|timeout waiting|failed|exception|permission denied') { throw 'Bluetooth state not confirmed.' }
+    } catch {
+        try {
+            Assert-Watch
+            $null = Invoke-WatchCmd @('shell','cmd','bluetooth_manager','enable') 10000
+        } catch {}
+        throw 'Bluetooth restart not verified. Check Bluetooth is on and review pairings. No watch reboot requested.'
+    }
+    $verified = $false
+    for ($i = 1; $i -le 4; $i++) {
+        $bt = Invoke-WatchCmd @('shell','dumpsys','bluetooth_manager') 15000
+        $after = Parse-WatchCompanionState '' $bt
+        $old = @($after.BondedDevices | Where-Object { $_.Suffix -eq $Before.CompanionSuffix })
+        $known = @($Before.IphoneEntries | ForEach-Object { $_.Suffix })
+        $kept = @($after.IphoneEntries | Where-Object { $known -contains $_.Suffix })
+        if ($after.HasIphone -and $kept.Count -gt 0 -and $old.Count -eq 0) {
+            $verified = $true
+            break
+        }
+        if ($i -lt 4) {
+            Write-Host ("  Waiting for Bluetooth pairings to reload ($i/4)...")
+            Start-Sleep -Seconds 2
+        }
+    }
+    if (!$verified) {
+        if ($old.Count) { throw 'Old Android bond still visible. No watch reboot requested.' }
+        throw 'Original iPhone pairing not confirmed after Bluetooth restart. No watch reboot requested.'
+    }
+    Write-Host '  [OK] Old Android bond gone. Paired iPhone still listed.' -ForegroundColor Green
+    Assert-Watch
+    Write-Host '  Checking SysProxy settings again after Bluetooth restart...'
+    $null = Set-VerifiedProxySettings
+    $null = Invoke-WatchCmd @('shell','sync') 15000
+    Start-Sleep -Seconds 1
+}
+
+function Get-GattState([string]$Bt, [string]$Wcs = '') {
+    if ($Bt -match '(?im)\bService\s+3675c0ff-21a6-4f96-9984-09d4f10c64f9,?\s+started\s*[:=]?\s*true\b') { return 'started' }
+    if ($Bt -match '(?im)\bService\s+[\da-f-]{36},?\s+started\s*[:=]?\s*(?:true|false)\b') { return 'not running in the GATT list' }
+    if ($Wcs) {
+        if ($Wcs -match '(?im)\bServer status\s*[:=]\s*Started\b') { return 'started (WearConnectivityService)' }
+        if ($Wcs -match '(?im)\bServer status\s*[:=]\s*Stopped\b') { return 'stopped (WearConnectivityService)' }
+    }
+    return 'unconfirmed (GATT list unavailable)'
+}
+
+function Remove-OldAndroid($Device) {
+    Assert-Watch
+    $current = Get-Companion
+    $bt = Invoke-WatchCmd @('shell','dumpsys','bluetooth_manager') 15000
+    if (!(Test-OldAndroid $current $bt) -or $current.Mac -ne $Device.Mac -or $current.Name -ne $Device.Name) {
+        throw 'Companion changed or no longer eligible. Removal cancelled.'
+    }
+    $before = Parse-WatchCompanionState ("Companion address=" + $current.Mac) $bt
+    $payload = [regex]::Match([IO.File]::ReadAllText($env:selfBat),'(?ms)^###BOND_JAR_BEGIN###\r?\n(.*?)\r?\n###BOND_JAR_END###')
+    $jar = [Convert]::FromBase64String($payload.Groups[1].Value)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $digest = [BitConverter]::ToString($sha.ComputeHash($jar)).Replace('-','') } finally { $sha.Dispose() }
+    if (!$payload.Success -or $digest -ne '14C03DA173FA8F94F149CF5213DC30A1E8F21B901CEDD1D876CA78C2FFDB4483') { throw 'Embedded helper checksum failed.' }
+    $file = 'loxis-' + [guid]::NewGuid().ToString('N') + '.jar'
+    $localFile = Join-Path ([IO.Path]::GetTempPath()) $file
+    $remoteFile = '/data/local/tmp/' + $file
+    try {
+        [IO.File]::WriteAllBytes($localFile,$jar)
+        $null = Invoke-WatchCmd @('push',$localFile,$remoteFile) 15000
+        $null = Invoke-WatchCmd @('shell','chmod','444',$remoteFile)
+        Write-Host '  Waiting for Bluetooth to confirm the selected removal...'
+        $result = Invoke-LoxisAdb @('-s',$env:watchSerial,'shell',("CLASSPATH=" + $remoteFile),'app_process','/system/bin','Unpair',$Device.Mac) 21000
+        $accepted = '(?im)^removeBond\(' + [regex]::Escape($Device.Mac) + '\)\s*->\s*true\s*$'
+        if ($result.Code -ne 0 -or $result.Text -notmatch $accepted) {
+            throw 'Unpair unsupported, blocked or unverified. Check Bluetooth before retrying. No restart requested.'
+        }
+        Write-Host '  [OK] Unpair request accepted. Verifying saved changes...' -ForegroundColor Green
+    } finally {
+        $clean = Invoke-LoxisAdb @('-s',$env:watchSerial,'shell','rm','-f',$remoteFile) 4000
+        if ($clean.Code -ne 0) { Write-Host '  Temporary helper cleanup not confirmed.' -ForegroundColor Yellow }
+        if ([IO.File]::Exists($localFile)) { [IO.File]::Delete($localFile) }
+    }
+    Invoke-V2BluetoothCycle $before
+}
+
+function Set-VerifiedProxySettings {
+    $runtimeKey = 'wear_connectivity_runtime_type'
+    $forceKey = 'wear_sysproxy_force_ble_mode'
+    $runtime = Get-GlobalValue $runtimeKey
+    $force = Get-GlobalValue $forceKey
+    $osMode = Get-GlobalValue 'paired_device_os_type'
+    $osModeLabel = switch ($osMode) {
+        '1' { '1 (Android mode for Gemini)' }
+        '2' { '2 (iOS)' }
+        default { $osMode }
+    }
+    Write-Host ("  Runtime = $runtime     Force BLE = $force     Wear OS mode = $osModeLabel")
+    if ($runtime -ne '3') { $null = Invoke-WatchCmd @('shell','settings','put','global',$runtimeKey,'3') }
+    if ($force -ne '1') { $null = Invoke-WatchCmd @('shell','settings','put','global',$forceKey,'1') }
+    if ((Get-GlobalValue $runtimeKey) -ne '3' -or (Get-GlobalValue $forceKey) -ne '1') { throw 'Could not verify both settings. No reboot requested.' }
+    Write-Host '  [OK] Runtime = 3 and Force BLE = 1 verified.' -ForegroundColor Green
+    return [pscustomobject]@{
+        Changed       = ($runtime -ne '3' -or $force -ne '1')
+        RuntimeBefore = $runtime
+        ForceBefore   = $force
+        OsMode        = $osMode
+    }
+}
+
+if ($env:probeMode -eq 'repair') {
+    try {
+        Assert-Watch
+        $pkgPath = Invoke-LoxisAdb @('-s',$env:watchSerial,'shell','pm','path','com.loxis.wear') 4000
+        if ($pkgPath.Code -eq 0 -and $pkgPath.Text -match '(?im)^\s*package:') {
+            $grantRes = Invoke-LoxisAdb @('-s',$env:watchSerial,'shell','pm','grant','com.loxis.wear','android.permission.WRITE_SECURE_SETTINGS') 6000
+            if ($grantRes.Code -eq 0) {
+                Write-Host '  [OK] WRITE_SECURE_SETTINGS verified for Loxis.' -ForegroundColor Green
+            } else {
+                Write-Host '  [WARN] Could not verify WRITE_SECURE_SETTINGS for Loxis.' -ForegroundColor Yellow
+            }
+        }
+        $proxyRes = Set-VerifiedProxySettings
+        if ($proxyRes.Changed) { Start-Sleep -Milliseconds 1500 }
+        $bt = ''
+        $wcs = ''
+        try {
+            $bt = Invoke-WatchCmd @('shell','dumpsys','bluetooth_manager') 15000
+            $wcs = Get-WearConnectivityDump
+            if ($proxyRes.Changed -and (Get-GattState $bt $wcs) -notlike 'started*') {
+                Start-Sleep -Seconds 2
+                $bt = Invoke-WatchCmd @('shell','dumpsys','bluetooth_manager') 15000
+                $wcs = Get-WearConnectivityDump
+            }
+        } catch { Write-Host '  Bluetooth diagnostics unavailable. Unpair disabled.' -ForegroundColor Yellow }
+        $gatt = Get-GattState $bt $wcs
+        Write-Host ("  Local SysProxy service 3675C0FF: $gatt")
+        $device = $null
+        try { $device = Get-Companion $wcs } catch { Write-Host '  Cannot read Wear OS companion.' -ForegroundColor Yellow }
+        $restart = $false
+        $bondAddrLine = if ($device) { 'Companion address=' + $device.Mac } else { '' }
+        $bondState = Parse-WatchCompanionState $bondAddrLine $bt
+        if ($device) {
+            $isCompIphone = ($null -ne $bondState.CompanionEntry -and $bondState.CompanionEntry.IsIphone)
+            if ($isCompIphone) {
+                Write-Host ('  [OK] Companion phone: iPhone  ' + $device.Name + '  (...' + $device.Mac.Substring(12) + ')') -ForegroundColor Green
+                Write-Host ('       Wear OS OS-type mode: ' + $device.OS + ' (paired_device_os_type=1 is set by Loxis for Gemini)')
+            } elseif ($null -ne $bondState.CompanionEntry) {
+                Write-Host ('  Companion phone: ' + $device.Name + '  (...' + $device.Mac.Substring(12) + ')  [non-iPhone]') -ForegroundColor Yellow
+                Write-Host ('  Wear OS OS-type mode: ' + $device.OS)
+            } elseif ($bondState.HasIphone) {
+                Write-Host ('  Companion phone: ' + $device.Name + '  (...' + $device.Mac.Substring(12) + ')  [bond already removed; restart watch to switch to iPhone]') -ForegroundColor Yellow
+            } else {
+                Write-Host ('  Wear OS companion: ' + $device.Name + '  (...' + $device.Mac.Substring(12) + ')  [Wear OS mode: ' + $device.OS + ']')
+            }
+        } else { Write-Host '  No unique companion identified. Bluetooth bonds will be kept.' }
+        if (!$bondState.HasIphone) {
+            Write-Host '  Paired iPhone not detected. Android removal is disabled.' -ForegroundColor Yellow
+        }
+        if (Test-OldAndroid $device $bt) {
+            Write-Host ''
+            Write-Host '  Companion Fix v2 - disconnected Android phone and paired iPhone found.' -ForegroundColor Yellow
+            Write-Host ('  Phone: ' + $device.Name + '  ' + $device.Mac)
+            Write-Host '  Only if this is your OLD phone, type FORGET to remove its bond'
+            Write-Host '  and cycle Bluetooth. The watch will reboot after verification.'
+            Write-Host '  To use that Android phone again you may need to pair it again.'
+            Write-Host '  Press Enter to keep all pairings.'
+            if ((Read-LoxisLine 'FORGET or Enter') -ceq 'FORGET') {
+                Remove-OldAndroid $device
+                $restart = $true
+            } else { Write-Host '  All Bluetooth pairings kept.' }
+        } elseif ($device) {
+            Write-Host '  No confirmed old Android bond eligible for removal.'
+        }
+        if (!$restart) {
+            if ($gatt -like 'started*') {
+                if ($proxyRes.Changed) {
+                    Write-Host '  [OK] 3675C0FF is running after restoring Runtime = 3 / Force BLE = 1 (no watch restart needed).' -ForegroundColor Green
+                } else {
+                    Write-Host '  Retry SysProxy on the iPhone first. Restart only if still missing.'
+                }
+            } elseif ($device -and $null -eq $bondState.CompanionEntry -and $bondState.HasIphone) {
+                Write-Host '  [RECOMMENDED] Old companion bond is gone, but Wear OS needs a normal watch restart to switch to your iPhone.' -ForegroundColor Yellow
+            } elseif (-not $proxyRes.Changed) {
+                Write-Host '  [RECOMMENDED] Runtime was already 3 and Force BLE was already 1, but 3675C0FF is not running.' -ForegroundColor Yellow
+                Write-Host '  This can happen after toggling Bluetooth on the watch. Press R for a normal watch restart (keeps all watch data).'
+            } else {
+                Write-Host '  Settings were updated, but 3675C0FF is not confirmed yet. Retry on iPhone or press R to restart the watch normally.' -ForegroundColor Yellow
+            }
+            Write-Host '  [R] Restart watch normally    [Enter] Finish without restarting'
+            $restart = (Read-LoxisLine 'Choice') -eq 'R'
+        }
+        if ($restart) {
+            Assert-Watch
+            $null = Invoke-WatchCmd @('reboot') 8000
+            Write-Host '  [OK] Reboot requested. Wait for the watch to start and unlock it.' -ForegroundColor Green
+        }
+        Write-Host '  Open Loxis on the watch, then retry SysProxy on the iPhone.'
+        Write-Host '  Confirm the bridge on the iPhone. Local settings alone do not prove traffic.'
+        exit 0
+    } catch {
+        Write-Host ('  [FAIL] ' + $_.Exception.Message) -ForegroundColor Red
+        exit 1
+    }
+}
+
+function Save-LoxisSelection {
+    param([string]$Action,[string]$Address)
+    [IO.File]::WriteAllText($env:discoverFile, ($Action + '=' + $Address), [Text.Encoding]::ASCII)
+}
+
+if ($env:probeMode -in @('discover','pair')) {
+    $pairMode = ($env:probeMode -eq 'pair' -and !$env:checkOnly)
+    $rescan = $true
+    while ($true) {
+        if ($pairMode) {
+            Write-Host ''
+            Write-Host '  Pair this PC' -ForegroundColor Cyan
+            Write-Host '  Open "Pair new device" on the watch.'
+            Write-Host '  Enter its IP:port first. ADB will ask for the code next.'
+            Write-Host '  [B] Back    [Q] Quit'
+            $answer = Read-LoxisLine 'Pairing IP:port'
+            if ($answer -eq 'Q') { exit 0 }
+            if ($answer -eq 'B' -or !$answer) { $pairMode = $false; continue }
+            if ($answer -match '^[0-9]{6}$') {
+                Write-Host '  That looks like a code. Enter the pairing address first.' -ForegroundColor Yellow
+                continue
+            }
+            if (!(Test-LoxisAddress $answer)) {
+                Write-Host '  Expected an address like 192.168.1.50:40891.' -ForegroundColor Yellow
+                continue
+            }
+            Save-LoxisSelection 'PAIR' $answer
+            exit 0
+        }
+
+        if ($rescan) {
+            Write-Host '  Looking for Wireless debugging addresses...'
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            do {
+                $result = Invoke-LoxisAdb @('mdns','services') 2000
+                $candidates = @(Get-LoxisServices $result.Text |
+                    Select-Object -ExpandProperty Address -Unique |
+                    Where-Object { (Test-LoxisAddress $_) -and $_ -ne $env:pairAddr } |
+                    Sort-Object | Select-Object -First 9)
+                if ($candidates.Count -or $result.Code -ne 0) { break }
+                Start-Sleep -Milliseconds 400
+            } while ($timer.ElapsedMilliseconds -lt 3900)
+            $rescan = $false
+        }
+        Write-Host ''
+        Write-Host '  Connect to watch' -ForegroundColor Cyan
+        if ($candidates.Count) {
+            Write-Host '  Match both IP and port on the main Wireless debugging screen.'
+            Write-Host ''
+            for ($i = 0; $i -lt $candidates.Count; $i++) {
+                Write-Host ('  [{0}]  {1}' -f ($i+1),$candidates[$i]) -ForegroundColor White
+            }
+            Write-Host ''
+        } else {
+            Write-Host '  No addresses found. Enter the IP:port shown on your watch.'
+        }
+        if (!$env:checkOnly) { Write-Host '  [P] Pair this PC for the first time' }
+        Write-Host '  [R] Rescan    [Q] Quit'
+        if ($candidates.Count) {
+            Write-Host '  Type a list number or the full IP:port, then press Enter.'
+            $answer = Read-LoxisLine 'Number or IP:port'
+        } else {
+            $answer = Read-LoxisLine 'Connection IP:port'
+        }
+        if ($answer -eq 'Q') { exit 0 }
+        if ($answer -eq 'R') { $rescan = $true; continue }
+        if (!$env:checkOnly -and $answer -eq 'P') { $pairMode = $true; continue }
+        if ($answer -match '^[1-9]$' -and [int]$answer -le $candidates.Count) {
+            $answer = $candidates[([int]$answer - 1)]
+        }
+        if ($answer -match '^[0-9]{6}$') {
+            Write-Host '  A pairing code does not go here.' -ForegroundColor Yellow
+            if (!$env:checkOnly) { Write-Host '  Choose P and enter the pairing IP:port before the code.' }
+            continue
+        }
+        if (!(Test-LoxisAddress $answer)) {
+            Write-Host '  Use the full address, for example 192.168.1.50:40891.' -ForegroundColor Yellow
+            continue
+        }
+        Save-LoxisSelection 'CONNECT' $answer
+        exit 0
+    }
+}
+
+function Find-LoxisTransport {
+    param([string]$Endpoint, [string]$DeviceList, [string]$Services)
+    $known = @($Endpoint)
+    $records = @(Get-LoxisServices $Services)
+    foreach ($record in $records) {
+        if ($record.Address -ne $Endpoint -or $record.Name -notmatch '^[A-Za-z0-9_.-]+(?: \([0-9]+\))?$') { continue }
+        if ($records | Where-Object { $_.Name -eq $record.Name -and $_.Address -ne $Endpoint }) { continue }
+        $known += $record.Name + '._adb-tls-connect._tcp'
+    }
+    foreach ($line in ($DeviceList -split '\r?\n')) {
+        if ($line -match '^([A-Za-z0-9_.:-]+(?: \([0-9]+\)\._adb-tls-connect\._tcp\.?)?)\s+(device|offline|unauthorized)\s*$') {
+            $serial = $Matches[1]
+            $state = $Matches[2]
+            if ($known -contains $serial.TrimEnd('.')) {
+                [pscustomobject]@{ Serial = $serial; State = $state }
+            }
+        }
+    }
+}
+
+$endpoint = $env:watchAddr
+if ($endpoint -notmatch '^[0-9.]+:[0-9]+$') { exit 1 }
+$inventory = Invoke-LoxisAdb @('devices') 1500
+$services = Invoke-LoxisAdb @('mdns', 'services') 1200
+$online = @(Find-LoxisTransport $endpoint $inventory.Text $services.Text | Where-Object State -eq 'device')
+if ($online.Count) {
+    $attempt = [pscustomobject]@{ Text = 'Already connected. Checking device type.' }
+} else {
+    $attempt = Invoke-LoxisAdb @('connect', $endpoint) 5500
+}
+if ($attempt.Text) { Write-Host ('  ADB: ' + $attempt.Text) }
+$deadline = [DateTime]::UtcNow.AddSeconds(9)
+$lastState = ''
+do {
+    $inventory = Invoke-LoxisAdb @('devices') 1500
+    $services = Invoke-LoxisAdb @('mdns', 'services') 1200
+    $matchesAtEndpoint = @(Find-LoxisTransport $endpoint $inventory.Text $services.Text)
+    $ready = @($matchesAtEndpoint | Where-Object State -eq 'device')
+    $target = $ready | Where-Object Serial -eq $endpoint | Select-Object -First 1
+    if (-not $target -and $ready.Count -eq 1) { $target = $ready[0] }
+    if ($target) {
+        $features = Invoke-LoxisAdb @('-s', $target.Serial, 'shell', 'pm', 'list', 'features') 2500
+        if ($features.Code -eq 0 -and $features.Text -match '(?m)^\s*feature:android\.hardware\.type\.watch\s*$') {
+            [IO.File]::WriteAllText($env:connectFile, ('TARGET=' + $target.Serial + [Environment]::NewLine), (New-Object System.Text.UTF8Encoding($false)))
+            exit 0
+        }
+        if ($features.Code -eq 0) {
+            Write-Host '  [FAIL] This ADB target did not identify itself as a watch. No install was started.'
+            exit 1
+        }
+        $lastState = 'feature query failed'
+    } elseif ($ready.Count -gt 1) {
+        Write-Host '  [FAIL] More than one ADB transport matches this address. No install was started.'
+        exit 1
+    } elseif ($matchesAtEndpoint.Count) {
+        $lastState = ($matchesAtEndpoint.State | Sort-Object -Unique) -join ', '
+    }
+
+    if (-not $ready.Count -and ($lastState -eq 'unauthorized' -or $attempt.Text -match '10060|10061|refused|unreachable|failed to authenticate')) { break }
+    Start-Sleep -Milliseconds 400
+} while ([DateTime]::UtcNow -lt $deadline)
+
+if ($lastState) { Write-Host ('  Last ADB state: ' + $lastState) }
+if ($lastState -eq 'unauthorized') {
+    Write-Host '  Check the authorization prompt on the watch and verify this PC is paired.'
+} elseif ($attempt.Text -match '(?i)10061|refused') {
+    Write-Host '  Connection refused. Re-read the connection port on the main Wireless debugging screen.'
+} elseif ($attempt.Text -match '(?i)10060|timed out|no route|unreachable') {
+    Write-Host '  No response. Wake the watch, check Wi-Fi and confirm Wireless debugging is on. An advertised port can be out of date.'
+} elseif ($lastState -match 'unauthorized' -or $attempt.Text -match '(?i)authenticat|unauthorized|pairing') {
+    Write-Host '  Authorization failed. Try pairing again with the current pairing code if this PC is no longer listed.'
+} else {
+    Write-Host '  No verified watch reached device state. Recheck the main connection screen or pair this PC again.'
+}
+exit 1
+###PS_CONNECT_END###
+
+###PS_WATCHINFO_BEGIN###
+$ErrorActionPreference = "SilentlyContinue"
+$adb = $env:adbPath
+$watchSerial = $env:watchSerial
+$outFile = $env:watchInfoFile
+$pkgOut = (& $adb -s $watchSerial shell "dumpsys package com.loxis.wear" 2>&1) -join "`n"
+$lines = @()
+if ($pkgOut -match 'versionName=([^\s\r\n]+)') {
+    $vName = $Matches[1]
+    if ($pkgOut -match 'versionCode=(\d+)') {
+        $vCode = $Matches[1]
+        $lines += "INSTALLED_VER=$vName"
+        $lines += "INSTALLED_CODE=$vCode"
+    }
+    $listeners = (& $adb -s $watchSerial shell "settings get secure enabled_notification_listeners" 2>&1) -join ""
+    $a11y = (& $adb -s $watchSerial shell "settings get secure enabled_accessibility_services" 2>&1) -join ""
+    if ($listeners -match 'com\.loxis\.wear' -or $a11y -match 'com\.loxis\.wear') {
+        $lines += "FULL_ALREADY=1"
+    } else {
+        $lines += "FULL_ALREADY=0"
+    }
+}
+if ($lines.Count -gt 0 -and -not [string]::IsNullOrEmpty($outFile)) {
+    [IO.File]::WriteAllLines($outFile, $lines, (New-Object System.Text.UTF8Encoding($false)))
+}
+exit 0
+###PS_WATCHINFO_END###
+
+###BOND_JAR_BEGIN###
+UEsDBBQACAgIAAAAIQAAAAAAAAAAAAAAAAALAAkAY2xhc3Nlcy5kZXhVVAUAAQAAAACFll1sHNUV
+x8987Ox6dm2PnTVNNm6yWYfEaWOv7XgTf8QhsRNEpM2HmjSlRIo6u3NtT7I7s9kZb51CQqiiVgKJ
+B4QAKbSVKhAgIRBSxCu8wQNI9AHlgVRKi/rAC0+Foj60/d+P9XqBto5/OXfOPefcc869M74eW7cn
+DpTok75ff/ni8N23f/71W9kvPtr6kzfu/eGfrzeOvn8vTdQgovUL04OkfrZCd4Kk/gfglkY0AHkf
+Er/0pk70AOQdXT57BtGjKdhBtizEAk+AJ8FvwLPgJXAb/B78EbwG3gTvgntASxLtBYvgZyACT4Pf
+gTvgQ3AP/AOksdZesABOg4vgEqgABnxwHTwHXgPvgI/Bp+A++Bv4BvT1EOXBPlACx8A5cAmsgGvg
+GfA8eAW8Bz4AfwJ3wZ/BX8FX4F/AttEvMALGwDRYACiP0FLKgF7QB/qBQ7KvvPFbQBYMkewt7/tW
+sA3kwHbwQ7AT7AIFMALQDtLVviEFSoBHsGBKPZ+1pE1a2dhq/KiySW+yySiblBr/Qtn0Khtb5b2q
+7B1ln1R1kMqxfZB2qDH3bY8blqxhi7LJqzG36cNq88TPVIZMIftoVtSXpiKkgU6OKzkJyW3GRM0a
+/UjIBB0g3u8MHRZ19NKC6INO+4XsoQlRs4yfQQU/FjJJS6JOqe+F5x4hLTomajbpkKi3n6aFNGhO
+1GzTDMl3QNvU42GSD5/b8lkT/7CHlsy54WTEKeiB1gA7oZ+Ewa6bg9oCang4ldJGjRxaf1X0P0cP
+0lXHFpkO6jnjII1ksxRMpGnCzBgj2SGMB2nEHN3Ra1SwwFWnD3EzRiHRi7X6ETFnlSjIO8Qok+Cy
+hNnAGRBWAV6BacoZR/9L1IyRM6doZEjOHU1kqD0HO+wlohv78GzRhJbBeC9WSqLPfM6kiiHzQe7m
+5nxGu/I5gVmej8kl8llCXy0KHH6aM3qFZAyd12TKGCblErtFjPPCx0EN3TVN0KxuoMuBo3NPajpD
+ooNNh583W5/Rr2GcFSvshCXPNHAMbotcTC4TBUuuZlEumRCrtShjcfkwrHKWJnSeyoBnkkvonay6
+KlKxkVsvqrONGWOGhg2DcuaRje4uJbo6r7e7Bz99c+UPdVV+S6xrdOl2w4Ovzz35+iM0eqtPvWu9
+4jzuSqE5Nt6xFw5f/nz7Dm3Y+cu//d9qw/0+OKxl+7WJ/ldf9bU9zg71jcmoc55Rz2l8rdrnXs5n
+xTP/fun5UdL2UWJffuxInqzDfuDHRyi1GAYe8+bypJ0krUx6uUxGuXyS/1emVPmnQcP1m/O0u+wG
+XjP0vWKltsbiMIxXi4vt0THPbcQMViP/y+o4a/lV9n9CnXIDd4WH2rZhVQ2DmAVxcYnL9XietmxM
+hVGxHIYNbp8re26t5V8pukEQxm7sh0Hx/Goz/GU0T0Ply27LLfph8WzTD+JzcZO59XkakOqaG6wU
+l2pu1LEUqhPrVdbgceZpcJP6TOUyq8bdOkT0gxWe9Ld1i2t+zeP5dZlfi2JW5zl3dE22XEPc4ikW
+r4bePGXl3Frs14on0Vw3DhGlf5P2HEMWablB41xN2gXSL5RJe4z0x8o0ePG79W25+D2VdCnbpaRc
+uakLlFPdHncbjfFj1dhv+fE1tJa5HlnQscCjno2tJKNSX6CBalgfb/tFq6xWo2wVHjE761avYIfV
+ZpLDrq65tejkShA22ZIbMUouh83Tbp2RvcJidbLU2GuyKCIHY3lq5YmKqAca2TdKYii8uZXs88ZS
+G5pzrMkdKbnqRqf5VB9/GU65flDzA4Z3YRt/9t2a/yvW1p4KvbUa1rL8oBVeYZTy1aaQWYcJmQEP
+ZIRrMQ00mqzhNoWrPJ6UbPCDVwvIbrJ62GI8f0p3xqNkRyI17kOpOJTbQImWi8ZSUogzy3Rbu3Hj
++MzjhQq6iL4X5goeWy/sL6DdDb8mTv1YPfSYmKisrWAKNY5VV1n1SrRWjwpzy+g221+o+8GY2/AL
+c5P7C9GqOzYJj2W3yrzl6clKxZuaqZQOHvAm2SybmK2Wlg9NeYeqpapbmp3xSgjaYs0Ia8FpZnxq
+fGrMY63CddKT2uKwttUWH5+nbpq3klrPy0lq/80l+gxTf7c7z235jd25u2zWt++8/FvWvvca1Ln7
+mtS5/yaocwe2qHMP1vLSn9+FDTXmf/c1R9rxu5mel2vxu7KZ7+RKaszvDYYjfXn+ltKLD60jx/yO
+/h9QSwcImvnxSn4GAADcCwAAUEsBAhQAFAAICAgAAAAhAJr58Up+BgAA3AsAAAsACQAAAAAAAAAA
+AAAAAAAAAGNsYXNzZXMuZGV4VVQFAAEAAAAAUEsFBgAAAAABAAEAQgAAAMAGAAAAAA==
+###BOND_JAR_END###
+
+###SOURCE_Unpair.java###
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.content.Context;
+import android.os.Looper;
+import java.lang.reflect.Method;
+
+public class Unpair {
+    public static void main(String[] args) throws Exception {
+        String targetMac = args.length > 0 ? args[0] : "";
+        Looper.prepareMainLooper();
+        Class<?> atClass = Class.forName("android.app.ActivityThread");
+        try {
+            atClass.getMethod("initializeMainlineModules").invoke(null);
+        } catch (Throwable t) {
+            System.out.println("initMainline: " + t);
+        }
+        Object at = atClass.getMethod("systemMain").invoke(null);
+        Context sysCtx = (Context) atClass.getMethod("getSystemContext").invoke(at);
+        Context ctx = sysCtx.createPackageContext("com.android.shell", 0);
+        BluetoothManager bm = (BluetoothManager) ctx.getSystemService(Context.BLUETOOTH_SERVICE);
+        System.out.println("bm=" + bm);
+        BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
+        System.out.println("adapter=" + adapter);
+        if (adapter == null) return;
+        for (BluetoothDevice dev : adapter.getBondedDevices()) {
+            System.out.println("Bonded: " + dev.getAddress() + " (" + dev.getName() + ")");
+            if (targetMac.equalsIgnoreCase(dev.getAddress())) {
+                Method m = BluetoothDevice.class.getMethod("removeBond");
+                Object res = m.invoke(dev);
+                System.out.println("removeBond(" + targetMac + ") -> " + res);
+            }
+        }
+    }
+}

@@ -4,7 +4,7 @@ Loxis is a free, open-source Wear OS companion for iPhone. I built it so I could
 
 With Wi-Fi and LTE off on the watch, I can still load a web page through my iPhone over Bluetooth. When an iMessage notification has a **Reply** button, I can answer from my wrist.
 
-**[Website](https://geclon.github.io/Loxis/)** · **[Download the beta](https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.1)** · **[Installation guide](INSTALL.md)** · [Tried Loxis? Tell me how it went](https://github.com/geclon/Loxis/discussions/2)
+**[Website](https://geclon.github.io/Loxis/)** · **[Download the beta](https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.2)** · **[Installation guide](INSTALL.md)** · [Tried Loxis? Tell me how it went](https://github.com/geclon/Loxis/discussions/2)
 
 ![Loxis on iPhone showing the Bluetooth bridge, L Drop and watch controls](docs/screens/iphone.webp)
 

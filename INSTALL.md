@@ -75,35 +75,33 @@ setup-watch.bat      The file you run
 
 ### 3. Run the installer on your PC
 
-**Check the permissions first.** The installer tries to let Loxis do the following on your watch.
+**Check the permissions first.** When you choose **Basic** or **Full**, the installer tries to let Loxis do the following on your watch.
 
 - Change system settings and use Bluetooth.
 - Access files and media, and read or change contacts and call history.
 - Read and post notifications, use Accessibility and control Do Not Disturb.
 - Keep running when the watch saves battery.
 
-The script asks before installation. Press **B** for Basic to set up the bridge, Bluetooth, notification posting and background use. Press **F** for Full to also grant the file, media, contact, call log, notification listener, Accessibility and Do Not Disturb permissions above. Press **C** to cancel. Choosing Basic later does not revoke existing grants. Read [what Loxis can access](PRIVACY.md) and continue only if you’re comfortable with this access.
+Double-click **`setup-watch.bat`** in the folder you extracted. If Windows hides file endings, look for **setup-watch**. If your PC needs ADB, the installer downloads it from Google into this folder. When online, `setup-watch.bat` also checks GitHub Releases for a newer watch package and verifies its **SHA-256** checksum before downloading (or lets you keep your local `Loxis-WearOS.apk`).
 
-Double-click **`setup-watch.bat`** in the folder you extracted. If Windows hides file endings, look for **setup-watch**. This is the only file you need to run. If your PC needs ADB, the installer downloads it from Google into this folder. If the download fails, check your internet connection and press **R** to retry.
+Once the watch is connected, the script shows what is already installed on the watch and lets you choose a mode:
 
-### 4. Pair your PC and watch
+- **U — Update** *(shown when Loxis is already installed)*: installs the new APK (`adb install -r`) while keeping all existing settings and granted permissions, refreshes shell notification delegation if Full setup is already active, and tells you whether `Loxis.ipa` on iPhone needs an update.
+- **B — Basic**: sets up SysProxy, Bluetooth, notification posting and background use. Choosing Basic later does not revoke existing grants.
+- **F — Full**: also grants file, media, contact, call log, notification listener, Accessibility and Do Not Disturb permissions.
+- **R — Repair** *(also available as `setup-watch.bat --repair`)*: restores SysProxy settings (`Runtime = 3`, `Force BLE = 1`), checks GATT service `3675C0FF`, and offers confirmed removal of a stale old Android companion bond if needed, without reinstalling the APK.
+- **C — Cancel**.
 
-**Is this PC listed under Wireless debugging → Paired devices on the watch?** If so, press **Enter** at the first address prompt and go straight to step 5.
+Read [what Loxis can access](PRIVACY.md) and continue only if you’re comfortable with this access. You can also run `setup-watch.bat --check` to test the Wireless debugging connection without changing the watch.
 
-**First time?** Tap **Pair new device** on your watch and keep that screen open.
+### 4. Pair and connect your PC and watch
 
-1. At **Pairing IP:port**, type the full address, including the colon. It looks like `192.0.2.20:37123`. Press **Enter**.
-2. At **Pairing code**, type the separate **six-digit** code from the same screen. A code can start with zero, like `042681`. Press **Enter**.
+`setup-watch.bat` scans the local network for **Wireless debugging** endpoints using `adb mdns`.
 
-Use your watch’s own numbers. In the example, `37123` is the port. If pairing fails, reopen **Pair new device** and enter the new address and code. The installer stays open.
+- **First time?** Choose **[P] Pair this PC for the first time**, open **Pair new device** on the watch, enter the **Pairing IP:port** (for example `192.0.2.20:37123`), then enter the six-digit pairing code when prompted. Close **Pair new device** when ADB confirms pairing.
+- **Already paired?** Pick your watch from the numbered list or type the **IP address & port** from the main **Wireless debugging** screen (for example `192.0.2.20:40891`). Entering just the port number won’t work.
 
-### 5. Connect and install
-
-Go back one screen to **Wireless debugging → IP address & port**. At **Connection IP:port**, enter that whole address, for example `192.0.2.20:40891`. The part after the colon changes. Entering just `40891` won’t work.
-
-If the connection fails, check the address again and retry in the same window. Type **P** to pair again or **Q** to cancel. If installation fails, choose **R** to retry or **A** to enter a new connection address.
-
-Approve the connection on the watch if asked. Wait for **Loxis installation and watch setup finished**. Turn off **Wireless debugging** and **ADB debugging** when you’re done.
+Approve the connection on the watch if asked. Wait for **Loxis installation and watch setup finished** (or the update/repair summary). Turn off **Wireless debugging** and **ADB debugging** when you’re done.
 
 ## Connect
 
