@@ -1,0 +1,26 @@
+<resources>
+    <string name="drive_install_confirm">Dotknij, aby sprawdzić instalację APK.</string>
+    <string name="drive_uninstall_confirm">Dotknij, aby sprawdzić usuwanie aplikacji.</string>
+    <string name="drive_storage">Pamięć zegarka</string>
+    <string name="drive_free">Wolne %1$s</string>
+    <string name="drive_folder">Nowy folder</string>
+    <string name="drive_file">Nowy plik</string>
+    <string name="drive_open">Otwórz</string>
+    <string name="drive_copy">Kopiuj</string>
+    <string name="drive_move">Przenieś</string>
+    <string name="drive_extract">Rozpakuj ZIP</string>
+    <string name="drive_here">Użyj tego folderu</string>
+    <string name="drive_rename">Zmień nazwę</string>
+    <string name="drive_trash">Kosz</string>
+    <string name="drive_remove">Przenieś do kosza</string>
+    <string name="drive_purge">Usuń trwale</string>
+    <string name="drive_restore">Przywróć</string>
+    <string name="drive_install">Zainstaluj APK</string>
+    <string name="drive_failed">Nie udało się wykonać operacji.</string>
+    <string name="drive_unsupported">Brak aplikacji do tego pliku.</string>
+    <string name="drive_empty">Pusty folder</string>
+    <string name="drive_busy">Przetwarzanie…</string>
+    <string name="drive_up">Poziom wyżej</string>
+    <string name="drive_incompatible">Niezgodny APK</string>
+    <string name="drive_conflict">Nazwa jest już używana.</string>
+</resources>

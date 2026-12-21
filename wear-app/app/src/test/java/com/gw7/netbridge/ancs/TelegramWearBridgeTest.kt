@@ -15,7 +15,6 @@ import com.gw7.netbridge.FeatureGattTestDevice
 import com.gw7.netbridge.RecordingFeatureGatt
 import com.gw7.netbridge.characteristic
 import org.junit.After
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -74,7 +73,7 @@ class TelegramWearBridgeTest {
     }
 
     @Test
-    fun listenerDismissesMatchingEventsAndSkipsEventsAlreadyRemovedByPhone() {
+    fun nativeTelegramDismissalNeverWritesAnAncsAction() {
         installTelegram()
         incoming(42)
         incoming(43, title = "Other chat")
@@ -89,11 +88,12 @@ class TelegramWearBridgeTest {
         assertEquals(before, phone.recording.attempts.size)
         listener.onNotificationRemoved(sbn)
         FeatureGattTestDevice.advance(0)
-        assertEquals(before + 1, phone.recording.attempts.size)
-        assertArrayEquals(buildPerformNotificationActionCommand(42, AncsProtocol.ACTION_ID_NEGATIVE),
-            phone.recording.attempts.last().second)
+        assertEquals(before, phone.recording.attempts.size)
+        assertTrue(TelegramWearBridge.takeDismissed(emptyList(), emptyList(), all = true).isEmpty())
         listener.onNotificationRemoved(sbn, null, NotificationListenerService.REASON_CANCEL_ALL)
-        assertEquals(before + 1, phone.recording.attempts.size)
+        FeatureGattTestDevice.advance(500)
+        assertEquals(before, phone.recording.attempts.size)
+        assertFalse(phone.recording.attempts.any { it.second.firstOrNull() == AncsProtocol.PERFORM_NOTIFICATION_ACTION.toByte() })
     }
 
     private fun installTelegram() {
@@ -106,7 +106,7 @@ class TelegramWearBridgeTest {
     private fun incoming(uid: Byte, title: String = "Alex", message: String = "See you", subtitle: String = "") {
         phone.notify(source, byteArrayOf(0, 0, AncsCategoryId.SOCIAL.id.toByte(), 1, uid, 0, 0, 0))
         phone.notify(data, byteArrayOf(0, uid, 0, 0, 0) +
-            attribute(0, TelegramWearBridge.IOS_BUNDLE) + attribute(1, title) + attribute(2, subtitle) + attribute(3, message))
+            attribute(0, TelegramWearBridge.IOS_BUNDLE) + attribute(1, title) + attribute(2, subtitle) + attribute(3, message) + attribute(5, ""))
     }
 
     private fun attribute(id: Byte, text: String): ByteArray {

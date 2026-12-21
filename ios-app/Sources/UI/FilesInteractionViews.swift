@@ -22,8 +22,12 @@ struct FilesTransportPicker: View {
 
     var body: some View {
         Picker(LoxisL10n.tr("files.transport.title"), selection: $bridge.lDropTransportMode) {
-            Text(LoxisL10n.tr("files.transport.bluetooth")).tag(LDropTransportMode.bluetoothPowerSaving)
-            Text(LoxisL10n.tr("files.transport.wifi")).tag(LDropTransportMode.wifiFast)
+            Text(verbatim: "Bluetooth")
+                .accessibilityLabel(Text(LoxisL10n.tr("files.transport.bluetooth")))
+                .tag(LDropTransportMode.bluetoothPowerSaving)
+            Text(verbatim: "Wi-Fi")
+                .accessibilityLabel(Text(LoxisL10n.tr("files.transport.wifi")))
+                .tag(LDropTransportMode.wifiFast)
         }
         .pickerStyle(.segmented)
         .disabled(bridge.watchTransferIsActive || bridge.watchBleWakeInProgress)
@@ -66,7 +70,7 @@ struct FilesTransportGlyph: View {
 
     private var symbol: String {
         if mode == .bluetoothPowerSaving { return "antenna.radiowaves.left.and.right" }
-        return state == .off ? "wifi.slash" : "wifi"
+        return "wifi"
     }
 
     private func ripple(_ phase: Double) -> some View {
@@ -96,7 +100,8 @@ struct FilesSentNotice: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(LoxisL10n.tr("watchfs.transfer.sent_to_watch")).font(.subheadline.weight(.semibold))
-                        Text(notice.fileName).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                        Text(verbatim: notice.fileName).font(.footnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -183,7 +188,7 @@ struct ReceivedFileLabel: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: url.deletingPathExtension().lastPathComponent)
                     .font(.subheadline.weight(.medium))
-                    .lineLimit(1).truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(Text(verbatim: url.lastPathComponent))
                 let ext = url.pathExtension.uppercased()
                 let size = byteCount.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
@@ -293,7 +298,9 @@ struct FileTransferMeter: View {
                     .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 4)))
             } else {
                 Group {
-                    if let fraction {
+                    if let fraction, fraction >= 1 {
+                        ProgressView(LoxisL10n.tr("files.meter.verifying")).font(.footnote)
+                    } else if let fraction {
                         ProgressView(value: min(1, max(0, fraction)))
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: fraction)
                     } else {

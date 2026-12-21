@@ -30,6 +30,16 @@ class RecordingFeatureGatt : ShadowBluetoothGatt() {
     var mtuRequestAccepted = true
     var reportMtu = true
     var rejectQueueSubscription = false
+    val descriptorStatuses = ArrayDeque<Int>()
+    var refreshCount = 0
+    var refreshFails = false
+
+    @Implementation
+    protected fun refresh(): Boolean {
+        refreshCount++
+        if (refreshFails) throw SecurityException("Refresh unavailable")
+        return true
+    }
     var attributeReadValue: ByteArray? = null
     val mtuRequests = mutableListOf<Int>()
     val attempts = mutableListOf<Pair<UUID, ByteArray>>()
@@ -71,7 +81,7 @@ class RecordingFeatureGatt : ShadowBluetoothGatt() {
 
     @Implementation
     protected fun writeDescriptor(descriptor: BluetoothGattDescriptor, value: ByteArray): Int {
-        gattCallback.onDescriptorWrite(gatt, descriptor, BluetoothGatt.GATT_SUCCESS)
+        gattCallback.onDescriptorWrite(gatt, descriptor, descriptorStatuses.removeFirstOrNull() ?: BluetoothGatt.GATT_SUCCESS)
         return BluetoothStatusCodes.SUCCESS
     }
 }

@@ -44,11 +44,8 @@ class TelegramNotificationListenerService : NotificationListenerService() {
             extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString())
         val all = reason == REASON_CANCEL_ALL || reason == REASON_GROUP_SUMMARY_CANCELED ||
             notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
-        val uids = TelegramWearBridge.takeDismissed(titles, texts, all)
-        if (uids.isNotEmpty()) {
-            val client = AncsClient.get(applicationContext)
-            uids.forEach(client::performNegativeAction)
-        }
+        // Removing a Telegram card (especially an entire group) is not an iPhone action.
+        TelegramWearBridge.takeDismissed(titles, texts, all)
     }
 
     private companion object {

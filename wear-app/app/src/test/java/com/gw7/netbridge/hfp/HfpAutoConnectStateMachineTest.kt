@@ -49,6 +49,54 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class HfpAutoConnectStateMachineTest {
     @Test
+    fun reportsExistingBatteryOncePerConnectedLinkAndOnlyWhenTheStepChanges() = with(Link()) {
+        machine.onWatchBattery(81)
+        connected = true
+        start()
+        advance(7_999L)
+        assertTrue(reports.isEmpty())
+        advance(1L)
+        machine.onHfpProfileStateChanged(PHONE_MAC, BluetoothProfile.STATE_CONNECTED)
+        machine.onWatchBattery(79)
+        machine.onWatchBattery(74)
+        machine.onWatchBattery(-1)
+        machine.onWatchBattery(101)
+        assertEquals(listOf(7 to true, 6 to false), reports)
+        machine.onBleDisconnected()
+        machine.onWatchBattery(0)
+        assertEquals(2, reports.size)
+        machine.onBleConnected()
+        advance(8_000L)
+        machine.onWatchBattery(100)
+        assertEquals(listOf(0 to true, 9 to false), reports.takeLast(2))
+    }
+
+    @Test
+    fun optionalBatteryErrorsAndStaleWorkNeverChangeCallState() = with(Link()) {
+        start()
+        connected = true
+        advance(8_000L)
+        rejectBattery = true
+        machine.onWatchBattery(50)
+        machine.onWatchBattery(49)
+        assertEquals(listOf(4 to true, 4 to true), reports)
+        batteryFailure = SecurityException()
+        machine.onWatchBattery(40)
+        machine.onWatchBattery(25)
+        assertEquals(3, reports.size)
+        assertEquals(CONNECTED, state)
+        machine.onBleDisconnected()
+        machine.onBleConnected()
+        batteryFailure = null
+        advance(8_000L)
+        deferWorker = true
+        machine.onWatchBattery(60)
+        machine.stop()
+        workerTasks.removeFirst().run()
+        assertEquals(4, reports.size)
+    }
+
+    @Test
     fun userAndSystemCanEachDisableAllTriggers() {
         for ((enabled, systemAllowed) in listOf(false to true, true to false)) {
             with(Link()) {
@@ -1641,6 +1689,15 @@ class HfpAutoConnectStateMachineTest {
         var isBound = initiallyBound
             private set
         override val session: HfpProfileSession? get() = this.takeIf { isBound }
+        val reports = mutableListOf<Pair<Int, Boolean>>()
+        var rejectBattery = false
+        var batteryFailure: Exception? = null
+        override fun reportBattery(address: String, level: Int, initialize: Boolean): Boolean {
+            assertEquals(PHONE_MAC, address)
+            reports += level to initialize
+            batteryFailure?.let { throw it }
+            return !rejectBattery
+        }
         var liveAwake = true
         var deferWorker = false
         val workerTasks = ArrayDeque<Runnable>()
@@ -1787,6 +1844,20 @@ class HfpAutoConnectStateMachineTest {
 @Config(manifest = Config.NONE, sdk = [34])
 @LooperMode(LooperMode.Mode.PAUSED)
 class HfpProxyLifecycleTest {
+    @Test
+    fun appleBatteryCommandsUseTheVerifiedProfileAndNegotiateOnce() = with(Fixture()) {
+        machine.onWatchBattery(90)
+        startBind()
+        val proxy = CompleteProxy(clccResult = true)
+        deliver(requests.single(), proxy)
+        machine.onWatchBattery(80)
+        assertEquals(3, proxy.appleCommands.size)
+        assertTrue(proxy.appleCommands[0].matches(Regex("[+]XAPL=[0-9a-fA-F]{4}-0000-[0-9a-fA-F]{4},2")))
+        assertEquals(listOf("+IPHONEACCEV=1,1,8", "+IPHONEACCEV=1,1,7"), proxy.appleCommands.drop(1))
+        assertEquals(CONNECTED, machine.snapshot.state)
+        machine.stop()
+    }
+
     @Test
     fun latePlatformProxyIsClosedWithoutPublishingAfterBleLossDisableBluetoothOffOrStop() {
         val cancellations = listOf<(Fixture) -> Unit>(
@@ -2105,6 +2176,20 @@ class HfpProxyLifecycleTest {
     }
 
     @Test
+    fun deniedCurrentCallsIsSkippedAfterFirstFailureAndClccStillFindsConnection() = with(Fixture()) {
+        startBind()
+        val proxy = DeniedCallListProxy()
+        deliver(requests.single(), proxy)
+        assertEquals(CONNECTED, machine.snapshot.state)
+        val session = checkNotNull(profile.session)
+        repeat(2) { assertFalse(session.hasActiveCalls(PHONE_MAC)) }
+        assertEquals(1, proxy.callListRequests)
+        assertEquals(BluetoothProfile.STATE_CONNECTED, session.connectionState(PHONE_MAC))
+        machine.stop()
+        cleanup.removeFirst().run()
+    }
+
+    @Test
     fun clccOnlyProxySucceedsWithoutTouchingVendorLookupAndVendorOnlyFallsBack() {
         with(Fixture()) {
             startBind()
@@ -2113,11 +2198,11 @@ class HfpProxyLifecycleTest {
             assertEquals(CONNECTED, machine.snapshot.state)
             assertEquals(1, clccOnly.clccCalls)
             val boundProxy = checkNotNull(profile.session)
-            val capabilities = checkNotNull(
-                ReflectionHelpers.getField<Lazy<*>>(boundProxy, "capabilities\$delegate").value
-            )
-            val vendorDelegate = ReflectionHelpers.getField<Lazy<*>>(capabilities, "vendorClcc\$delegate")
+            val vendorDelegate = ReflectionHelpers.getField<Lazy<*>>(boundProxy, "vendorCommand\$delegate")
             assertFalse(vendorDelegate.isInitialized())
+            machine.onWatchBattery(50)
+            assertTrue(vendorDelegate.isInitialized())
+            assertEquals(CONNECTED, machine.snapshot.state)
             machine.stop()
             cleanup.removeFirst().run()
         }
@@ -2288,6 +2373,20 @@ class HfpProxyLifecycleTest {
         open fun connect(device: BluetoothDevice): Boolean = false
     }
 
+    class DeniedCallListProxy : ConnectOnlyProxy() {
+        var callListRequests = 0
+            private set
+
+        @Suppress("UNUSED_PARAMETER")
+        fun sendAtClccCommand(device: BluetoothDevice): Boolean = true
+
+        @Suppress("UNUSED_PARAMETER")
+        fun getCurrentCalls(device: BluetoothDevice): List<Any> {
+            callListRequests++
+            throw SecurityException("getCurrentCalls denied")
+        }
+    }
+
     class CompleteProxy(
         private val clccResult: Boolean = false,
         private val clccUnavailable: Boolean = false,
@@ -2315,8 +2414,13 @@ class HfpProxyLifecycleTest {
             return clccResult
         }
 
+        val appleCommands = mutableListOf<String>()
         fun sendVendorAtCommand(device: BluetoothDevice, vendorId: Int, command: String): Boolean {
             assertEquals(PHONE_MAC, device.address)
+            if (vendorId == 0x004C) {
+                appleCommands += command
+                return true
+            }
             assertEquals(0, vendorId)
             assertEquals("+CLCC", command)
             vendorCalls++

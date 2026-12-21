@@ -156,6 +156,8 @@ internal class HfpCallCoordinator(
 
     fun onBleDisconnected() = hfp.onBleDisconnected()
 
+    fun onWatchBattery(percent: Int) = hfp.onWatchBattery(percent)
+
     fun onPowerState(isInteractive: Boolean, isDeepIdle: Boolean) = hfp.onPowerState(isInteractive, isDeepIdle)
 
     fun onScreenOn(isDeepIdle: Boolean) = hfp.onScreenOn(isDeepIdle)

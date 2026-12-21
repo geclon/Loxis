@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nh_title">Historia powiadomień</string>
+    <string name="nh_notice">Na zegarku zapisywane są tylko nazwa aplikacji i czas odebrania powiadomienia, maksymalnie przez 48 godzin. Treść wiadomości nie jest zapisywana.</string>
+    <string name="nh_enable">Włącz historię</string>
+    <string name="nh_disable">Wyłącz historię</string>
+    <string name="nh_clear">Wyczyść historię</string>
+    <string name="nh_confirm_disable">Przestać zapisywać nowe wpisy i usunąć z zegarka historię tego iPhone’a?</string>
+    <string name="nh_confirm_clear">Usunąć z zegarka historię tego iPhone’a? Nowe powiadomienia nadal będą zapisywane.</string>
+    <string name="nh_cancel">Anuluj</string>
+    <string name="nh_loading">Wczytywanie…</string>
+    <string name="nh_peer">Odblokuj zegarek i połącz go ze sparowanym iPhone’em, aby ustawić lub wyświetlić jego historię.</string>
+    <string name="nh_unavailable">Historia jest niedostępna. Spróbuj ponownie po odblokowaniu zegarka.</string>
+    <string name="nh_error">Nie udało się zapisać zmiany. Spróbuj ponownie.</string>
+    <string name="nh_empty">Nie zapisano jeszcze nowych powiadomień.</string>
+    <string name="nh_received">Odebrano o %1$s</string>
+</resources>

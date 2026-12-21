@@ -23,6 +23,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <!-- Notification forwarding checks the system-app flag before accepting any app. -->
@@ -45,6 +47,7 @@
     <queries>
         <package android:name="com.android.shell" />
         <package android:name="org.telegram.messenger" />
+        <package android:name="com.samsung.android.mediacontroller" />
     </queries>
 
     <application
@@ -66,6 +69,7 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".wifidrop.WatchDriveActivity" android:exported="false" />
         <activity android:name=".wifidrop.WifiDropActivity" android:exported="false" />
         <activity android:name=".feature.FeatureToolsActivity" android:exported="false" />
         <activity android:name=".feature.FindPhoneActivity" android:exported="false" />
@@ -73,6 +77,8 @@
             android:launchMode="singleTop" android:excludeFromRecents="true"
             android:taskAffinity="" android:exported="false" />
         <activity android:name=".reminders.RemindersActivity" android:exported="false" />
+        <activity android:name=".ancs.NotificationHistoryActivity" android:exported="false" />
+        <activity android:name=".battery.BatteryAlertsActivity" android:exported="false" />
         <activity android:name=".contacts.ContactsAndCallsActivity" android:exported="false" />
 
         <service android:name=".contacts.ContactsAccountService" android:exported="true"
@@ -133,6 +139,26 @@
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:noHistory="true"
+            android:launchMode="singleTop" />
+
+        <activity android:name=".ancs.AncsActionActivity" android:exported="false" android:excludeFromRecents="true" />
+
+        <!-- History never opens credential-protected data before the first unlock. -->
+        <receiver
+            android:name=".ancs.HistoryExpiryReceiver"
+            android:directBootAware="false"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+        </receiver>
+
+        <activity
+            android:name=".media.LoxisMediaPlayerActivity"
+            android:theme="@style/Theme.NetBridge.VolumeOverlay"
+            android:exported="false"
             android:launchMode="singleTop" />
 
         <receiver

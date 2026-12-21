@@ -4,6 +4,19 @@ import Foundation
 import UserNotifications
 #endif
 
+/// ANCS can omit either field and truncate its end. Mark the start of both
+/// with the sequence recognized by existing Loxis watches, even under a new app ID.
+struct LoxisNotificationText {
+    private static let marker = "\u{200B}\u{2060}"
+    let title: String
+    let body: String
+
+    init(title: String, body: String) {
+        self.title = Self.marker + title
+        self.body = Self.marker + body
+    }
+}
+
 @MainActor
 public final class WatchNotificationBridge: ObservableObject {
     public enum Authorization: Equatable, Sendable {

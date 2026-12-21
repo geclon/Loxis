@@ -24,7 +24,7 @@ import org.robolectric.shadows.ShadowBluetoothGatt
 
 class FeatureChannelProtocolTest {
     private val golden = listOf(
-        "0101000000000000000006000100ff010000",
+        "0101000000000000000006000100ffa70000",
         "0102020000000000000005000125000000",
         "0110000001000000000003005a0201",
         "012000000201000034120200030a",
@@ -38,6 +38,9 @@ class FeatureChannelProtocolTest {
         "014102000a0000003712010003",
         "015000000b0000000000040001020001",
         "015102000c000000381202000601",
+        "013400000e0000003912070000000000000000",
+        "013502000f000000391209000001000000ff7fffff",
+        "011100000d0000000000010056",
     )
     private fun hex(value: String) = value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     private fun frame(type: FeatureFrameType, sequence: Long, id: Int, payload: ByteArray) =
@@ -79,6 +82,39 @@ class FeatureChannelProtocolTest {
         assertEquals(FeatureQuietState(true, 2, 0, applyWatchDnd = true), FeatureFrame.parse(hex(golden[12])).quietState())
         assertEquals(FeatureQuietAck(FeatureStatus.FAILED, true), FeatureFrame.parse(hex(golden[13])).quietAck())
         assertEquals(0x1238, frame(FeatureFrameType.QUIET_STATE, 13, 0x1238, hex("01020102")).header.requestId)
+    }
+
+    @Test fun phoneBatteryIsOneByteAndRequiresBothPeers() {
+        val type = FeatureFrameType.PHONE_BATTERY
+        val legacy = 0x1ffL
+        assertEquals(86, FeatureFrame.parse(hex(golden[16])).phoneBattery())
+        assertTrue(type.allows(fromWatch = false, FeatureMask.ALL))
+        assertFalse(type.allows(fromWatch = true, FeatureMask.ALL))
+        for ((watch, phone) in listOf(legacy to FeatureMask.ALL, FeatureMask.ALL to legacy)) {
+            val ready = FeatureNegotiation.ready(FeatureNegotiation.hello(watch), phone)
+            val agreed = FeatureNegotiation.agreed(ready, watch)
+            assertEquals(legacy, agreed)
+            assertFalse(type.allows(fromWatch = false, agreed))
+        }
+        for (percent in listOf(0, 100, 255)) {
+            val packet = frame(type, 1, 0, byteArrayOf(percent.toByte()))
+            val parsed = FeatureFrame.parseIncoming(packet.bytes)
+            assertEquals(percent.takeUnless { it == 255 }, parsed.phoneBattery())
+            assertNull(parsed.phoneBatteryCharging())
+        }
+        val chargingFrame = FeatureFrame.parseIncoming(frame(type, 2, 0, byteArrayOf(72, 1)).bytes)
+        assertEquals(72, chargingFrame.phoneBattery())
+        assertEquals(true, chargingFrame.phoneBatteryCharging())
+        val unpluggedFrame = FeatureFrame.parseIncoming(frame(type, 3, 0, byteArrayOf(72, 0)).bytes)
+        assertEquals(72, unpluggedFrame.phoneBattery())
+        assertEquals(false, unpluggedFrame.phoneBatteryCharging())
+        val unknownStateFrame = FeatureFrame.parseIncoming(frame(type, 4, 0, byteArrayOf(72, 255.toByte())).bytes)
+        assertEquals(72, unknownStateFrame.phoneBattery())
+        assertNull(unknownStateFrame.phoneBatteryCharging())
+        for (bad in listOf("", "65", "fe", "0103", "010000")) {
+            assertThrows(IllegalArgumentException::class.java) { frame(type, 1, 0, hex(bad)) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { frame(type, 1, 1, hex("32")) }
     }
 
     @Test fun rejectsMalformedFrames() {
@@ -235,8 +271,9 @@ class FeatureChannelStateTest {
     private val recording = Shadow.extract<RecordingFeatureGatt>(gatt)
     private val handler = Handler(Looper.getMainLooper())
     private var canWrite = true
-    private val mask = FeatureMask.FIND_PHONE or FeatureMask.FIND_WATCH or FeatureMask.CLIPBOARD or
-        FeatureMask.NOTIFICATIONS or FeatureMask.QUIET_MODE or FeatureMask.SLEEP_POWER_SAVING or FeatureMask.WORK_MODE
+    private val mask = FeatureMask.PHONE_BATTERY or FeatureMask.PHONE_BATTERY_STATE or FeatureMask.FIND_PHONE or FeatureMask.FIND_WATCH or FeatureMask.CLIPBOARD or
+        FeatureMask.NOTIFICATIONS or FeatureMask.QUIET_MODE or FeatureMask.SLEEP_POWER_SAVING or FeatureMask.WORK_MODE or
+        FeatureMask.BATTERY or FeatureMask.FAST_WATCH_BATTERY
     private var stalledGatt: BluetoothGatt? = null
     private val channel = FeatureChannel(RuntimeEnvironment.getApplication(), handler, { it === gatt },
         { canWrite }, {}, supportedFeatures = mask, onGattStalled = { stalledGatt = it })
@@ -274,6 +311,54 @@ class FeatureChannelStateTest {
         assertArrayEquals(FeatureFragments.ack(0), recording.attempts.last().second)
         assertEquals(FeatureChannel.Connection(true, mask), channel.connection.value)
         recording.attempts.clear()
+    }
+
+    @Test fun watchBatteryCompletesOnlyAfterGattAcceptsIt() {
+        activate()
+        recording.reportWrites = false
+        val delivery = mutableListOf<FeatureStatus>()
+        channel.battery(FeatureBattery(98, 1, true)) { delivery.add(it) }
+        advance(300)
+        assertEquals(FeatureFrameType.BATTERY, FeatureHeader.parse(recording.attempts.single().second, 1).type)
+        assertTrue(delivery.isEmpty())
+        channel.characteristicWritten(gatt, input, BluetoothGatt.GATT_SUCCESS)
+        assertEquals(listOf(FeatureStatus.OK), delivery)
+    }
+
+    @Test fun watchBatteryBlockedByKeepAliveCanBeRetriedAfterItExpires() {
+        activate()
+        canWrite = false
+        val delivery = mutableListOf<FeatureStatus>()
+        val battery = FeatureBattery(98, 1, true)
+        channel.battery(battery) { delivery.add(it) }
+        advance(0)
+        assertTrue(delivery.isEmpty())
+        advance(FeatureLink.TRANSFER_MS)
+        assertEquals(listOf(FeatureStatus.BUSY), delivery)
+        assertTrue(recording.attempts.isEmpty())
+        canWrite = true
+        channel.battery(battery) { delivery.add(it) }
+        advance(300)
+        assertEquals(listOf(FeatureStatus.BUSY, FeatureStatus.OK), delivery)
+    }
+
+    @Test fun phoneBatteryAppearsAfterAckAndClearsOnUnknownAndDisconnect() {
+        activate()
+        val updates = mutableListOf<Pair<Int?, Boolean?>>()
+        channel.onPhoneBattery { level, charging -> updates.add(level to charging) }
+        fun deliver(seq: Long, vararg payload: Byte) {
+            val packet = received(FeatureFrameType.PHONE_BATTERY, seq, 0, payload)
+            channel.changed(output, FeatureFragments.value(packet, 0))
+            advance(300)
+            assertArrayEquals(FeatureFragments.ack(0), recording.attempts.last().second)
+        }
+        deliver(1, 86.toByte(), 1.toByte())
+        deliver(2, 255.toByte(), 0.toByte())
+        deliver(3, 0.toByte())
+        assertEquals(listOf(86 to true, null to false, 0 to null), updates)
+        assertTrue(channel.connection.value.connected)
+        channel.closeGatt()
+        assertEquals(null to null, updates.last())
     }
 
     @Test fun negotiatesOnlyWithResponsiveInstanceAfterBluetoothRecovery() {

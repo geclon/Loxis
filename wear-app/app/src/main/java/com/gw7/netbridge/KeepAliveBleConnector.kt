@@ -44,6 +44,7 @@ internal class KeepAliveBleConnector(internal val host: BleCentralKeepAliveServi
     internal var linkConnectedAtElapsedMs: Long = 0L
 
     fun handleBluetoothOff() {
+        host.batteryServer.stop()
         host.linkMonitor.releaseRecovery()
         host.hfpCalls.onBluetoothStateChanged(false)
         com.gw7.netbridge.map.ClassicIphoneLocator.stopPassiveCarKitSdp()
@@ -65,7 +66,9 @@ internal class KeepAliveBleConnector(internal val host: BleCentralKeepAliveServi
         host.hfpCalls.onBluetoothStateChanged(true)
         com.gw7.netbridge.map.ClassicIphoneLocator.startPassiveCarKitSdp(host)
         connectToCompanion(forceReconnect = true)
-        host.sysProxyRecovery.schedule(SYSPROXY_RECOVERY_START_DELAY_MS, "bt_state_on")
+        if (!host.sysProxyRecovery.scheduleAtBootIfNeeded(restartDelay = true)) {
+            host.sysProxyRecovery.schedule(SYSPROXY_RECOVERY_START_DELAY_MS, "bt_state_on")
+        }
     }
 
     fun handleScreenOffDuringScan() = suppressScans("ACTION_SCREEN_OFF", "screen off", "Screen off during scan")
@@ -87,16 +90,26 @@ internal class KeepAliveBleConnector(internal val host: BleCentralKeepAliveServi
     }
 
     fun handleScreenOn() {
+        if (!host.isScreenInteractiveForUpgradeScan()) return
+        if (!hasBluetoothConnectPermission(host)) {
+            // A pending background retry cannot use Bluetooth either. Recheck on
+            // the next start or unlock after permission has been granted.
+            cancelPendingRetry()
+            return
+        }
         upgradeScanMissStreak = 0
-        if (activeGatt == null && pendingRetryRunnable != null && activeScanCallback == null) {
+        val gatt = activeGatt
+        if (gatt == null && activeScanCallback == null) {
             cancelPendingRetry()
             preferHighPriorityScanOnce = true
             connectToCompanion(forceReconnect = false)
         }
-        if (host.isScreenInteractiveForUpgradeScan() &&
-            host.stateMachine.shouldScheduleUpgradeScan() &&
-            activeGatt != null
-        ) {
+        if (activeGatt == null && activeScanCallback != null) reconnectKnownPeer()
+        if (gatt != null && host.getConnectedDevice() != null) {
+            host.gattSession.resumeAfterWake(gatt)
+            host.featureClients.requestContactSyncOnWake()
+        }
+        if (host.stateMachine.shouldScheduleUpgradeScan() && activeGatt != null) {
             scheduleUpgradeScan()
         }
     }
@@ -232,6 +245,7 @@ internal class KeepAliveBleConnector(internal val host: BleCentralKeepAliveServi
     @SuppressLint("MissingPermission")
     internal fun connectToCompanion(forceReconnect: Boolean) {
         if (!hasBluetoothConnectPermission(host)) {
+            host.batteryServer.stop()
             cancelUpgradeScanAndTimer()
             stopBleScan()
             closeActiveGatt()
@@ -249,6 +263,7 @@ internal class KeepAliveBleConnector(internal val host: BleCentralKeepAliveServi
         val bluetoothManager = host.getSystemService(BluetoothManager::class.java)
         val adapter = bluetoothManager?.adapter
         if (bluetoothManager == null || adapter == null || !adapter.isEnabled) {
+            host.batteryServer.stop()
             cancelUpgradeScanAndTimer()
             stopBleScan()
             closeActiveGatt()
@@ -259,6 +274,7 @@ internal class KeepAliveBleConnector(internal val host: BleCentralKeepAliveServi
             return
         }
 
+        host.batteryServer.start(bluetoothManager)
         val alreadyConnecting = activeScanCallback != null || pendingRetryRunnable != null ||
             (activeGatt != null && host.stateMachine.state != BleCentralRoleState.DISCONNECTED)
         if (!forceReconnect && alreadyConnecting) {
@@ -281,6 +297,7 @@ internal class KeepAliveBleConnector(internal val host: BleCentralKeepAliveServi
     internal fun onKeepAliveSubscribed(gatt: BluetoothGatt) {
         if (gatt !== activeGatt) return
         lastSubscribedDevice = gatt.device
+        host.batteryServer.resumeSubscription(gatt.device)
         host.publishSnapshot(lastStatus = BluetoothGatt.GATT_SUCCESS, running = true)
         // Discovery by GATT_SERVER and by advertisement can point at the same iPhone.
         // A successful subscription is stronger evidence than a new advertisement.
@@ -322,7 +339,7 @@ internal class KeepAliveBleConnector(internal val host: BleCentralKeepAliveServi
         }.getOrDefault(false)
         if (!connected) return
         // Allow one shortcut per successful subscription. A failed attempt gets a full scan.
-        Log.i(TAG, "Validated SysProxy and previous KeepAlive peer available; ending scan early")
+        Log.i(TAG, "Previous KeepAlive peer has an active BLE link; ending scan early")
         stopBleScan()
         connectToDiscoveredDevice(peer, isFallback = true)
     }
@@ -465,13 +482,14 @@ internal class KeepAliveBleConnector(internal val host: BleCentralKeepAliveServi
         reason: String,
         diagnosticReason: BleDiagnosticReason = BleDiagnosticReason.SCAN_TIMEOUT
     ) {
-        val fallbackDevice = findGattServerConnectedDevice(bluetoothManager)
+        val connected = findGattServerConnectedDevice(bluetoothManager)
+        val fallbackDevice = connected ?: findBondedIphone(bluetoothManager)
         if (fallbackDevice != null) {
             Log.i(
                 TAG,
-                "Using GATT_SERVER connected RPA ${fallbackDevice.address} as fallback ($reason)"
+                "Using Bluetooth peer ${fallbackDevice.address} as fallback ($reason)"
             )
-            connectToDiscoveredDevice(fallbackDevice, isFallback = true)
+            connectToDiscoveredDevice(fallbackDevice, isFallback = true, directBond = connected == null)
             return
         }
 
@@ -482,28 +500,48 @@ internal class KeepAliveBleConnector(internal val host: BleCentralKeepAliveServi
     }
 
     @SuppressLint("MissingPermission")
-    internal fun findGattServerConnectedDevice(bluetoothManager: BluetoothManager): BluetoothDevice? {
-        val connected = try {
-            bluetoothManager.getConnectedDevices(BluetoothProfile.GATT_SERVER)
-        } catch (se: SecurityException) {
-            Log.w(TAG, "getConnectedDevices(GATT_SERVER) SecurityException: ${se.message}")
-            emptyList()
+    private fun findBondedIphone(manager: BluetoothManager): BluetoothDevice? {
+        // Without Loxis there may be neither a KeepAlive advertisement nor a
+        // reverse GATT connection. Only initiate LE to an identified bonded phone.
+        val target = KeepAliveServiceActions.resolveTarget(host) ?: return null
+        return try {
+            manager.adapter?.bondedDevices.orEmpty().firstOrNull { device ->
+                device.address.equals(target.mac, ignoreCase = true) &&
+                    device.type != BluetoothDevice.DEVICE_TYPE_CLASSIC &&
+                    KeepAliveLinkTuning.isIphoneFallback(target, CompanionTargetResolver.describe(device))
+            }
+        } catch (_: SecurityException) {
+            null
         }
-        if (connected.isEmpty()) return null
-        return connected.firstOrNull {
-            it.type == BluetoothDevice.DEVICE_TYPE_LE || it.type == BluetoothDevice.DEVICE_TYPE_DUAL
-        } ?: connected.firstOrNull()
     }
 
     @SuppressLint("MissingPermission")
-    internal fun connectToDiscoveredDevice(device: BluetoothDevice, isFallback: Boolean) {
+    internal fun findGattServerConnectedDevice(bluetoothManager: BluetoothManager): BluetoothDevice? {
+        return try {
+            val connected = bluetoothManager.getConnectedDevices(BluetoothProfile.GATT_SERVER)
+            val target = CompanionTargetResolver.resolveTarget(
+                WearSysProxySettingsEnforcer.readCompanionAddressRaw(
+                    ContentResolverGlobalSettingsStore(host.contentResolver)
+                ),
+                pairedDeviceOsType = null, // Only consider addresses connected now, including RPAs.
+                candidates = connected.map(CompanionTargetResolver::describe)
+            ) ?: return null
+            connected.firstOrNull { it.address.equals(target.mac, ignoreCase = true) }
+        } catch (se: SecurityException) {
+            Log.w(TAG, "getConnectedDevices(GATT_SERVER) SecurityException: ${se.message}")
+            null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    internal fun connectToDiscoveredDevice(device: BluetoothDevice, isFallback: Boolean, directBond: Boolean = false) {
         lastSubscribedDevice = null
         host.featureClients.onKeepAliveTargetSelected(device)
         activeTargetMac = device.address
-        activeTargetSource = if (isFallback) {
-            CompanionMacSource.GATT_SERVER_FALLBACK
-        } else {
-            CompanionMacSource.BLE_SCAN_CENTRAL
+        activeTargetSource = when {
+            directBond -> CompanionMacSource.BONDED_DEVICE
+            isFallback -> CompanionMacSource.GATT_SERVER_FALLBACK
+            else -> CompanionMacSource.BLE_SCAN_CENTRAL
         }
         activeIsFallback = isFallback
         host.stateMachine.onConnectInitiated()

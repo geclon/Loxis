@@ -413,6 +413,25 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(bytes[tagIndex + 1], 14, "Protobuf varint should encode changeId 14")
     }
 
+    func testAppleWatchDoesNotClaimWearProxyOrRestoreAsSavedWatch() {
+        let deviceInfo = CBUUID(string: "180A")
+        let continuity = CBUUID(string: "D0611E78-BBB4-4591-A5F8-487910AE4366")
+        let nearby = CBUUID(string: "9FA480E0-4967-4542-9390-D343DC5D04AE")
+        for name in ["Apple Watch", "Apple\u{00a0}Watch (QA)", "My APPLE\u{202f}WATCH", "Watch"] {
+            XCTAssertFalse(WearSysProxyManager.isTargetWatch(name: name, serviceUUIDs: [deviceInfo]))
+            XCTAssertFalse(WearSysProxyManager.canReuseWatch(name: name, serviceUUIDs: []))
+        }
+        for services in [[deviceInfo, continuity], [nearby], [deviceInfo, continuity, nearby]] {
+            XCTAssertFalse(WearSysProxyManager.canReuseWatch(name: "", serviceUUIDs: services))
+            XCTAssertFalse(WearSysProxyManager.shouldAcceptDiscoveredPeripheral(
+                name: "My Watch", serviceUUIDs: services, rssi: -45))
+        }
+        XCTAssertTrue(WearSysProxyManager.isTargetWatch(name: "Galaxy Watch Ultra",
+            serviceUUIDs: [deviceInfo, nearby, WearSysProxyManager.serviceUUID]))
+        XCTAssertTrue(WearSysProxyManager.isTargetWatch(name: "Pixel Watch",
+            serviceUUIDs: [continuity, CBUUID(string: "FD69")]))
+    }
+
     func testPeripheralDiscoveryUUIDMatchingAndRelaxedFiltering() throws {
         // 1. Target Proxy Service UUID (3675C0FF-...) matching:
         // When peripheral advertises or provides target proxy service UUID, it MUST be accepted regardless of name!

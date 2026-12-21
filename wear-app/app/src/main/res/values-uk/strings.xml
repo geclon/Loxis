@@ -4,6 +4,7 @@
     <string name="volume_mute_desc">Вимкнути звук медіа</string>
     <string name="volume_unmute_desc">Увімкнути звук медіа</string>
     <string name="wifi_drop_title">L Drop</string>
+    <string name="drive_update_confirm">Торкніться, щоб переглянути оновлення Loxis.</string>
     <string name="l_drop_bluetooth_mode">Bluetooth &#183; Економний</string>
     <string name="l_drop_wifi_mode">Wi-Fi &#183; Швидкий</string>
     <string name="l_drop_bluetooth_connected">Bluetooth підключено</string>
@@ -361,4 +362,18 @@
     <string name="watchfs_container_movies">Відео</string>
     <string name="wear_last_controls">Останнє підключення каналу команд</string>
     <string name="wear_last_disconnect">Останній розрив</string>
+    <string name="media_player_play">Відтворити</string>
+    <string name="media_player_pause">Пауза</string>
+    <string name="media_player_seek_back">Перемотати назад</string>
+    <string name="media_player_seek_forward">Перемотати вперед</string>
+    <string name="media_player_previous">Попередній трек</string>
+    <string name="media_player_next">Наступний трек</string>
+    <string name="media_player_skip_back_10">Назад на 10 секунд</string>
+    <string name="media_player_skip_forward_10">Вперед на 10 секунд</string>
+    <string name="media_player_volume">Гучність</string>
+    <string name="media_player_up_next">Далі в черзі</string>
+    <string name="media_player_nothing_playing">Нічого не грає</string>
+    <string name="media_player_phone_source">Медіа iPhone</string>
+    <string name="media_player_close_queue">Закрити чергу</string>
+    <string name="media_player_audio_output">Вивід звуку</string>
 </resources>

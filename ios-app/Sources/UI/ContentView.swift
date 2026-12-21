@@ -2,6 +2,39 @@ import Foundation
 import SwiftUI
 import UIKit
 
+private extension BridgeLinkPresentation.Headline {
+    var title: String { LoxisL10n.tr(rawValue) }
+
+    var color: Color {
+        switch self {
+        case .disconnected: return .slateAccent
+        case .scanning, .waitingControls: return BridgePalette.waiting
+        case .connected, .proxyReady: return BridgePalette.warming
+        case .bothReady, .controlsReady: return BridgePalette.accent
+        case .serviceUnavailable: return BridgePalette.waiting
+        }
+    }
+
+    var glow: Color {
+        switch self {
+        case .disconnected: return BridgePalette.standbyGlow
+        case .scanning, .waitingControls, .serviceUnavailable: return .orange
+        case .connected, .proxyReady: return .yellow
+        case .bothReady, .controlsReady: return BridgePalette.readyGlow
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .disconnected: return "antenna.radiowaves.left.and.right.slash"
+        case .scanning, .waitingControls: return "wave.3.forward.circle.fill"
+        case .connected, .proxyReady: return "link.badge.plus"
+        case .bothReady, .controlsReady: return "checkmark.shield.fill"
+        case .serviceUnavailable: return "exclamationmark.triangle.fill"
+        }
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var bridge: BridgeController = .shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -9,72 +42,24 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @State private var bridgeActivationCount = 0
+    @State private var dismissedOutboxReceipt: UUID?
     @State private var selectedTab = WorkspaceTab.bridge
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var updates = LoxisUpdates()
+    @AppStorage("loxis.checkForUpdates") private var automaticUpdates = true
 
     private enum BridgeDestination: Hashable { case settings, diagnostics }
 
     // MARK: - State Calculation
 
-    private enum StatusState: Hashable {
-        case disconnected
-        case scanning
-        case connected
-        case authenticated
-        case serviceUnavailable
-
-        var title: String {
-            switch self {
-            case .disconnected: return LoxisL10n.tr("bridge.status.disconnected")
-            case .scanning: return LoxisL10n.tr("bridge.status.scanning")
-            case .connected: return LoxisL10n.tr("bridge.status.connected")
-            case .authenticated: return LoxisL10n.tr("bridge.status.authenticated")
-            case .serviceUnavailable: return LoxisL10n.tr("bridge.status.service_unavailable")
-            }
-        }
-
-        var color: Color {
-            switch self {
-            case .disconnected: return .slateAccent
-            case .scanning: return BridgePalette.waiting
-            case .connected: return BridgePalette.warming
-            case .authenticated: return BridgePalette.accent
-            case .serviceUnavailable: return BridgePalette.waiting
-            }
-        }
-
-        var glow: Color {
-            switch self {
-            case .disconnected: return BridgePalette.standbyGlow
-            case .scanning, .serviceUnavailable: return .orange
-            case .connected: return .yellow
-            case .authenticated: return BridgePalette.readyGlow
-            }
-        }
-
-        var icon: String {
-            switch self {
-            case .disconnected: return "antenna.radiowaves.left.and.right.slash"
-            case .scanning: return "wave.3.forward.circle.fill"
-            case .connected: return "link.badge.plus"
-            case .authenticated: return "checkmark.shield.fill"
-            case .serviceUnavailable: return "exclamationmark.triangle.fill"
-            }
-        }
+    private var link: BridgeLinkPresentation {
+        BridgeLinkPresentation(running: isBridgeActive, scanning: bridge.isScanning,
+                               bluetoothLinked: bridge.isConnected, proxyNegotiated: bridge.isAuthenticated,
+                               controlsReady: bridge.controlsReady, internetEnabled: bridge.proxyInternetEnabled,
+                               serviceUnavailable: bridge.wearProxyServiceUnavailable)
     }
 
-    private var currentStatus: StatusState {
-        if bridge.wearProxyServiceUnavailable {
-            return .serviceUnavailable
-        } else if bridge.isAuthenticated {
-            return .authenticated
-        } else if bridge.isConnected {
-            return .connected
-        } else if bridge.isScanning {
-            return .scanning
-        } else {
-            return .disconnected
-        }
-    }
+    private var currentStatus: BridgeLinkPresentation.Headline { link.headline }
 
     private var isBridgeActive: Bool {
         bridge.isBridgeActive
@@ -101,8 +86,15 @@ struct ContentView: View {
             } content: {
                 VStack(alignment: .leading, spacing: 24) {
                     bridgeOverview
+                    if let release = updates.available {
+                        LoxisUpdateButton(release: release)
+                            .buttonStyle(.bordered)
+                    }
                     incomingShareBanner()
-                    FilesSentNotice(transfer: bridge.watchTransferProgress)
+                    // The authenticated Share outbox has its own post-commit receipt.
+                    if bridge.watchTransferProgress?.id != bridge.outboxTransferID {
+                        FilesSentNotice(transfer: bridge.watchTransferProgress)
+                    }
                     networkStatus
                     Divider()
                     BridgeTrafficSummary(metrics: bridge.metricsStore)
@@ -142,6 +134,9 @@ struct ContentView: View {
             .tag(WorkspaceTab.watch)
         }
         .tint(BridgePalette.accent)
+        .task(id: scenePhase == .active && automaticUpdates) {
+            if scenePhase == .active && automaticUpdates { await updates.check() }
+        }
     }
 
     private func tabLabel(_ tab: WorkspaceTab) -> some View {
@@ -216,28 +211,70 @@ struct ContentView: View {
 
     @ViewBuilder
     private func incomingShareBanner() -> some View {
-        if bridge.incomingShareStatus != nil || bridge.incomingShareQueueCount > 0 {
+        if let receipt = bridge.outboxDeliveryReceipt, dismissedOutboxReceipt != receipt.id {
+            LDropDeliveryReceipt(name: receipt.fileName) { dismissedOutboxReceipt = receipt.id }
+                .id(receipt.id)
+        }
+        let activeOutbox = bridge.watchTransferProgress.flatMap { progress -> WatchBrowserTransfer? in
+            guard progress.id == bridge.outboxTransferID, progress.direction == .phoneToWatch,
+                  !progress.failed, bridge.watchBrowserLoading,
+                  bridge.outboxDeliveryReceipt?.id != progress.id else { return nil }
+            return progress
+        }
+        if bridge.incomingShareStatus != nil || bridge.incomingShareQueueCount > 0 || activeOutbox != nil {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
             let banner = VStack(alignment: .leading, spacing: 6) {
-                HStack {
+                layout {
                     Label(bridge.incomingShareStatus ?? LoxisL10n.tr("share.banner.queued_title"), systemImage: "square.and.arrow.up")
                         .font(.subheadline)
-                    Spacer()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if bridge.incomingShareQueueCount > 0 {
                         Text(LoxisL10n.tr("share.banner.queued_count", bridge.incomingShareQueueCount)).font(.caption.monospacedDigit())
                     }
                 }
-                if bridge.incomingShareQueueCount > 0, bridge.watchTransferIsActive,
+                if let progress = activeOutbox {
+                    if let total = progress.totalSize, total > 0 {
+                        let fraction = min(1, max(0, progress.fraction))
+                        ProgressView(value: fraction)
+                            .accessibilityLabel(Text(LoxisL10n.tr("watchfs.transfer.section")))
+                        ViewThatFits(in: .horizontal) {
+                            HStack {
+                                Text(Self.outboxBytes(progress.bytesTransferred) + " / " + Self.outboxBytes(total))
+                                Spacer()
+                                Text(fraction, format: .percent.precision(.fractionLength(0)))
+                            }
+                            Text(Self.outboxBytes(progress.bytesTransferred) + " / " + Self.outboxBytes(total))
+                        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    } else {
+                        ProgressView()
+                    }
+                    if let total = progress.totalSize, progress.bytesTransferred >= total {
+                        Text(LoxisL10n.tr("share.banner.confirming")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !progress.verified {
+                        Button(LoxisL10n.tr("ldrive.pause")) { bridge.cancelWatchTransfer() }
+                            .buttonStyle(.bordered)
+                    }
+                } else if bridge.incomingShareQueueCount > 0, bridge.watchTransferIsActive,
                    let progress = bridge.watchTransferProgress, progress.direction == .phoneToWatch {
                     if progress.totalSize == nil { ProgressView() }
                     else { ProgressView(value: progress.fraction) }
                 }
-                if bridge.canRetryIncomingShares {
+                if bridge.canRetryIncomingShares && activeOutbox == nil {
                     Button(LoxisL10n.tr("share.banner.retry_send")) { bridge.processPendingSharedQueue() }
                         .buttonStyle(.bordered)
+                        .disabled(bridge.watchTransferIsActive || bridge.watchBrowserLoading || bridge.watchBleWakeInProgress)
                 }
             }
             banner.padding(.vertical, 8)
         }
+    }
+
+    private static func outboxBytes(_ bytes: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
     }
 
     // MARK: - Connection
@@ -258,8 +295,8 @@ struct ContentView: View {
                         .foregroundStyle(bluetoothConnected ? BridgePalette.accent : .secondary)
                         .opacity(bluetoothConnected ? 1 : 0.65)
                 }
-                connectionLabel("SysProxy", status: bridge.isAuthenticated ? LoxisL10n.tr("bridge.connection.proxy_open") : LoxisL10n.tr("bridge.connection.proxy_closed")) {
-                    ProxyLockIcon(isOpen: bridge.isAuthenticated, reduceMotion: reduceMotion)
+                connectionLabel("SysProxy", status: LoxisL10n.tr(link.proxyStatusKey)) {
+                    ProxyLockIcon(isOpen: link.proxyReady, reduceMotion: reduceMotion)
                 }
             }
 
@@ -272,7 +309,7 @@ struct ContentView: View {
     }
 
     private var bluetoothConnected: Bool {
-        bridge.isConnected || bridge.isAuthenticated
+        link.bluetoothConfirmed
     }
 
     private var bleReadout: some View {
@@ -384,19 +421,23 @@ struct ContentView: View {
     }
 
     private var bridgeOverview: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let statusDetail = currentStatus.activeDetailKey(controlsWereReady: bridge.controlsWereReady)
+            .map { LoxisL10n.tr($0) }
+        return VStack(alignment: .leading, spacing: 14) {
             connectionRoute
                 .padding(.bottom, 4)
 
-            Text(currentStatus.title)
-                .font(.largeTitle.weight(.semibold))
-                .contentTransition(.opacity)
-                .accessibilityAddTraits(.isHeader)
-
-            if bridge.isAuthenticated && !bridge.controlsReady {
-                Label(LoxisL10n.tr("bridge.status.recovering_controls"), systemImage: "arrow.clockwise")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(statusDetail == nil ? currentStatus.title : LoxisL10n.tr("bridge.status.active"))
+                    .font(.largeTitle.weight(.semibold))
+                    .contentTransition(.opacity)
+                    .accessibilityAddTraits(.isHeader)
+                if let statusDetail {
+                    Text(statusDetail)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .contentTransition(.opacity)
+                }
             }
 
             if let diagnostic = bridge.bridgeDiagnostic {
@@ -419,7 +460,7 @@ struct ContentView: View {
                 }
             }
 
-            if bridge.wearProxyServiceUnavailable {
+            if bridge.proxyInternetEnabled && bridge.wearProxyServiceUnavailable {
                 Button {
                     bridge.retryWearSysProxy()
                 } label: {
@@ -430,7 +471,7 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: currentStatus.title)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: statusDetail ?? currentStatus.title)
     }
 
     private func diagnosticBanner(_ diagnostic: BridgeDiagnostic) -> some View {
@@ -494,7 +535,7 @@ struct ContentView: View {
     }
 
     private var connectionTrack: some View {
-        let linked = currentStatus == .authenticated
+        let linked = currentStatus == .bothReady || currentStatus == .controlsReady
         return ZStack {
             Capsule()
                 .fill(Color.secondary.opacity(0.25))
@@ -636,15 +677,21 @@ struct ContentView: View {
                     .disabled(!bridge.adaptivePowerEnabled)
             }
             Section(LoxisL10n.tr("bridge.settings.section.network")) {
+                Toggle(isOn: $bridge.proxyInternetEnabled) {
+                    settingLabel(LoxisL10n.tr("bridge.settings.proxy.title"), detail: LoxisL10n.tr("bridge.settings.proxy.detail"))
+                }
+                .disabled(bridge.watchTransferIsActive)
                 Toggle(isOn: $bridge.dnsFastPathEnabled) {
                     settingLabel(LoxisL10n.tr("bridge.settings.dns_fast_path.title"), detail: LoxisL10n.tr("bridge.settings.dns_fast_path.detail"))
                 }
-                if isBridgeActive && !bridge.isScanning && !bridge.wearProxyServiceUnavailable {
+                .disabled(!bridge.proxyInternetEnabled)
+                if bridge.proxyInternetEnabled && isBridgeActive && !bridge.isScanning && !bridge.wearProxyServiceUnavailable {
                     ProxyConfigResendButton {
                         bridge.resendWearProxyConfig()
                     }
                 }
             }
+            LoxisUpdateSettings(updates: updates, automatic: $automaticUpdates)
         }
         .navigationTitle(LoxisL10n.tr("bridge.settings.nav_title"))
         .navigationBarTitleDisplayMode(.inline)
@@ -921,8 +968,8 @@ private struct BridgeTrafficSummary: View {
                 .foregroundStyle(.secondary)
             Text(value)
                 .font(.title2.weight(.semibold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.72)
                 .contentTransition(metricTransition(for: number))
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: value)
         }
@@ -1136,4 +1183,40 @@ private extension Color {
 
 #Preview {
     ContentView()
+}
+
+private struct LDropDeliveryReceipt: View {
+    let name: String
+    let dismiss: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var revealed = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(Color.green.opacity(0.12))
+                Circle().trim(from: 0, to: (revealed || reduceMotion) ? 1 : 0)
+                    .stroke(.green, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Image(systemName: "checkmark").font(.body.bold()).foregroundStyle(.green)
+                    .scaleEffect((revealed || reduceMotion) ? 1 : 0.65)
+                    .opacity((revealed || reduceMotion) ? 1 : 0)
+            }.frame(width: 36, height: 36).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(LoxisL10n.tr("watchfs.transfer.sent_to_watch")).font(.subheadline.weight(.semibold))
+                Text(verbatim: name).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }.accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            Button(action: dismiss) { Image(systemName: "xmark.circle.fill").frame(minWidth: 44, minHeight: 44) }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .accessibilityLabel(Text(LoxisL10n.tr("watchfs.transfer.a11y_dismiss")))
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Color.green.opacity(0.06)))
+        .onAppear {
+            if reduceMotion { revealed = true }
+            else { withAnimation(.easeOut(duration: 0.4)) { revealed = true } }
+        }
+    }
 }

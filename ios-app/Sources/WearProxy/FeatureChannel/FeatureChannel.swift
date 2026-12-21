@@ -72,6 +72,10 @@ public final class FeatureChannel {
     private var registrationAttempted = false
     private var registrationWaitEnded = false
     var isConnected: Bool { phase == .active }
+    func activeFileControlRoute(generation: Int) -> FileControlRoute? {
+        guard phase == .active, let peer, isAllowed(peer) else { return nil }
+        return FileControlRoute(peer: peer.identifier, epoch: sessionToken, generation: generation)
+    }
     var isWaitingForServiceRegistration: Bool { service != nil && !enabled && !registrationWaitEnded }
     private var observers: [UUID: (Connection) -> Void] = [:]
     private var findHandler: ((FeatureFind, @escaping StatusCompletion) -> Void)?
@@ -148,6 +152,43 @@ public final class FeatureChannel {
             }, response: { payload in
                 if case .quietAck(let ack)? = payload { completion(ack) }
             })
+        }
+    }
+
+    public func notificationFilters(_ request: FeatureFilterRequest,
+                                    completion: @escaping (FeatureStatus, FeatureFilterPage?) -> Void) {
+        queue.async {
+            self.sendRequest(.filterRequest, request.bytes, failure: { completion($0, nil) }) { payload in
+                guard case .filterReply(let status, let page)? = payload,
+                      status != .ok || request.accepts(page) else {
+                    completion(.invalid, nil)
+                    return
+                }
+                completion(status, page)
+            }
+        }
+    }
+
+    /// Percentage byte plus optional charging state byte (0 unplugged, 1 charging, 2 full, 255 unknown).
+    public func phoneBattery(_ level: Int?, chargingState: UInt8? = nil, maySend: @escaping () -> Bool = { true },
+                             completion: StatusCompletion? = nil) {
+        queue.async {
+            if let level, !(0...100).contains(level) {
+                completion?(.invalid)
+                return
+            }
+            if let chargingState, chargingState > 2, chargingState != 255 {
+                completion?(.invalid)
+                return
+            }
+            var payload = Data([UInt8(level ?? 255)])
+            if self.agreed.contains(.phoneBatteryState), let chargingState {
+                payload.append(chargingState)
+            }
+            let status = self.enqueue(.phoneBattery, payload, requestId: 0,
+                                      window: FeatureDispatchWindow(canStart: maySend))
+            completion?(status)
+            self.pump()
         }
     }
 
@@ -365,7 +406,7 @@ public final class FeatureChannel {
                 peer = central
                 agreed = try FeatureNegotiation.agreed(from: payload, offered: supportedFeatures)
                 phase = .ready
-                rxLimits.resetBattery()
+                rxLimits.resetBattery(fast: agreed.contains(.fastWatchBattery))
                 let ready = try makeFrame(.ready, payload, sequence: 0, requestId: 0)
                 transfer = Transfer(frame: ready, deadline: time + FeatureAttempt.timeout, window: nil)
             } else {
@@ -434,7 +475,7 @@ public final class FeatureChannel {
                 try reply(.quietAck, FeatureQuietAck(status: .unavailable, effectiveQuietEnabled: value.quietEnabled).bytes)
             }
         case .battery(let value): batteryHandler?(value)
-        case .status, .quietAck: requests.match(id, reply: frame.header.type)?(frame.payload)
+        case .status, .quietAck, .filterReply: requests.match(id, reply: frame.header.type)?(frame.payload)
         default: throw FeatureChannelError.invalid
         }
     }

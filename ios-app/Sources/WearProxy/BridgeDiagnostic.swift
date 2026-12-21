@@ -33,6 +33,7 @@ public enum DiagnosticCode: String, CaseIterable, Equatable, Sendable {
     case bluetoothResetting
     case watchNotFound
     case sysProxyServiceUnavailable
+    case sysProxyInvalidHandle
     case l2capPublishFailed
     case l2capOpenFailed
     case l2capChannelClosed
@@ -62,6 +63,16 @@ public enum DiagnosticCode: String, CaseIterable, Equatable, Sendable {
     case remindersNotDetermined
     case remindersDenied
     case healthPermissionDenied
+}
+
+extension DiagnosticCode {
+    public var isInternetProxyOnly: Bool {
+        switch self {
+        case .sysProxyServiceUnavailable, .sysProxyInvalidHandle, .l2capPublishFailed, .l2capOpenFailed, .l2capChannelClosed:
+            return true
+        default: return false
+        }
+    }
 }
 
 public struct BridgeDiagnostic: Equatable, Sendable {
@@ -307,6 +318,7 @@ public enum BridgeDiagnosticMapper {
         case .bluetoothResetting: return (.warning, .none)
         case .watchNotFound: return (.warning, .retryBridge)
         case .sysProxyServiceUnavailable: return (.warning, .retryBridge)
+        case .sysProxyInvalidHandle: return (.warning, .retryBridge)
         case .l2capPublishFailed: return (.error, .retryBridge)
         case .l2capOpenFailed: return (.warning, .retryBridge)
         case .l2capChannelClosed: return (.warning, .retryBridge)

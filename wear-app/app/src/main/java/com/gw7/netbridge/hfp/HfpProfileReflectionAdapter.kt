@@ -6,10 +6,12 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.gw7.netbridge.CompanionAddressState
+import com.gw7.netbridge.BuildConfig
 import com.gw7.netbridge.map.ClassicIphoneLocator
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -84,23 +86,25 @@ internal class HfpProfileReflectionAdapter(
 
         private class Capabilities(
             val connect: Method?,
-            var clcc: Method?,
-            findVendorClcc: () -> Method?
-        ) {
-            val vendorClcc: Method? by lazy(findVendorClcc)
-        }
+            var clcc: Method?
+        )
 
         // Every profile operation is serialized on the HFP worker.
         private val disconnectMethod by lazy { findMethod("disconnect", BluetoothDevice::class.java) }
-        private val currentCalls by lazy { findMethod("getCurrentCalls", BluetoothDevice::class.java) }
+        // Android 17 blocks getCurrentCalls. The coordinator already monitors call and
+        // audio broadcasts, ANCS and AudioManager, so skip the optional snapshot there.
+        private val currentCalls by lazy {
+            if (Build.VERSION.SDK_INT < 37) findMethod("getCurrentCalls", BluetoothDevice::class.java) else null
+        }
+        private var currentCallsBlocked = false
         private val capabilities by lazy {
             Capabilities(
                 findMethod("connect", BluetoothDevice::class.java),
                 findMethod("sendAtClccCommand", BluetoothDevice::class.java)
-            ) {
-                // Defer vendor fallback lookup unless sendAtClccCommand is absent or fails at runtime.
-                findMethod("sendVendorAtCommand", BluetoothDevice::class.java, Integer.TYPE, String::class.java)
-            }
+            )
+        }
+        private val vendorCommand by lazy {
+            findMethod("sendVendorAtCommand", BluetoothDevice::class.java, Integer.TYPE, String::class.java)
         }
 
         override fun probe(address: String): Boolean = bluetoothOperation("HFP CLCC") {
@@ -116,9 +120,27 @@ internal class HfpProfileReflectionAdapter(
                     methods.clcc = null
                 }
             }
-            val vendor = methods.vendorClcc ?: throw HfpApiUnavailableException("HFP call check unavailable")
+            val vendor = vendorCommand ?: throw HfpApiUnavailableException("HFP call check unavailable")
             invokeBoolean(vendor, device, 0, "+CLCC").also { result ->
                 Log.i(TAG, "HFP probe($address) -> $result")
+            }
+        }
+
+        override fun reportBattery(address: String, level: Int, initialize: Boolean): Boolean {
+            val method = vendorCommand ?: throw HfpApiUnavailableException("HFP battery reporting unavailable")
+            val device = adapter.getRemoteDevice(address)
+            // Android adds the AT prefix. Apple is the command vendor, not the accessory vendor.
+            if (initialize) {
+                val vendor = if (Build.MANUFACTURER.equals("samsung", ignoreCase = true)) "0075" else "0000"
+                // Wear OS exposes no Bluetooth product ID. Advertise battery reporting only.
+                val revision = BuildConfig.VERSION_CODE.toString(16).padStart(4, '0')
+                if (!invokeBoolean(method, device, APPLE, "+XAPL=$vendor-0000-$revision,2")) {
+                    Log.w(TAG, "HFP battery negotiation rejected by Bluetooth stack")
+                    return false
+                }
+            }
+            return invokeBoolean(method, device, APPLE, "+IPHONEACCEV=1,1,$level").also {
+                Log.i(TAG, "HFP battery report queued=$it")
             }
         }
 
@@ -143,18 +165,34 @@ internal class HfpProfileReflectionAdapter(
         override fun connectionState(address: String): Int =
             if (probe(address)) BluetoothProfile.STATE_CONNECTED else BluetoothProfile.STATE_DISCONNECTED
 
-        override fun hasActiveCalls(address: String): Boolean = try {
-            val calls = currentCalls?.invoke(proxy, adapter.getRemoteDevice(address))
-            (calls as? Collection<*>)?.isNotEmpty() == true
-        } catch (_: Exception) {
-            false
-        } catch (_: LinkageError) {
-            false
+        override fun hasActiveCalls(address: String): Boolean {
+            if (currentCallsBlocked) return false
+            return try {
+                val method = currentCalls ?: return false
+                val calls = method.invoke(proxy, adapter.getRemoteDevice(address))
+                (calls as? Collection<*>)?.isNotEmpty() == true
+            } catch (error: InvocationTargetException) {
+                when (error.targetException) {
+                    is SecurityException, is LinkageError -> currentCallsBlocked = true
+                }
+                false
+            } catch (_: SecurityException) {
+                currentCallsBlocked = true
+                false
+            } catch (_: IllegalAccessException) {
+                currentCallsBlocked = true
+                false
+            } catch (_: RuntimeException) {
+                false
+            } catch (_: LinkageError) {
+                currentCallsBlocked = true
+                false
+            }
         }
 
         private fun requireCapabilities(): Capabilities = capabilities.also { methods ->
             if (methods.connect == null) throw HfpApiUnavailableException("HFP connect unavailable")
-            if (methods.clcc == null && methods.vendorClcc == null) {
+            if (methods.clcc == null && vendorCommand == null) {
                 throw HfpApiUnavailableException("HFP call check unavailable")
             }
         }
@@ -231,6 +269,7 @@ internal class HfpProfileReflectionAdapter(
 
     private companion object {
         const val HEADSET_CLIENT_PROFILE = 16
+        const val APPLE = 0x004C
         const val TAG = "HfpProfileAdapter"
 
         val proxyCleanupWorker: Executor = Executors.newSingleThreadExecutor { task ->

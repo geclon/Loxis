@@ -52,7 +52,7 @@ struct FilesWorkspaceView: View {
     private var usesBluetooth: Bool { bridge.lDropTransportMode == .bluetoothPowerSaving }
 
     private var connectionState: FilesWiFiState {
-        if bridge.watchDeviceName != nil { return .connected }
+        if bridge.hasSelectedFileSession { return .connected }
         if bridge.watchBleWakeInProgress || wifiRequest != nil { return .connecting }
         return .off
     }
@@ -73,7 +73,7 @@ struct FilesWorkspaceView: View {
         .fileImporter(isPresented: $isImportingFile, allowedContentTypes: [.item]) { result in
             switch result {
             case .success(let url): bridge.sendFileViaWiFiDrop(url: url)
-            case .failure: importFailed = true
+            case .failure(let error): importFailed = (error as? CocoaError)?.code != .userCancelled
             }
         }
         .onAppear {
@@ -115,21 +115,34 @@ struct FilesWorkspaceView: View {
 
     private var connectionStrip: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
                 FilesTransportGlyph(state: connectionState, mode: bridge.lDropTransportMode, size: 35)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(LoxisL10n.tr(usesBluetooth ? "files.watch_bluetooth.title" : "files.watch_wifi.title"))
                         .font(.subheadline.weight(.semibold))
-                    Text(connectionState.title)
+                    Text(connectionState == .off
+                         ? LoxisL10n.tr("files.session.idle")
+                         : connectionState.title)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .contentTransition(.opacity)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
-                watchWiFiAction
+                if usesBluetooth {
+                    if connectionState == .connected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .accessibilityHidden(true)
+                    }
+                } else {
+                    watchWiFiAction
+                }
             }
-            if let wifiError, connectionState == .off {
+            if !usesBluetooth, let wifiError, connectionState == .off, bridge.wifiDropDiagnostic == nil {
                 Text(wifiError)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -164,7 +177,7 @@ struct FilesWorkspaceView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(LoxisL10n.tr("files.storage.open")).font(.headline)
-                    Text(bridge.watchDeviceName ?? LoxisL10n.tr(usesBluetooth ? "files.storage.bluetooth_auto" : "files.storage.wifi_auto"))
+                    Text(bridge.hasSelectedFileSession ? (bridge.watchDeviceName ?? "") : LoxisL10n.tr(usesBluetooth ? "files.storage.bluetooth_auto" : "files.storage.wifi_auto"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -202,9 +215,9 @@ struct FilesWorkspaceView: View {
     private var watchWiFiAction: some View {
         let title: String
         switch connectionState {
-        case .off: title = LoxisL10n.tr("common.turn_on")
+        case .off: title = LoxisL10n.tr("common.connect")
         case .connecting: title = LoxisL10n.tr("common.cancel")
-        case .connected: title = LoxisL10n.tr("common.turn_off")
+        case .connected: title = LoxisL10n.tr("files.session.disconnect")
         }
         return Button {
             if connectionState == .off {
@@ -232,7 +245,7 @@ struct FilesWorkspaceView: View {
         }
         .buttonStyle(WorkspacePressStyle())
         .foregroundStyle(.tint)
-        .accessibilityLabel(LoxisL10n.tr(usesBluetooth ? "files.watch_bluetooth.a11y_action" : "files.watch_wifi.a11y_action", title))
+        .accessibilityLabel(LoxisL10n.tr("files.watch_wifi.a11y_action", title))
         .disabled(connectionState != .off && bridge.watchTransferIsActive)
     }
 
@@ -433,15 +446,30 @@ struct FilesWorkspaceView: View {
     @ViewBuilder
     private var watchUploadProgress: some View {
         if let progress = bridge.watchTransferProgress, progress.direction == .phoneToWatch,
+           progress.id != bridge.outboxTransferID,
            !progress.verified || progress.failed || uploadResult == progress.id {
             VStack(alignment: .leading, spacing: 5) {
                 Label(progress.fileName, systemImage: "arrow.up").font(.subheadline)
                 FileTransferMeter(fraction: progress.totalSize == nil ? nil : progress.fraction,
                                   verified: progress.verified, failed: progress.failed)
-                if progress.failed && bridge.watchCanRetryTransfer {
+                if progress.failed && bridge.canOfferFileRetry {
                     Button(LoxisL10n.tr("common.retry")) { Task { await bridge.retryWatchTransfer() } }
                         .buttonStyle(.borderless)
-                        .disabled(bridge.watchBrowserLoading)
+                        .frame(minHeight: 44)
+                        .disabled(bridge.watchBrowserLoading || bridge.watchBleWakeInProgress)
+                } else if progress.failed && !bridge.canRetryIncomingShares {
+                    if bridge.watchCanRetryTransfer {
+                        Text(LoxisL10n.tr("files.session.reconnect"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Button(LoxisL10n.tr("files.session.choose_again")) {
+                            importFailed = false
+                            isImportingFile = true
+                        }
+                        .buttonStyle(.borderless)
+                        .frame(minHeight: 44)
+                        .disabled(bridge.wifiDropIsPreparingFile || bridge.watchBrowserLoading || bridge.watchBleWakeInProgress)
+                    }
                 } else if !progress.verified, !progress.failed {
                     HStack {
                         Text(progress.fraction, format: .percent.precision(.fractionLength(0)))

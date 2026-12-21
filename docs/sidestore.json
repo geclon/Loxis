@@ -8,15 +8,16 @@
       "bundleIdentifier": "com.loxis.app",
       "developerName": "geclon",
       "subtitle": "Keep your Wear OS watch with iPhone",
-      "localizedDescription": "Loxis is a free, open-source iPhone companion for Wear OS watches. Get notifications and supported message replies, calls, music controls, file and clipboard sharing, reminders, device finding, and Bluetooth internet. This is a public beta, tested by the developer on Galaxy Watch7. Install the watch app separately using the Loxis setup guide.",
+      "localizedDescription": "Use your Wear OS watch with iPhone for notifications, calls, music, two-way Find, manual clipboard transfers, L Drop and Bluetooth internet. The standard IPA includes the battery widget. Install the watch app separately with Loxis-Watch.zip on Windows, macOS or Linux.",
       "iconURL": "https://geclon.github.io/Loxis/icon.png",
       "versions": [
         {
           "version": "1.0.0",
-          "date": "2026-12-12T20:42:13Z",
-          "downloadURL": "https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.1/Loxis.ipa",
-          "localizedDescription": "Loxis Beta 1 (iOS build 46456). The Wear OS APK is distributed separately.",
-          "size": 2997054,
+          "buildVersion": "46472",
+          "date": "2026-12-21T00:00:00Z",
+          "downloadURL": "https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa",
+          "localizedDescription": "Loxis v1.0.0-beta.3 adds two-way battery alerts, a Live Activity, notification filters, optional 48-hour history, a round player, Bluetooth to Wi-Fi handoff and watch file and app management. Faster reconnection and fixes for Android 17 and Apple Watch coexistence. For Files and Share Sheet integration, install Loxis-Drive-SideStore.ipa manually instead.",
+          "size": 0,
           "minOSVersion": "16.0"
         }
       ]

@@ -4,8 +4,10 @@ import UIKit
 
 @MainActor
 struct WatchWorkspaceView: View {
+    @ObservedObject private var battery: WatchBatteryBridge
     @ObservedObject private var find: FindDeviceManager
     @ObservedObject private var notifications: WatchNotificationBridge
+    private let notificationFilters: NotificationFiltersModel
     @ObservedObject private var clipboard: ClipboardBridge
     @ObservedObject private var quiet: QuietModeBridge
     @Environment(\.scenePhase) private var scenePhase
@@ -20,6 +22,7 @@ struct WatchWorkspaceView: View {
     @State private var showsCapabilities = false
 
     private enum Destination: Hashable {
+        case battery
         case clipboard
         case notifications
         case quiet
@@ -28,6 +31,7 @@ struct WatchWorkspaceView: View {
 
         var title: String {
             switch self {
+            case .battery: return LoxisL10n.tr("watch.feature.battery")
             case .clipboard: return LoxisL10n.tr("watch.dest.clipboard")
             case .notifications: return LoxisL10n.tr("watch.dest.notifications")
             case .quiet: return LoxisL10n.tr("watch.dest.quiet")
@@ -40,7 +44,9 @@ struct WatchWorkspaceView: View {
     init(bridge: BridgeController) {
         _contacts = ObservedObject(wrappedValue: bridge.contactSync)
         _reminders = ObservedObject(wrappedValue: bridge.reminderSync)
+        _battery = ObservedObject(wrappedValue: bridge.watchBatteryBridge)
         _find = ObservedObject(wrappedValue: bridge.findDeviceManager)
+        notificationFilters = bridge.notificationFilters
         _notifications = ObservedObject(wrappedValue: bridge.watchNotificationBridge)
         _clipboard = ObservedObject(wrappedValue: bridge.clipboardBridge)
         _quiet = ObservedObject(wrappedValue: bridge.quietModeBridge)
@@ -53,11 +59,12 @@ struct WatchWorkspaceView: View {
             VStack(alignment: .leading, spacing: 8) {
                 groupTitle(LoxisL10n.tr("common.controls"))
                 VStack(spacing: 0) {
+                    destination(.battery, icon: "battery.75", value: battery.snapshot?.displayValue)
+                    rowDivider
                     destination(.clipboard, icon: "doc.on.clipboard",
                                 value: clipboard.receivedText == nil ? nil : LoxisL10n.tr("watch.clipboard.has_text"))
                     rowDivider
-                    destination(.notifications, icon: "bell",
-                                value: notifications.isEnabled ? notifications.authorizationStatus.displayText : LoxisL10n.tr("watch.common.disabled"))
+                    destination(.notifications, icon: "bell", value: nil)
                     rowDivider
                     destination(.quiet, icon: quiet.isQuietModeEnabled ? "moon.fill" : "moon",
                                 value: quiet.isQuietModeEnabled ? LoxisL10n.tr("watch.common.enabled") : LoxisL10n.tr("watch.common.disabled"))
@@ -79,8 +86,9 @@ struct WatchWorkspaceView: View {
         .navigationDestination(for: Destination.self) { route in
             Group {
                 switch route {
+                case .battery: WatchBatteryPage(battery: battery, notifications: notifications)
                 case .clipboard: clipboardPage
-                case .notifications: Form { notificationsSection }
+                case .notifications: NotificationFiltersPage(model: notificationFilters, notifications: notifications)
                 case .quiet: Form { quietSection }
                 case .contacts: WatchContactsView(coordinator: contacts)
                 case .reminders: WatchRemindersView(coordinator: reminders)
@@ -116,10 +124,12 @@ struct WatchWorkspaceView: View {
                     .foregroundStyle(BridgePalette.accent).frame(width: 26)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(route.title).font(.body.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
                     if let value { Text(value).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
                 Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
             .padding(.vertical, 9).padding(.horizontal, 14)
             .frame(minHeight: 54)
@@ -133,11 +143,14 @@ struct WatchWorkspaceView: View {
             (.battery, LoxisL10n.tr("watch.feature.battery")),
             (.findWatch, LoxisL10n.tr("watch.feature.find_watch")),
             (.findPhone, LoxisL10n.tr("watch.feature.find_phone")),
-            (.notifications, LoxisL10n.tr("watch.dest.notifications")),
+            (.notifications, LoxisL10n.tr("watch.filters.reverse")),
+            (.notificationFilters, LoxisL10n.tr("watch.filters.direction")),
             (.clipboard, LoxisL10n.tr("watch.dest.clipboard")),
             (.quietMode, LoxisL10n.tr("watch.dest.quiet"))
         ]
-        let names = features.filter { find.connection.agreedFeatures.contains($0.0) }.map { $0.1 }
+        let names = features.filter { mask, _ in
+            find.connection.agreedFeatures.contains(mask) && (mask != .battery || battery.snapshot != nil)
+        }.map { $0.1 }
         return names.isEmpty ? LoxisL10n.tr("watch.capabilities.none") : names.joined(separator: " · ")
     }
 
@@ -234,36 +247,6 @@ struct WatchWorkspaceView: View {
             }
         }
         .pickerStyle(.menu)
-    }
-
-    private var notificationsSection: some View {
-        Section {
-            Toggle(LoxisL10n.tr("watch.notifications.show_on_iphone"), isOn: $notifications.isEnabled)
-            Text(notifications.authorizationStatus.displayText)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            if let diagnostic = BridgeDiagnosticMapper.mapNotificationAuthorization(notifications.authorizationStatus) {
-                Text(diagnostic.hint)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if diagnostic.action == .openSettings,
-                   let settingsURL = URL(string: UIApplication.openSettingsURLString) {
-                    Button(LoxisL10n.tr("common.open_settings")) {
-                        openURL(settingsURL)
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
-            if notifications.authorizationStatus == .notDetermined {
-                Button(LoxisL10n.tr("watch.common.request_permission")) {
-                    Task { await notifications.requestPermission() }
-                }
-                .buttonStyle(.bordered)
-            }
-            Text(LoxisL10n.tr("watch.notifications.dismissible_count", notifications.activeDismissCount))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
     }
 
     private var clipboardPage: some View {

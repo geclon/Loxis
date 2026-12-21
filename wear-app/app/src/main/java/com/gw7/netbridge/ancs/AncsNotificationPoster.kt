@@ -49,6 +49,7 @@ internal class AncsNotificationPoster(
         val message: String,
         val categoryId: Int,
         val channelId: String,
+        val quietRevision: Boolean,
         val preExisting: Boolean,
         var dismissible: Boolean,
         var canAnswer: Boolean,
@@ -60,11 +61,20 @@ internal class AncsNotificationPoster(
         val isGroupChat: Boolean = false,
         val delegated: Boolean,
         val failure: String?,
-        val timestamp: Long
+        val timestamp: Long,
+        val key: AncsActionKey,
+        val positiveLabel: String?,
+        val negativeLabel: String?,
+        val flags: AncsEventFlags,
+        val sourceTimeKnown: Boolean
     )
 
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val activeUids = LinkedHashMap<Long, PostedNotification>()
+    // Preserve only channel metadata while a modified notification is being reread.
+    private val revisionChannels = object : LinkedHashMap<Long, Pair<String, String>>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Pair<String, String>>?) = size > MAX_ACTIVE
+    }
     private val mirrorPrefs by lazy { context.getSharedPreferences(MIRROR_PREFS, Context.MODE_PRIVATE) }
     private val persistedMirror = LinkedHashMap<Long, Pair<Int, String>>()
     private var mirrorLoaded = false
@@ -96,10 +106,15 @@ internal class AncsNotificationPoster(
         alertOnFirstPost: Boolean = event.shouldAlert,
         recipient: RecipientHandle? = null,
         contactPhoto: Bitmap? = null,
-        subtitle: String = ""
+        subtitle: String = "",
+        actionKey: AncsActionKey = AncsActionKey("", event.uid, 0, ""),
+        positiveActionLabel: String = "",
+        negativeActionLabel: String = "",
+        eventTime: AncsEventTime? = null
     ): Boolean {
         val uid = event.uid
         val previous = activeUids[uid]
+        val originalChannel = revisionChannels.remove(uid)?.takeIf { it.first == appId }?.second
         val preExisting = previous?.preExisting ?: event.eventFlags.has(AncsEventFlags.PRE_EXISTING)
         val isCall = event.categoryId == AncsCategoryId.INCOMING_CALL.id
         val isMessengerApp = !isCall && delegatedChannel(appId) != GENERAL_CHANNEL
@@ -121,7 +136,7 @@ internal class AncsNotificationPoster(
             previous
         }
         val sameThread = previousThreadOwner != null && previousThreadOwner.appId == appId && previousThreadOwner.thread == thread
-        val now = System.currentTimeMillis()
+        val now = eventTime?.receivedAtMillis ?: System.currentTimeMillis()
         val posted = PostedNotification(
             uid = uid,
             notificationId = notificationId,
@@ -131,7 +146,8 @@ internal class AncsNotificationPoster(
             subtitle = subtitle,
             message = message,
             categoryId = event.categoryId,
-            channelId = previous?.channelId ?: if (alertOnFirstPost) ALERTS_CHANNEL else SILENT_CHANNEL,
+            channelId = previous?.channelId ?: originalChannel ?: if (alertOnFirstPost) ALERTS_CHANNEL else SILENT_CHANNEL,
+            quietRevision = !alertOnFirstPost,
             preExisting = preExisting,
             dismissible = event.eventFlags.has(AncsEventFlags.NEGATIVE_ACTION),
             canAnswer = isCall && event.eventFlags.has(AncsEventFlags.POSITIVE_ACTION),
@@ -139,12 +155,18 @@ internal class AncsNotificationPoster(
                 ?: activeUids.values.lastOrNull { it.appId == appId && it.artwork != null }?.artwork,
             contactPhoto = resolvedPhoto,
             recipient = replyTo,
-            token = previousThreadOwner?.takeIf { sameThread }?.token ?: UUID.randomUUID().toString(),
+            token = if (actionKey.session.isEmpty()) previousThreadOwner?.takeIf { sameThread }?.token ?: UUID.randomUUID().toString()
+                    else actionKey.token,
             thread = thread,
             isGroupChat = isGroupChat,
             delegated = previousThreadOwner?.delegated ?: false,
             failure = previous?.takeIf { sameThread && it.message == message }?.failure,
-            timestamp = previous?.timestamp ?: now
+            timestamp = eventTime?.sourceEpochMillis ?: previous?.timestamp ?: now,
+            sourceTimeKnown = eventTime?.sourceEpochMillis != null || previous?.sourceTimeKnown == true,
+            key = actionKey,
+            flags = event.eventFlags,
+            positiveLabel = positiveActionLabel.takeIf { event.eventFlags.has(AncsEventFlags.POSITIVE_ACTION) && it.validActionLabel() },
+            negativeLabel = negativeActionLabel.takeIf { event.eventFlags.has(AncsEventFlags.NEGATIVE_ACTION) && it.validActionLabel() }
         )
         while (previous == null) {
             val summaryCount = activeUids.values.mapTo(mutableSetOf(appId)) { it.appId }.size
@@ -302,12 +324,12 @@ internal class AncsNotificationPoster(
                 return posted.copy(delegated = true)
             }
         } catch (e: SecurityException) {
-            Log.w("AncsNotificationPoster", "Delegated notifyAsPackage failed for ${posted.appId}: ${e.javaClass.simpleName}")
+            Log.w("AncsNotificationPoster", "Delegated notifyAsPackage failed: ${e.javaClass.simpleName}")
         } catch (e: PackageManager.NameNotFoundException) {
-            Log.w("AncsNotificationPoster", "Delegated notifyAsPackage failed for ${posted.appId}: ${e.javaClass.simpleName}")
+            Log.w("AncsNotificationPoster", "Delegated notifyAsPackage failed: ${e.javaClass.simpleName}")
         }
         if (!canPostNotifications(context)) {
-            Log.w("AncsNotificationPoster", "POST_NOTIFICATIONS missing; dropped notification for ${posted.appId}")
+            Log.w("AncsNotificationPoster", "POST_NOTIFICATIONS missing; dropped notification")
             return null
         }
         try {
@@ -372,21 +394,26 @@ internal class AncsNotificationPoster(
             .setContentText(posted.failure ?: posted.message)
             .setGroup(groupKey(posted.appId))
             .setGroupAlertBehavior(
-                if (quiet || (delegated && posted.channelId == SILENT_CHANNEL)) Notification.GROUP_ALERT_SUMMARY
+                if (quiet || posted.quietRevision || (delegated && posted.channelId == SILENT_CHANNEL)) Notification.GROUP_ALERT_SUMMARY
                 else Notification.GROUP_ALERT_CHILDREN
             )
-            .setDeleteIntent(createDismissPendingIntent(uid))
+            .setWhen(posted.timestamp)
+            .setDeleteIntent(AncsTapIntent.make(context, posted.key, AncsTap.LOCAL, confirm = false))
             .setOnlyAlertOnce(true)
             .setLocalOnly(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .addExtras(panelExtras(posted.appId, TAG, posted.notificationId))
-        if (quiet) silence(builder)
+        if (quiet || posted.quietRevision) silence(builder)
         if (locusKey.isNotBlank()) builder.setLocusId(LocusId(locusKey))
         if (delegated) {
             builder.addExtras(Bundle().apply { putString("android.substName", displayName) })
             builder.extend(Notification.WearableExtender().setBridgeTag(posted.appId))
         } else {
             builder.setSubText(displayName)
+        }
+        if (!posted.sourceTimeKnown) {
+            val local = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(posted.timestamp))
+            builder.setSubText(context.getStringOrFallback(R.string.ancs_action_received, "Received at %1\$s", local))
         }
         if (isCall) {
             val caller = Person.Builder()
@@ -396,10 +423,10 @@ internal class AncsNotificationPoster(
                 .setIcon(Icon.createWithBitmap(avatarOrAppIcon))
                 .setImportant(true)
                 .build()
-            val decline = createDismissPendingIntent(uid)
-            val accept = createAcceptPendingIntent(uid)
+            val decline = AncsTapIntent.make(context, posted.key, AncsProtocol.ACTION_ID_NEGATIVE, confirm = false)
+            val accept = AncsTapIntent.make(context, posted.key, AncsProtocol.ACTION_ID_POSITIVE, confirm = false)
             builder.setCategory(Notification.CATEGORY_CALL).setOngoing(true)
-            if (!quiet && useCallStyle && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (posted.dismissible && posted.canAnswer && !quiet && !posted.quietRevision && useCallStyle && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val openApp = PendingIntent.getActivity(
                     context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
                 )
@@ -477,6 +504,14 @@ internal class AncsNotificationPoster(
             style.addMessage(body, posted.timestamp, sender)
         }
         builder.setStyle(style)
+        // A grouped card must not silently apply an action to an arbitrary underlying UID.
+        if (posted.thread == null) {
+            listOf(AncsProtocol.ACTION_ID_POSITIVE to posted.positiveLabel,
+                   AncsProtocol.ACTION_ID_NEGATIVE to posted.negativeLabel).forEach { (kind, label) ->
+                if (label != null) builder.addAction(Notification.Action.Builder(null, label,
+                    AncsTapIntent.make(context, posted.key, kind, confirm = true)).build())
+            }
+        }
         if (posted.appId == IMESSAGE && !posted.isGroupChat) {
             builder.addAction(replyAction(uid, posted, displayName, channel, delegated))
         }
@@ -541,22 +576,23 @@ internal class AncsNotificationPoster(
         return bitmap
     }
 
-    private fun createDismissPendingIntent(uid: Long): PendingIntent {
-        val intent = Intent(context, AncsDismissReceiver::class.java)
-            .setAction(AncsDismissReceiver.ACTION_DISMISS_NOTIFICATION)
-            .putExtra(AncsDismissReceiver.EXTRA_UID, uid)
-        return PendingIntent.getBroadcast(
-            context, uid.toInt(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
+    private fun String.validActionLabel() = isNotBlank() && none(Character::isISOControl)
 
-    private fun createAcceptPendingIntent(uid: Long): PendingIntent {
-        val intent = Intent(context, AncsDismissReceiver::class.java)
-            .setAction(AncsDismissReceiver.ACTION_ACCEPT_NOTIFICATION)
-            .putExtra(AncsDismissReceiver.EXTRA_UID, uid)
-        return PendingIntent.getBroadcast(
-            context, uid.toInt() xor 0x4000_0000, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+    data class Offered(val appId: String, val category: Int, val label: String?, val call: Boolean, val flags: AncsEventFlags)
+    @Synchronized fun offered(tap: AncsTap): Offered? {
+        val p = activeUids[tap.key.uid]?.takeIf { it.key == tap.key } ?: return null
+        val call = p.categoryId == AncsCategoryId.INCOMING_CALL.id
+        if (tap.kind == AncsTap.LOCAL) {
+            if (p.thread != null && activeUids.values.lastOrNull { it.thread == p.thread }?.key != p.key) return null
+            return Offered(p.appId, p.categoryId, null, call, p.flags)
+        }
+        if (p.thread != null) return null
+        val label = when (tap.kind) {
+            AncsProtocol.ACTION_ID_POSITIVE -> if (call && p.canAnswer) "" else p.positiveLabel
+            AncsProtocol.ACTION_ID_NEGATIVE -> if (call && p.dismissible) "" else p.negativeLabel
+            else -> null
+        } ?: return null
+        return Offered(p.appId, p.categoryId, label, call, p.flags)
     }
 
     @Synchronized
@@ -584,7 +620,15 @@ internal class AncsNotificationPoster(
     }
 
     @Synchronized
+    fun invalidateRevision(uid: Long) {
+        val previous = activeUids[uid] ?: return
+        cancel(uid)
+        revisionChannels[uid] = previous.appId to previous.channelId
+    }
+
+    @Synchronized
     fun cancel(uid: Long) {
+        revisionChannels.remove(uid)
         ensureMirrorLoaded()
         val removed = activeUids.remove(uid)
         if (removed == null) {
@@ -655,6 +699,7 @@ internal class AncsNotificationPoster(
         notifIds.forEach(::cancelPostedId)
         appIds.forEach { cancelSummary(it) }
         activeUids.clear()
+        revisionChannels.clear()
         threads.clear()
         clearMirrorEntries()
     }

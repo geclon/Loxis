@@ -67,6 +67,11 @@ internal fun BleCentralKeepAliveService.createFeatureClients() = KeepAliveFeatur
             android.util.Log.w("FeatureChannel", "Feature GATT callback timed out; reconnecting KeepAlive")
             bleConnector.reconnectAfterGattSetupFailure("Feature GATT callback timed out")
         }
+    },
+    onPhoneBatteryRefresh = {
+        mainHandler.post {
+            if (!destroyed) gattSession.phoneBattery.requestRefresh()
+        }
     }
 )
 

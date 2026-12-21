@@ -226,10 +226,22 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
     private var lastMetricsPublishTime: TimeInterval = 0
     private var lastPublishedActiveStreams: Int = -1
 
-    // UDP Datagram Flow Tracking (0x04 has no streamId -> keyed by original remoteIpv4 + remotePort)
+    // V1.5 adds a Watch socket identity to each remote endpoint.
     private struct UdpFlowKey: Hashable {
         let remoteIpv4: Data
         let remotePort: UInt16
+        let source: SysProxyUdpSource?
+
+        var txKey: GW7TxFlowKey {
+            .udp(remoteIpv4: remoteIpv4, remotePort: remotePort, source: source)
+        }
+
+        func reply(_ payload: Data) -> GW7V1Packet {
+            if let source {
+                return .udpV15(source: source, remoteIpv4: remoteIpv4, remotePort: remotePort, payload: payload)
+            }
+            return .udpDatagram(remoteIpv4: remoteIpv4, remotePort: remotePort, payload: payload)
+        }
     }
 
     private struct DnsEndpointFailoverKey: Hashable {
@@ -483,6 +495,7 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
         self.onClose = onClose
         self.internalLoopbackHandler = internalLoopbackHandler
         super.init()
+        self.streamReader.verboseDiagnostics = verboseStreamLogging
         sessionQueue.setSpecific(key: sessionQueueKey, value: 1)
     }
 
@@ -495,6 +508,7 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
     public func setVerboseStreamLogging(_ enabled: Bool) {
         sessionQueue.async {
             self.verboseStreamLogging = enabled
+            self.streamReader.verboseDiagnostics = enabled
             self.natRouter?.verboseLogging = enabled
         }
     }
@@ -535,7 +549,7 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
             let hasIoThread = self.ioThread != nil
             self.txLock.unlock()
             guard !self.isStopped, !self.isOpen, !hasIoThread else { return }
-            self.onLog("🚀 Initializing Wear OS SysProxy V1 session (variable-header BE)...")
+            self.onLog("Opening SysProxy channel with automatic V1 / V1.5 detection")
 
             self.natRouter = UserSpaceNatRouter(
                 // Admit each receive to TX before the router can arm another read.
@@ -594,7 +608,8 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
                     self.lastTxProgressUptime = ProcessInfo.processInfo.systemUptime
                     self.consecutiveZeroWriteRetries = 0
                     self.txLock.unlock()
-                    self.onStateChange(true, true, "Wear OS SysProxy V1 active")
+                    // Both protocols accept network state. V1 may wait for it
+                    // before sending any traffic. Only peer bytes select the version.
                     self.sendActiveNetworkState(isMetered: true)
                 }
             }
@@ -633,6 +648,7 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
             flow.connection.cancel()
         }
         udpFlows.removeAll()
+        pendingPulls.removeAll()
         dnsEndpointFailoverCounts.removeAll()
         loggedBlockedUdpFlows.removeAll()
         uidAppNames.removeAll()
@@ -772,17 +788,67 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
 
     private func processIncomingL2capBytes(_ chunk: Data) {
         guard !isStopped else { return }
+        let detecting = streamReader.detectedVersion == nil
         let packets = streamReader.append(chunk)
+        if detecting, streamReader.isProtocolReady, streamReader.detectedVersion == .v1 {
+            onLog("SysProxy V1 selected from native frame")
+            onStateChange(true, true, "Wear OS SysProxy V1 active")
+        }
         for packet in packets {
             handleIncomingPacket(packet)
         }
     }
 
-    // MARK: - GW7 V1 Packet Dispatcher
+    // A diagnostic pull specifies a UInt32 transfer size. Produce one bounded
+    // frame at a time and yield to the same backpressure as application data.
+    private var pendingPulls: [UInt32: UInt32] = [:]
+
+    private func pumpPull(id: UInt32) {
+        let key = GW7TxFlowKey.diagnostic(id)
+        while let remaining = pendingPulls[id], remaining > 0, !isStopped {
+            txLock.lock()
+            let paused = txScheduler.isGlobalBackpressured || txScheduler.isFlowBackpressured(key)
+            txLock.unlock()
+            if paused { return }
+            let size = min(remaining, 16_384)
+            guard let frame = streamReader.pullResponse(id: id, size: size),
+                  writeStream(frame, priority: .data(flowKey: key, isPriority: false)) else { break }
+            pendingPulls[id] = remaining - size
+        }
+        pendingPulls.removeValue(forKey: id)
+        txLock.lock()
+        txScheduler.markFlowClosed(key)
+        txLock.unlock()
+    }
+
+    // MARK: - Native packet dispatcher
 
     private func handleIncomingPacket(_ packet: GW7V1Packet) {
         guard !isStopped else { return }
         switch packet {
+        case .pull(let id, let size):
+            guard pendingPulls[id] == nil, pendingPulls.count < 4 else { return }
+            pendingPulls[id] = size
+            pumpPull(id: id)
+        case .push, .pushData:
+            break // Watch measures its own write throughput. No echo.
+        case .handshake:
+            onLog("SysProxy V1.5 hello (version 5)")
+            guard writeStream(streamReader.encode(.handshakeAck), priority: .control) else {
+                stopOnSessionQueue()
+                return
+            }
+        case .handshakeDone:
+            onLog("SysProxy V1.5 handshake completed")
+            onStateChange(true, true, "Wear OS SysProxy V1.5 active")
+            sendActiveNetworkState(isMetered: true)
+        case .handshakeAck:
+            break // Phone-to-Watch only
+        case .ping:
+            _ = writeStream(streamReader.encode(packet), priority: .control)
+        case .udpV15(let source, let ip, let port, let payload):
+            handleUdpDatagram(remoteIpv4: ip, remotePort: port, payload: payload, source: source)
+
         case .tcpConnect(let streamId, let dstIpv4, let dstPort, let uid):
             handleTcpConnect(streamId: streamId, dstIpv4: dstIpv4, dstPort: dstPort, uid: uid)
 
@@ -1094,13 +1160,14 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
         dnsEndpointFailoverCounts[key] = count == 0 ? nil : count
     }
 
-    private func handleUdpDatagram(remoteIpv4: Data, remotePort: UInt16, payload: Data) {
+    private func handleUdpDatagram(remoteIpv4: Data, remotePort: UInt16, payload: Data, source: SysProxyUdpSource? = nil) {
         guard remoteIpv4.count == 4, !payload.isEmpty else { return }
 
         let resolved = Self.resolveUpstreamEndpoint(ipBytes: remoteIpv4, port: remotePort)
-        let key = UdpFlowKey(remoteIpv4: remoteIpv4, remotePort: remotePort)
+        let key = UdpFlowKey(remoteIpv4: remoteIpv4, remotePort: remotePort, source: source)
         if Self.shouldBlockUdpFlow(host: resolved.upstreamHost, port: resolved.upstreamPort, dnsFastPathEnabled: dnsFastPathEnabled) {
-            if loggedBlockedUdpFlows.insert(key).inserted {
+            let endpoint = UdpFlowKey(remoteIpv4: remoteIpv4, remotePort: remotePort, source: nil)
+            if loggedBlockedUdpFlows.insert(endpoint).inserted {
                 onLog("🚫 QUIC UDP blocked (\(resolved.originalHost):\(remotePort)) -> forcing TCP fallback")
             }
             return
@@ -1117,10 +1184,8 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
 
         if dnsFastPathEnabled, resolved.upstreamPort == 53,
            let fastReply = GW7DnsResponseCache.synthesizeAaaaNoDataResponse(for: payload) ?? dnsCache.lookup(query: payload) {
-            let flowKey = GW7TxFlowKey.udp(remoteIpv4: remoteIpv4, remotePort: remotePort)
-            let pkt = streamReader.encode(
-                .udpDatagram(remoteIpv4: remoteIpv4, remotePort: remotePort, payload: fastReply)
-            )
+            let flowKey = key.txKey
+            let pkt = streamReader.encode(key.reply(fastReply))
             if writeStream(pkt, priority: .data(flowKey: flowKey, isPriority: true)) {
                 if udpFlows[key] == nil {
                     txLock.lock()
@@ -1221,7 +1286,7 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
                 for datagram in queued {
                     self.writeDatagram(datagram, to: connection, flow: flow)
                 }
-                let flowKey = GW7TxFlowKey.udp(remoteIpv4: flow.originalIpBytes, remotePort: flow.originalPort)
+                let flowKey = flow.key.txKey
                 let isPriority = Self.isPriorityDnsFlow(host: flow.upstreamHost, port: flow.upstreamPort)
                 self.txLock.lock()
                 let backpressured = self.txScheduler.shouldPauseUdpReads(for: flowKey, isPriority: isPriority)
@@ -1240,7 +1305,11 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
                     let item = DispatchWorkItem { [weak self, weak flow, weak connection] in
                         guard let self = self, let flow = flow, let connection = connection,
                               !flow.isClosed, !flow.isReady, flow.connection === connection else { return }
-                        self.closeUdpFlow(key: flow.key, expectedFlow: flow)
+                        if self.streamReader.detectedVersion == .v1, flow.originalPort == 53, flow.key.source == nil {
+                            self.handleUdpConnectionError(.posix(.ETIMEDOUT), flow: flow)
+                        } else {
+                            self.closeUdpFlow(key: flow.key, expectedFlow: flow)
+                        }
                     }
                     flow.waitingTimerItem = item
                     self.sessionQueue.asyncAfter(deadline: .now() + Self.udpWaitingTimeoutSeconds, execute: item)
@@ -1276,7 +1345,7 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
             guard let self = self, let flow = flow, let connection = connection,
                   !flow.isClosed, flow.connection === connection else { return }
             if let error = error {
-                self.handleUdpConnectionError(error, flow: flow)
+                self.handleUdpConnectionError(error, flow: flow, failedPayload: payload)
             }
         })
     }
@@ -1285,11 +1354,26 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
         UserSpaceNatRouter.isImmediateFailureWaitingError(error) || failoverState.canFailoverNow()
     }
 
-    private func handleUdpConnectionError(_ error: NWError, flow: UdpFlow) {
+    private func handleUdpConnectionError(_ error: NWError, flow: UdpFlow, failedPayload: Data? = nil) {
         onLog("⚠️ [SysProxy V1 UDP] Error from \(flow.upstreamHost):\(flow.upstreamPort): \(error.localizedDescription)")
+        if flow.key.source == nil, isOpen, !isStopped, flow.dnsPathEpoch == dnsCache.pathEpoch {
+            let queries = flow.failoverState.takeTerminalV1DNSQueries(
+                version: streamReader.detectedVersion, remotePort: flow.originalPort
+            )
+            for query in queries {
+                let frame = streamReader.udpFailure(source: nil, remoteIpv4: flow.originalIpBytes,
+                                                    remotePort: flow.originalPort, payload: query)
+                _ = writeStream(frame, priority: .data(flowKey: flow.key.txKey, isPriority: true))
+            }
+        }
         if flow.failoverState.canFailoverNow() {
             fallbackUdpFlowToSecondary(flow: flow)
         } else {
+            if let source = flow.key.source, let failed = failedPayload ?? flow.pendingDatagrams.items.first {
+                let failure = streamReader.udpFailure(source: source, remoteIpv4: flow.originalIpBytes,
+                                                      remotePort: flow.originalPort, payload: failed)
+                _ = writeStream(failure, priority: .data(flowKey: flow.key.txKey, isPriority: false))
+            }
             closeUdpFlow(key: flow.key, expectedFlow: flow)
         }
     }
@@ -1389,7 +1473,8 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
                     txId: txId,
                     questionKey: isDnsUdp ? Self.parseDnsQuestionKey(from: content, isResponse: true) : nil,
                     isResponsePacket: !isDnsUdp || txId != nil,
-                    now: now
+                    now: now,
+                    retireRetransmissions: flow.key.source == nil && self.streamReader.detectedVersion == .v1
                 )
                 if isDnsUdp && shouldCache {
                     self.syncDnsEndpointFailoverCount(for: flow)
@@ -1405,12 +1490,10 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
                     }
                 }
 
-                // Preserve exact original remoteIpv4 and remotePort in outgoing 0x04 UDP reply
-                let flowKey = GW7TxFlowKey.udp(remoteIpv4: flow.originalIpBytes, remotePort: flow.originalPort)
+                // Preserve the original tuple, including the local socket for 0x0E.
+                let flowKey = flow.key.txKey
                 let isPriority = Self.isPriorityDnsFlow(host: flow.upstreamHost, port: flow.upstreamPort)
-                let pkt = self.streamReader.encode(
-                    .udpDatagram(remoteIpv4: flow.originalIpBytes, remotePort: flow.originalPort, payload: content)
-                )
+                let pkt = self.streamReader.encode(flow.key.reply(content))
                 _ = self.writeStream(pkt, priority: .data(flowKey: flowKey, isPriority: isPriority))
                 self.publishMetrics()
             }
@@ -1422,7 +1505,7 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
                 case .close:
                     self.closeUdpFlow(key: flow.key, expectedFlow: flow)
                 case .continueReceiving:
-                    let flowKey = GW7TxFlowKey.udp(remoteIpv4: flow.originalIpBytes, remotePort: flow.originalPort)
+                    let flowKey = flow.key.txKey
                     let isPriority = Self.isPriorityDnsFlow(host: flow.upstreamHost, port: flow.upstreamPort)
                     self.txLock.lock()
                     let backpressured = self.txScheduler.shouldPauseUdpReads(for: flowKey, isPriority: isPriority)
@@ -1464,7 +1547,7 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
             flow.connection.stateUpdateHandler = nil
             flow.connection.cancel()
             txLock.lock()
-            txScheduler.markFlowClosed(.udp(remoteIpv4: flow.originalIpBytes, remotePort: flow.originalPort))
+            txScheduler.markFlowClosed(flow.key.txKey)
             txLock.unlock()
             publishMetrics()
         }
@@ -1633,7 +1716,9 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
         switch flowKey {
         case .tcp(let sid):
             return "#\(sid)"
-        case .udp(let ip, let port):
+        case .diagnostic(let id):
+            return "Diagnostic \(id)"
+        case .udp(let ip, let port, _):
             return "UDP \(GW7V1Packet.formatIPv4(ip)):\(port)"
         }
     }
@@ -1751,8 +1836,10 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
             case .tcp(let streamId):
                 if let loopback = internalLoopbackStreams[streamId] { loopback.isPaused = true }
                 else { natRouter?.setDirectStreamPaused(streamId: streamId, paused: true) }
-            case .udp(let remoteIpv4, let remotePort):
-                let udpKey = UdpFlowKey(remoteIpv4: remoteIpv4, remotePort: remotePort)
+            case .diagnostic:
+                break
+            case .udp(let remoteIpv4, let remotePort, let source):
+                let udpKey = UdpFlowKey(remoteIpv4: remoteIpv4, remotePort: remotePort, source: source)
                 udpFlows[udpKey]?.isPausedForBackpressure = true
             }
         }
@@ -1951,8 +2038,10 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
                 } else {
                     natRouter?.resumeDirectStreamAfterBackpressure(streamId: streamId)
                 }
-            case .udp(let remoteIpv4, let remotePort):
-                let udpKey = UdpFlowKey(remoteIpv4: remoteIpv4, remotePort: remotePort)
+            case .diagnostic(let id):
+                pumpPull(id: id)
+            case .udp(let remoteIpv4, let remotePort, let source):
+                let udpKey = UdpFlowKey(remoteIpv4: remoteIpv4, remotePort: remotePort, source: source)
                 if let flow = udpFlows[udpKey],
                    !flow.isClosed,
                    flow.isReady,
@@ -1976,6 +2065,7 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
         }
 
         if shouldResumeGlobal {
+            for id in Array(pendingPulls.keys) { pumpPull(id: id) }
             natRouter?.retryDeferredTcpReceives()
             guard !isStopped else { return }
             txLock.lock()
@@ -1988,7 +2078,7 @@ public final class WearSysProxyV1Session: NSObject, StreamDelegate {
             }
             natRouter?.setDirectStreamsPaused(false)
             for flow in udpFlows.values {
-                let udpKey = GW7TxFlowKey.udp(remoteIpv4: flow.originalIpBytes, remotePort: flow.originalPort)
+                let udpKey = flow.key.txKey
                 txLock.lock()
                 let flowBlocked = txScheduler.isFlowBackpressured(udpKey)
                 txLock.unlock()

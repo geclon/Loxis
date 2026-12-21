@@ -129,6 +129,21 @@ final class WiFiDropTests: XCTestCase {
         XCTAssertEqual(call("GET", "offers", token: replacement).statusCode, 200)
     }
 
+    func testLocalFileControlUsesMatchingAuthenticatedLinkWithoutInternet() {
+        let peer = UUID()
+        let controls = FileControlRoute(peer: peer, epoch: UUID(), generation: 1)
+        let proxy = FileControlRoute(peer: peer, epoch: UUID(), generation: 1)
+        XCTAssertEqual(FileControlRoute.select(subscriber: peer, feature: controls, proxy: nil), controls)
+        XCTAssertEqual(FileControlRoute.select(subscriber: peer, feature: nil, proxy: proxy), proxy)
+        XCTAssertNil(FileControlRoute.select(subscriber: peer, feature: nil, proxy: nil))
+        XCTAssertNil(FileControlRoute.select(subscriber: UUID(), feature: controls, proxy: nil))
+        XCTAssertNil(FileControlRoute.select(subscriber: nil, feature: controls, proxy: proxy))
+        XCTAssertNil(FileControlRoute.select(subscriber: peer, feature: controls,
+            proxy: .init(peer: UUID(), epoch: UUID(), generation: 1)))
+        XCTAssertNotEqual(controls, .init(peer: peer, epoch: controls.epoch, generation: 2))
+        XCTAssertNotEqual(controls, .init(peer: peer, epoch: UUID(), generation: 1))
+    }
+
     func testKeepAliveIntervalWriteDispatchesWakeRequestWithoutChangingBLEState() throws {
         let suite = "WiFiDropTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -149,8 +164,8 @@ final class WiFiDropTests: XCTestCase {
         var wakeRequests = 0
         var bluetoothWakeRequests = 0
         var reportedIntervals: [Int?] = []
-        manager.onWiFiDropWakeRequest = { wakeRequests += 1 }
-        manager.onBleDropWakeRequest = { bluetoothWakeRequests += 1 }
+        manager.onWiFiDropWakeRequest = { _ in wakeRequests += 1 }
+        manager.onBleDropWakeRequest = { _ in bluetoothWakeRequests += 1 }
         manager.onBleIntervalChange = { reportedIntervals.append($0) }
         manager.start()
 
@@ -168,6 +183,15 @@ final class WiFiDropTests: XCTestCase {
         XCTAssertNil(manager.reportKeepAliveIntervalForTesting(Data("WFD:REQ".utf8), peerID: peer))
         XCTAssertNil(manager.reportKeepAliveIntervalForTesting(Data("WFD:REQ\n".utf8), peerID: peer))
         XCTAssertNil(manager.reportKeepAliveIntervalForTesting(WiFiDropBleSignal.bleWakeRequestPayload, peerID: peer))
+        XCTAssertEqual(wakeRequests, 0)
+        XCTAssertEqual(bluetoothWakeRequests, 0)
+        let route = FileControlRoute(peer: peer, epoch: UUID(), generation: 1)
+        manager.onBleQueue {
+            XCTAssertTrue(manager.keepAlive.routeFileWake(WiFiDropBleSignal.wakeRequestPayload,
+                                                          sender: peer, authenticated: route))
+            XCTAssertTrue(manager.keepAlive.routeFileWake(WiFiDropBleSignal.bleWakeRequestPayload,
+                                                          sender: peer, authenticated: route))
+        }
         XCTAssertEqual(wakeRequests, 1)
         XCTAssertEqual(bluetoothWakeRequests, 1)
         XCTAssertEqual(reportedIntervals, intervalsBefore)

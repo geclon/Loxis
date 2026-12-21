@@ -29,8 +29,10 @@ internal class KeepAliveReceiverRegistration {
             addAction(ACTION_HFP_AUDIO_STATE)
         }
         val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
             addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
             addAction(Intent.ACTION_SHUTDOWN)
             addAction(SysProxyBootReceiver.ACTION_QUICKBOOT_POWEROFF)
@@ -76,6 +78,7 @@ internal fun BleCentralKeepAliveService.handleScreenPowerBroadcast(context: Cont
             val deepIdle = isDeepIdle()
             powerLink.powerGovernor.onPowerState(false, deepIdle)
             hfpCalls.onPowerState(isInteractive = false, isDeepIdle = deepIdle)
+            gattSession.phoneBattery.onScreenOff()
             bleConnector.handleScreenOffDuringScan()
         }
         PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
@@ -85,7 +88,9 @@ internal fun BleCentralKeepAliveService.handleScreenPowerBroadcast(context: Cont
             if (interactive && !deepIdle) hfpCalls.onScreenOn(isDeepIdle = false)
             else hfpCalls.onPowerState(interactive, deepIdle)
             hfpCalls.refreshSettings()
-            if (!interactive || deepIdle) {
+            if (interactive && !deepIdle) {
+                bleConnector.handleScreenOn()
+            } else {
                 bleConnector.handleDeviceIdleDuringScan()
             }
         }
@@ -99,7 +104,10 @@ internal fun BleCentralKeepAliveService.handleScreenPowerBroadcast(context: Cont
             hfpCalls.onScreenOn(isDeepIdle())
             hfpCalls.refreshSettings()
             hfpCalls.refreshSystemCallHistoryOnWake()
-            featureClients.requestContactSyncOnWake()
+            gattSession.phoneBattery.requestRefresh()
+            bleConnector.handleScreenOn()
+        }
+        Intent.ACTION_USER_PRESENT -> {
             bleConnector.handleScreenOn()
         }
     }

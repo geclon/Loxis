@@ -5,7 +5,8 @@ import Foundation
 /// Identifies an outbound L2CAP TX flow queue: either a multiplexed TCP stream or a UDP remote endpoint.
 public enum GW7TxFlowKey: Hashable {
     case tcp(UInt32)
-    case udp(remoteIpv4: Data, remotePort: UInt16)
+    case diagnostic(UInt32)
+    case udp(remoteIpv4: Data, remotePort: UInt16, source: SysProxyUdpSource? = nil)
 }
 
 /// Backpressure pause triggers produced when enqueueing an outbound frame.

@@ -85,7 +85,7 @@ class CoverArtEngine internal constructor(
     private data class ArtworkMatch(val score: Int, val urls: List<String>)
     private data class CatalogResult(val track: CatalogTrack, val artworkUrls: List<String>)
     private data class SearchState(var hadNetworkError: Boolean = false, var searchedYouTube: Boolean = false)
-    private data class SearchMiss(val expiresAt: Long, val includesYouTube: Boolean)
+    private data class SearchMiss(val expiresAt: Long, val includesYouTube: Boolean, val transient: Boolean)
     private val inFlight = mutableMapOf<String, Fetch>()
 
     internal fun cachedArtwork(key: String): Bitmap? {
@@ -100,6 +100,10 @@ class CoverArtEngine internal constructor(
     internal fun cachedArtwork(artist: String, album: String, title: String): Bitmap? =
         cachedArtwork(keyFor(artist, album, title))
             ?: artistTitleCacheKeys(artist, title).firstNotNullOfOrNull(::cachedArtwork)
+
+    internal fun hadTransientFailure(key: String): Boolean = synchronized(lock) {
+        negative[key]?.transient == true
+    }
 
     internal fun cachedCatalogTracks(artist: String, title: String): List<CatalogTrack> = synchronized(lock) {
         val cleanedArtist = cleanArtist(artist)
@@ -150,6 +154,7 @@ class CoverArtEngine internal constructor(
         backgroundPrefetch: Boolean = false,
         allowYouTubeFallback: Boolean = true,
         youtubeFirst: Boolean = false,
+        retryTransientFailure: Boolean = false,
         onReady: (String, Bitmap) -> Unit
     ) {
         val key = keyFor(artist, album, title)
@@ -181,7 +186,7 @@ class CoverArtEngine internal constructor(
             val skippedCallbacks = synchronized(lock) {
                 if (inFlight[key] !== fetch) return@submit
                 val backoff = negative[key]?.let {
-                    it.expiresAt > SystemClock.elapsedRealtime() &&
+                    !(retryTransientFailure && it.transient) && it.expiresAt > SystemClock.elapsedRealtime() &&
                         (it.includesYouTube || !fetch.allowYouTubeFallback || !BuildConfig.ENABLE_YOUTUBE_ARTWORK_FALLBACK)
                 } == true
                 if (!fetch.isCancelled() && fetch.allowNetwork && title.isNotBlank() &&
@@ -214,7 +219,7 @@ class CoverArtEngine internal constructor(
             if (bitmap == null && searchState != null && !fetch.isCancelled()) {
                 val ttl = if (searchState.hadNetworkError) NETWORK_ERROR_NEGATIVE_TTL_MS else NEGATIVE_TTL_MS
                 negative[key] = SearchMiss(
-                    SystemClock.elapsedRealtime() + ttl, searchState.searchedYouTube
+                    SystemClock.elapsedRealtime() + ttl, searchState.searchedYouTube, searchState.hadNetworkError
                 )
             }
             inFlight.remove(key)?.callbacks.orEmpty()

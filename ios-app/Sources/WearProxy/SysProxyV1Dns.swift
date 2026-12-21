@@ -465,6 +465,25 @@ public struct GW7DnsFailoverState: Equatable {
         return maxReplyDeadline > now ? maxReplyDeadline : (now + 1.0)
     }
 
+    /// Only the V1 DNS path uses an unqualified 0x07. Consume outstanding
+    /// valid queries that will not be replayed when this connection is retired.
+    internal mutating func takeTerminalV1DNSQueries(
+        version: SysProxyV1StreamReader.Version?, remotePort: UInt16
+    ) -> [Data] {
+        guard version == .v1, remotePort == 53, isDnsUdp else { return [] }
+        let exhausted = pendingEntries.filter { $0.connectionEpoch == connectionEpoch && !isEligibleForFailover($0) }
+        let terminal = Set(exhausted.map(\.datagram))
+        // A retransmission queued later may still be eligible for a retry.
+        let retrying = Set(pendingEntries.filter(isEligibleForFailover).map(\.datagram))
+        pendingEntries.removeAll { terminal.contains($0.datagram) && !retrying.contains($0.datagram) }
+        var seen = Set<Data>()
+        return exhausted.compactMap { entry in
+            guard entry.txId != nil, entry.questionKey != nil, !retrying.contains(entry.datagram),
+                  seen.insert(entry.datagram).inserted else { return nil }
+            return entry.datagram
+        }
+    }
+
     public func canFailoverNow() -> Bool {
         return fallbackHost != nil && pendingEntries.contains(where: isEligibleForFailover)
     }
@@ -505,7 +524,8 @@ public struct GW7DnsFailoverState: Equatable {
         txId: UInt16?,
         questionKey: Data? = nil,
         isResponsePacket: Bool,
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        retireRetransmissions: Bool = false
     ) -> Bool {
         guard isResponsePacket else { return false }
         discardExpiredUnansweredQueries(now: now)
@@ -525,7 +545,12 @@ public struct GW7DnsFailoverState: Equatable {
         }
         guard match != nil || fallbackHost == nil else { return false }
         if let match = match {
-            pendingEntries.remove(at: match)
+            if retireRetransmissions {
+                let answered = pendingEntries[match].datagram
+                pendingEntries.removeAll { $0.datagram == answered }
+            } else {
+                pendingEntries.remove(at: match)
+            }
         }
         consecutiveFailoversWithoutReply = 0
         return true

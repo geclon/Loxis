@@ -3,6 +3,7 @@ package com.gw7.netbridge
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -58,20 +59,20 @@ internal object KeepAliveServiceActions {
     @SuppressLint("MissingPermission")
     fun resolveTarget(context: Context): CompanionTarget? {
         val store = ContentResolverGlobalSettingsStore(context.contentResolver)
-        val bondedMacs = if (hasBluetoothConnectPermission(context)) {
+        val candidates = if (hasBluetoothConnectPermission(context)) {
             try {
-                context.getSystemService(BluetoothManager::class.java)
-                    ?.adapter
-                    ?.bondedDevices
-                    ?.mapNotNull { it.address }
-                    .orEmpty()
+                val manager = context.getSystemService(BluetoothManager::class.java)
+                val connected = runCatching { manager?.getConnectedDevices(BluetoothProfile.GATT_SERVER) }.getOrNull()
+                manager?.adapter?.bondedDevices.orEmpty().map {
+                    CompanionTargetResolver.describe(it).copy(activeBleLink = connected?.contains(it) == true)
+                }
             } catch (se: SecurityException) {
                 emptyList()
             }
         } else {
             emptyList()
         }
-        return CompanionTargetResolver.resolveTarget(store, bondedMacs)
+        return CompanionTargetResolver.resolveTarget(store, candidates)
     }
 
     fun startServiceWithAction(context: Context, action: String): Boolean {

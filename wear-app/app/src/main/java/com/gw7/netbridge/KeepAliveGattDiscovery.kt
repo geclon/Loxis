@@ -29,6 +29,7 @@ internal fun KeepAliveGattSession.onServiceChanged(gatt: BluetoothGatt) {
         val wasSubscribed = keepAliveSubscribedForGatt
         val discoveryPending = discoveryInFlightForGatt || rediscoverAfterInFlightDiscovery
         val pendingDiscoveryTimeoutAtMs = discoveryTimeoutAtMs
+        phoneBattery.invalidate()
         host.featureClients.servicesChanged()
         resetKeepAliveSetup()
         host.publishSnapshot(running = true)
@@ -78,11 +79,30 @@ internal fun KeepAliveGattSession.onServicesDiscovered(gatt: BluetoothGatt, stat
         }
         val services = gatt.services
         val featureCount = services.count { it.uuid == FeatureChannel.SERVICE }
-        Log.i(TAG, "Feature GATT services=$featureCount, discovery retry=$discoverRetryCount")
+        val basPresent = services.any { it.uuid == PhoneBatteryGattSource.SERVICE }
+        Log.i(TAG, "Feature GATT services=$featureCount, basPresent=$basPresent, discovery retry=$discoverRetryCount")
         val matchingServiceCount = services.count { it.uuid == KEEPALIVE_SERVICE_UUID }
         val service = findValidKeepAliveService(gatt)
         val keepAliveChar = service?.getCharacteristic(KEEPALIVE_CHAR_UUID)
         val intervalChar = service?.getCharacteristic(KEEPALIVE_INTERVAL_CHAR_UUID)
+        // iOS can expose its system services before Loxis publishes the controls.
+        // A Service Changed indication is not guaranteed to arrive on this connection.
+        if (matchingServiceCount == 0 && services.any {
+                it.uuid == com.gw7.netbridge.ancs.AncsProtocol.SERVICE_UUID ||
+                    it.uuid == com.gw7.netbridge.ams.AmsProtocol.SERVICE_UUID
+            }
+        ) {
+            systemServicesOnly = true
+            host.featureClients.startIfNeeded(gatt)
+            if (discoverRetryCount < MAX_DISCOVER_RETRIES && isBondedPeer(gatt)) {
+                scheduleDiscoverServicesRetry(gatt, "Waiting for Loxis controls", systemOnly = true)
+            }
+            return@post
+        }
+        if (systemServicesOnly) {
+            systemServicesOnly = false
+            discoverRetryCount = 0
+        }
         if (keepAliveChar != null && intervalChar != null) {
             probeRediscoveryTriggeredForGatt = false
             pendingProbeRediscoveryForGatt = false
@@ -110,7 +130,7 @@ internal fun KeepAliveGattSession.onServicesDiscovered(gatt: BluetoothGatt, stat
             )
             // Spend the one refresh attempt even if the platform call fails.
             gattCacheRefreshedForGatt = true
-            if (refreshGattCache(gatt)) {
+            if (refreshGattCache(gatt, TAG)) {
                 postRefreshDiscoveryAllowedAtMs =
                     SystemClock.elapsedRealtime() + POST_REFRESH_DISCOVER_RETRY_DELAY_MS
             }
@@ -141,14 +161,14 @@ internal fun KeepAliveGattSession.onServicesDiscovered(gatt: BluetoothGatt, stat
     }
 }
 
-internal fun KeepAliveGattSession.refreshGattCache(gatt: BluetoothGatt): Boolean {
+internal fun refreshGattCache(gatt: BluetoothGatt, tag: String): Boolean {
     return try {
         val refreshMethod = gatt.javaClass.getMethod("refresh")
         val result = refreshMethod.invoke(gatt) as? Boolean ?: false
-        Log.i(TAG, "BluetoothGatt.refresh() invoked -> $result")
+        Log.i(tag, "BluetoothGatt.refresh() invoked -> $result")
         result
     } catch (e: Exception) {
-        Log.w(TAG, "BluetoothGatt.refresh() invocation failed: ${e.message}")
+        Log.w(tag, "BluetoothGatt.refresh() invocation failed: ${e.message}")
         false
     }
 }
@@ -166,7 +186,7 @@ internal fun KeepAliveGattSession.startServiceDiscovery(gatt: BluetoothGatt): Bo
         rediscoverAfterInFlightDiscovery || pendingKeepAliveCccdDescriptor != null ||
         host.powerLink.isWriting || discoverRetryRunnable != null || deferredDiscoveryRunnable != null
     ) return false
-    if (host.featureClients.blocksKeepAlive) {
+    if (host.featureClients.blocksKeepAlive || phoneBattery.isBusy) {
         host.featureClients.isDiscoveryDeferred = true
         return false
     }
@@ -182,6 +202,7 @@ internal fun KeepAliveGattSession.startServiceDiscovery(gatt: BluetoothGatt): Bo
         host.mainHandler.postDelayed(task, remainingMs)
         return false
     }
+    phoneBattery.invalidate()
     keepAliveIntervalCharacteristicForGatt = null
     val ok = try {
         gatt.discoverServices()
@@ -223,7 +244,9 @@ internal fun KeepAliveGattSession.cancelDiscoveryTimeout() {
     discoveryTimeoutAtMs = 0L
 }
 
-internal fun KeepAliveGattSession.scheduleDiscoverServicesRetry(gatt: BluetoothGatt, reason: String) {
+internal fun KeepAliveGattSession.scheduleDiscoverServicesRetry(
+    gatt: BluetoothGatt, reason: String, systemOnly: Boolean = false
+) {
     if (host.destroyed || gatt !== host.bleConnector.activeGatt || discoverRetryRunnable != null) return
     if (discoverRetryCount >= MAX_DISCOVER_RETRIES) {
         Log.w(
@@ -237,7 +260,8 @@ internal fun KeepAliveGattSession.scheduleDiscoverServicesRetry(gatt: BluetoothG
     val attempt = discoverRetryCount
     val task = Runnable {
         discoverRetryRunnable = null
-        if (host.destroyed || gatt !== host.bleConnector.activeGatt) return@Runnable
+        if (host.destroyed || gatt !== host.bleConnector.activeGatt ||
+            (systemOnly && (!systemServicesOnly || !isBondedPeer(gatt)))) return@Runnable
         Log.i(
             TAG,
             "Retrying discoverServices() attempt $attempt/$MAX_DISCOVER_RETRIES ($reason)"
@@ -246,7 +270,7 @@ internal fun KeepAliveGattSession.scheduleDiscoverServicesRetry(gatt: BluetoothG
     }
     discoverRetryRunnable = task
     val delayMs = maxOf(
-        KeepAliveLinkTuning.discoverRetryDelayMs(attempt),
+        if (systemOnly) 2_000L shl (attempt - 1) else KeepAliveLinkTuning.discoverRetryDelayMs(attempt),
         KeepAliveLinkTuning.remainingPostRefreshDelayMs(postRefreshDiscoveryAllowedAtMs, SystemClock.elapsedRealtime())
     )
     host.mainHandler.postDelayed(task, delayMs)

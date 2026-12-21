@@ -96,6 +96,25 @@ class AncsAppIconStoreTest {
         assertTrue(tasks.isEmpty())
     }
 
+    @Test fun mediaRetryBypassesOnlyTransientBackoff() {
+        var requests = 0
+        var offline = true
+        val store = AncsAppIconStore(context, { _, _ ->
+            requests++
+            if (offline) throw IOException("Offline")
+            """{"results":[]}""".encodeToByteArray()
+        }, Executor { it.run() })
+        val appId = "unknown.media.app"
+        store.fetchIconAsync(appId) { error("Unexpected icon") }
+        assertEquals(1, requests)
+        offline = false
+        store.fetchIconAsync(appId, retryTransientFailure = true) { _, _ -> }
+        val requestsAfterRetry = 1 + lookupUrls(appId).size
+        assertEquals(requestsAfterRetry, requests)
+        store.fetchIconAsync(appId, retryTransientFailure = true) { _, _ -> }
+        assertEquals(requestsAfterRetry, requests)
+    }
+
     @Test fun transientErrorsRetryAfterFiveMinutesAndConfirmedMissesAfterSixHours() {
         val requests = mutableListOf<String>()
         var offline = true

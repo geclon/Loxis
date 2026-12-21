@@ -34,6 +34,223 @@ final class WatchFileManagerClientTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
     }
 
+    func testAppManagementRequiresAuthenticatedRequestsAndExplicitAcknowledgements() async throws {
+        let path = "Download/Тест +?.apk"
+        let client = try makeClient(WatchTransportStub([
+            { request in
+                Self.check(request, "GET", "fs/apps", query: ["offset": "8", "limit": "16"])
+                return try Self.json(request, ["apps": [], "hasMore": true])
+            },
+            { request in
+                Self.check(request, "GET", "fs/apk-info", query: ["path": path])
+                let data: [String: Any] = ["packageName": "test.app", "name": "Demo", "versionName": "2.0",
+                    "versionCode": 2, "size": 100, "icon": "", "permissions": ["android.permission.INTERNET"],
+                    "system": false, "canUninstall": false, "installedVersionCode": -1, "compatible": true,
+                    "reason": "", "minSdk": 30, "targetSdk": 34]
+                return try Self.json(request, data)
+            },
+            { request in
+                Self.check(request, "POST", "fs/install-apk")
+                XCTAssertEqual(try Self.body(request)["path"] as? String, path)
+                return try Self.json(request, ["requested": true])
+            },
+            { request in
+                Self.check(request, "POST", "fs/uninstall-app")
+                XCTAssertEqual(try Self.body(request)["packageName"] as? String, "test.app")
+                return try Self.json(request, ["requested": false])
+            }
+        ]))
+        do {
+            _ = try await client.watchApps(offset: 8)
+            XCTFail("A page without progress cannot be continued")
+        } catch WatchFSError.invalidResponse {}
+        let app = try await client.apkInfo(path: path)
+        XCTAssertEqual(app.compatible, true)
+        XCTAssertEqual(app.installedVersionCode, -1)
+        try await client.requestAppInstallation(path: path)
+        do {
+            try await client.requestAppRemoval(packageName: app.packageName)
+            XCTFail("An unconfirmed request must not count as accepted")
+        } catch WatchFSError.invalidResponse {}
+    }
+
+    func testTextEditUsesOriginalDigestAndRejectsConflict() async throws {
+        let path = "Download/Тест +?.txt"
+        let original = Data("аб".utf8)
+        let hash = WiFiDropCrypto.sha256Hex(of: original)
+        let edited = String(repeating: "ї", count: 65536)
+        let bytes = Data(edited.utf8)
+        let updatedHash = WiFiDropCrypto.sha256Hex(of: bytes)
+        let client = try makeClient(WatchTransportStub([
+            Self.metadata(path, size: original.count, hash: hash),
+            Self.download(path, offset: 0, length: 3, file: original),
+            Self.download(path, offset: 3, length: 1, file: original),
+            { request in
+                Self.check(request, "PUT", "fs/text", query: ["path": path])
+                XCTAssertEqual(request.httpBody, bytes)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "text/plain; charset=utf-8")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Loxis-Original-Sha256"), hash)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Transfer-File-Sha256"), updatedHash)
+                return try Self.json(request, ["sha256": updatedHash])
+            },
+            { request in try Self.json(request, ["error": "file_changed"], status: 409) },
+            { request in try Self.json(request, ["sha256": hash]) }
+        ]))
+        let file = try await client.readTextFile(path: path)
+        XCTAssertEqual(file.text, "аб")
+        XCTAssertEqual(file.sha256, hash)
+        try await client.replaceTextFile(path: path, text: edited, expectedSHA256: file.sha256)
+        do {
+            try await client.replaceTextFile(path: path, text: edited, expectedSHA256: hash)
+            XCTFail("Stale edit accepted")
+        } catch WatchFSError.http(409) {}
+        do {
+            try await client.replaceTextFile(path: path, text: edited, expectedSHA256: hash)
+            XCTFail("Incorrect acknowledgement digest accepted")
+        } catch WatchFSError.fileChecksumMismatch {}
+    }
+
+    func testTextLimitsAndInvalidEncoding() async throws {
+        let path = "Download/file.txt"
+        let invalid = Data([0xff])
+        let hash = WiFiDropCrypto.sha256Hex(of: invalid)
+        let client = try makeClient(WatchTransportStub([
+            Self.metadata(path, size: 131073, hash: hash),
+            Self.metadata(path, size: 1, hash: hash),
+            Self.download(path, offset: 0, length: 1, file: invalid)
+        ]))
+        do {
+            _ = try await client.readTextFile(path: path)
+            XCTFail("Oversized download accepted")
+        } catch WatchFSError.http(413) {}
+        do {
+            _ = try await client.readTextFile(path: path)
+            XCTFail("Invalid UTF-8 accepted")
+        } catch WatchFSError.http(422) {}
+        do {
+            try await client.replaceTextFile(path: path, text: String(repeating: "ї", count: 65537), expectedSHA256: hash)
+            XCTFail("Oversized edit accepted")
+        } catch WatchFSError.http(413) {}
+        do {
+            try await client.replaceTextFile(path: path, text: "a\0b", expectedSHA256: hash)
+            XCTFail("Embedded NUL accepted")
+        } catch WatchFSError.http(422) {}
+    }
+
+    func testMoveAndExtractUseAuthenticatedDestinationRequests() async throws {
+        let path = "Download/Мої файли + 1.zip"
+        let transport = WatchTransportStub([
+            { request in
+                Self.check(request, "POST", "fs/move")
+                XCTAssertEqual(try Self.body(request) as? [String: String], ["path": path, "destinationDir": ""])
+                return try Self.json(request, ["path": "Мої файли + 1.zip", "name": "Мої файли + 1.zip"])
+            },
+            { request in
+                Self.check(request, "POST", "fs/extract")
+                XCTAssertEqual(try Self.body(request) as? [String: String],
+                               ["path": "Мої файли + 1.zip", "destinationDir": "@loxisdrop"])
+                return try Self.json(request, ["error": "conflict"], status: 409)
+            }
+        ])
+        let client = try makeClient(transport)
+        let moved = try await client.perform(.move, path: path, destinationDir: "")
+        XCTAssertEqual(moved.path, "Мої файли + 1.zip")
+        do {
+            try await client.perform(.extract, path: moved.path, destinationDir: "@loxisdrop")
+            XCTFail("Conflict accepted")
+        } catch WatchFSError.http(409) {}
+        await assertFinished(transport)
+    }
+
+    func testDriveCreateCopyArchiveAndSelectiveExtraction() async throws {
+        let transport = WatchTransportStub([
+            { request in
+                Self.check(request, "POST", "fs/create")
+                let body = try Self.body(request)
+                XCTAssertEqual(body["content"] as? String, "вітаю + ☀️")
+                XCTAssertEqual(body["name"] as? String, "hello.conf")
+                return try Self.json(request, ["path": "hello.conf", "name": "hello.conf"])
+            },
+            { request in
+                Self.check(request, "POST", "fs/copy")
+                XCTAssertEqual(try Self.body(request)["conflict"] as? String, "keepBoth")
+                return try Self.json(request, ["path": "hello (1).conf", "name": "hello (1).conf"])
+            },
+            { request in
+                Self.check(request, "POST", "fs/zip")
+                XCTAssertEqual(try Self.body(request)["paths"] as? [String], ["hello.conf", "Music"])
+                return try Self.json(request, ["path": "files.zip", "name": "files.zip"])
+            },
+            { request in
+                Self.check(request, "GET", "fs/zip", query: ["path": "files.zip"])
+                return try Self.json(request, ["items": [["name": "Music/a.mp3", "size": 123, "isDirectory": false]]])
+            },
+            { request in
+                Self.check(request, "POST", "fs/extract")
+                let body = try Self.body(request)
+                XCTAssertEqual(body["entries"] as? [String], ["Music/a.mp3"])
+                XCTAssertEqual(body["conflict"] as? String, "skip")
+                return try Self.json(request, ["path": "files", "name": "files", "skipped": true])
+            }
+        ])
+        let client = try makeClient(transport)
+        let created = try await client.createFile(path: "", name: "hello.conf", content: "вітаю + ☀️")
+        try await client.perform(.copy, path: created.path, destinationDir: "", conflict: .keepBoth)
+        let archive = try await client.createArchive(paths: [created.path, "Music"], destinationDir: "", name: "files.zip")
+        let entries = try await client.archiveEntries(path: archive.path)
+        let result = try await client.perform(.extract, path: archive.path, destinationDir: "", conflict: .skip,
+                                              entries: entries.map(\.name))
+        XCTAssertEqual(result.skipped, true)
+        do {
+            try await client.perform(.extract, path: archive.path, destinationDir: "", entries: [])
+            XCTFail("Empty selection must never extract everything")
+        } catch WatchFSError.invalidLocalFile {}
+        await assertFinished(transport)
+    }
+
+    func testDriveTrashRestoreAndSearch() async throws {
+        let transport = WatchTransportStub([
+            { request in
+                Self.check(request, "POST", "fs/trash")
+                XCTAssertEqual(try Self.body(request)["path"] as? String, "a")
+                return try Self.json(request, ["path": "a", "name": "a", "deletedMs": 1, "size": 8,
+                                               "isDirectory": true, "id": "t1"])
+            },
+            { request in
+                Self.check(request, "POST", "fs/restore")
+                XCTAssertEqual(try Self.body(request) as? [String: String], ["id": "t1", "conflict": "replace"])
+                return try Self.json(request, ["path": "a", "name": "a"])
+            },
+            { request in
+                Self.check(request, "GET", "fs/search", query: ["q": "+ & a"])
+                return try Self.json(request, ["items": [], "truncated": true])
+            }
+        ])
+        let client = try makeClient(transport)
+        let deleted = try await client.trashItem(path: "a")
+        try await client.restoreItem(id: deleted.id, conflict: .replace)
+        let results = try await client.searchDrive("+ & a")
+        XCTAssertTrue(results.truncated)
+        await assertFinished(transport)
+    }
+
+    func testLoxisUpdateRequiresPendingConfirmation() async throws {
+        let path = "Download/Loxis.apk"
+        let client = try makeClient(WatchTransportStub([
+            { request in
+                Self.check(request, "POST", "fs/loxis-update")
+                XCTAssertEqual(try Self.body(request)["path"] as? String, path)
+                return try Self.json(request, ["pendingConfirmation": true], status: 202)
+            },
+            { request in try Self.json(request, ["pendingConfirmation": false]) }
+        ]))
+        try await client.requestLoxisUpdate(path: path)
+        do {
+            try await client.requestLoxisUpdate(path: path)
+            XCTFail("Missing confirmation accepted")
+        } catch WatchFSError.invalidResponse {}
+    }
+
     func testUploadStagingPreservesExistingDestinationWhenCopyFails() throws {
         let source = root.appendingPathComponent("source")
         let staged = stage.appendingPathComponent("transfer")
@@ -270,6 +487,56 @@ final class WatchFileManagerClientTests: XCTestCase {
         await assertFinished(transport)
     }
 
+    func testNineteenMBUploadResumesAfterLostChunkReplyUsingOriginalID() async throws {
+        let id = UUID().uuidString.lowercased()
+        let fileName = "Loxis-test.apk"
+        let step = WiFiDropProtocol.defaultChunkSize
+        let data = Data(repeating: 0x31, count: 19_000_000)
+        let hash = WiFiDropCrypto.sha256Hex(of: data)
+        let file = try source(data)
+        let original = WatchTransportStub([
+            Self.uploadInit(id: id, hash: hash, size: data.count, offset: 0, chunkSize: step, fileName: fileName),
+            Self.uploadChunk(id: id, hash: hash, offset: 0, file: data, replyOffset: step, chunkSize: step),
+            { request in
+                // Receiver committed chunk two but its reply did not reach the iPhone.
+                Self.check(request, "PUT", "fs/upload/chunk", query: ["transferId": id])
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Transfer-Offset"), String(step))
+                XCTAssertEqual(request.httpBody, data.subdata(in: step..<(2 * step)))
+                throw URLError(.networkConnectionLost)
+            }
+        ])
+        let first = TransferUpdates()
+        do {
+            try await makeClient(original).uploadFileResumable(fileURL: file, dirPath: "@loxisdrop",
+                fileName: fileName, transferId: id) { await first.append($0) }
+            XCTFail("A lost reply is not a delivery receipt")
+        } catch let error as URLError { XCTAssertEqual(error.code, .networkConnectionLost) }
+        let sent = await first.values
+        XCTAssertEqual(sent.last?.bytesTransferred, UInt64(step))
+        XCTAssertFalse(sent.contains { $0.isVerified })
+        await assertFinished(original)
+
+        var steps: [WatchTransportStub.Step] = [
+            Self.uploadInit(id: id, hash: hash, size: data.count, offset: 2 * step,
+                            chunkSize: step, fileName: fileName)
+        ]
+        for offset in stride(from: 2 * step, to: data.count, by: step) {
+            let next = min(offset + step, data.count)
+            steps.append(Self.uploadChunk(id: id, hash: hash, offset: offset, file: data, replyOffset: next,
+                verifiedHash: next == data.count ? hash : nil, chunkSize: step))
+        }
+        let replacement = WatchTransportStub(steps)
+        let resumed = TransferUpdates()
+        try await makeClient(replacement).uploadFileResumable(fileURL: file, dirPath: "@loxisdrop",
+            fileName: fileName, transferId: id) { await resumed.append($0) }
+        let received = await resumed.values
+        XCTAssertEqual(received.first?.bytesTransferred, UInt64(2 * step))
+        XCTAssertEqual(received.last?.bytesTransferred, UInt64(data.count))
+        XCTAssertEqual(received.filter { $0.isVerified }.count, 1)
+        XCTAssertEqual(received.last?.isVerified, true)
+        await assertFinished(replacement)
+    }
+
     func testUploadEmptyFileRequiresVerifiedFinalAcknowledgement() async throws {
         let data = Data()
         let id = "empty"
@@ -391,26 +658,27 @@ final class WatchFileManagerClientTests: XCTestCase {
         }
     }
 
-    private static func uploadInit(id: String, hash: String, size: Int, offset: Int) -> WatchTransportStub.Step {
+    private static func uploadInit(id: String, hash: String, size: Int, offset: Int, chunkSize: Int = 3,
+                                   fileName: String = "photo.jpg") -> WatchTransportStub.Step {
         { request in
             check(request, "POST", "fs/upload/init")
             let input = try body(request)
             XCTAssertEqual(input["transferId"] as? String, id)
             XCTAssertEqual(input["dirPath"] as? String, "@loxisdrop")
-            XCTAssertEqual(input["fileName"] as? String, "photo.jpg")
+            XCTAssertEqual(input["fileName"] as? String, fileName)
             XCTAssertEqual(input["sha256"] as? String, hash)
             XCTAssertEqual(input["totalSize"] as? Int, size)
             return try json(request, ["transferId": id, "nextOffset": offset, "totalSize": size,
-                                      "isComplete": false, "chunkSize": 3])
+                                      "isComplete": false, "chunkSize": chunkSize])
         }
     }
 
     private static func uploadChunk(id: String, hash: String, offset: Int, file: Data, replyOffset: Int,
                                     status: Int = 200, error: String? = nil,
-                                    verifiedHash: String? = nil) -> WatchTransportStub.Step {
+                                    verifiedHash: String? = nil, chunkSize: Int = 3) -> WatchTransportStub.Step {
         { request in
             check(request, "PUT", "fs/upload/chunk", query: ["transferId": id])
-            let bytes = file.subdata(in: offset..<min(offset + 3, file.count))
+            let bytes = file.subdata(in: offset..<min(offset + chunkSize, file.count))
             XCTAssertEqual(request.httpBody, bytes)
             XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/octet-stream")
             XCTAssertEqual(request.value(forHTTPHeaderField: "X-Transfer-Offset"), String(offset))

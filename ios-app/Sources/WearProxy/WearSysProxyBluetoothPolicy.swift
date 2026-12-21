@@ -101,7 +101,31 @@ extension WearSysProxyManager {
         }
     }
 
+    // Apple localizes the separator in "Apple Watch" (including U+00A0).
+    // Its Device Information service alone is not evidence of Wear OS.
+    static func isAppleWatchName(_ name: String) -> Bool {
+        let compact = name.lowercased().filter { !$0.isWhitespace }
+        return compact.contains("applewatch") || compact.contains("watch")
+    }
+
+    static let appleWatchServices: Set<CBUUID> = [
+        CBUUID(string: "D0611E78-BBB4-4591-A5F8-487910AE4366"),
+        CBUUID(string: "9FA480E0-4967-4542-9390-D343DC5D04AE")
+    ]
+
+    static func canReuseWatch(name: String, serviceUUIDs: [CBUUID]) -> Bool {
+        guard !isAppleWatchName(name) else { return false }
+        return appleWatchServices.isDisjoint(with: serviceUUIDs) ||
+            serviceUUIDs.contains(serviceUUID) || serviceUUIDs.contains(where: wearSpecificServices.contains)
+    }
+
+    static func shouldReplaceWatch(current: UUID?, subscriber: UUID, hasProxy: Bool, liveChannel: Bool) -> Bool {
+        guard let current, current != subscriber else { return false }
+        return !hasProxy && !liveChannel
+    }
+
     public static func isTargetWatch(name: String, serviceUUIDs: [CBUUID] = []) -> Bool {
+        guard canReuseWatch(name: name, serviceUUIDs: serviceUUIDs) else { return false }
         // Accept if peripheral advertises ProxyGattServer (3675C0FF)
         if serviceUUIDs.contains(Self.serviceUUID) {
             return true

@@ -3,6 +3,12 @@ import Foundation
 /// Pure Swift Protobuf encoder for Wear OS Companion ProxyConfig GATT characteristic.
 public enum WearProxyProtobuf {
 
+    /// KeepAlive notify only. Reads still return GW7-KA for older clients.
+    static func keepAliveProxyConfig(psm: Int, changeId: Int) -> Data? {
+        guard (0x80...0xFF).contains(psm), (1...Int(Int32.max)).contains(changeId) else { return nil }
+        return Data("PSM:".utf8) + encodeProxyConfig(psm: psm, minPingIntervalSeconds: 15, changeId: changeId)
+    }
+
     // MARK: - Varint Encoding
 
     public static func encodeVarint(_ value: UInt64) -> [UInt8] {

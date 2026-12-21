@@ -18,11 +18,24 @@ object AncsProtocol {
     internal const val TITLE = 1
     internal const val SUBTITLE = 2
     internal const val MESSAGE = 3
+    internal const val DATE = 5
+    internal const val POSITIVE_ACTION_LABEL = 6
+    internal const val NEGATIVE_ACTION_LABEL = 7
+    internal const val MAX_DATE_BYTES = 15
+    internal const val MAX_ACTION_LABEL_BYTES = 256
     internal const val DISPLAY_NAME = 0
     internal const val DEFAULT_TITLE_LENGTH = 256
     internal const val DEFAULT_SUBTITLE_LENGTH = 256
     internal const val DEFAULT_MESSAGE_LENGTH = 1024
     internal val NOTIFICATION_ATTRIBUTE_IDS = listOf(APP_IDENTIFIER, TITLE, SUBTITLE, MESSAGE)
+    internal fun notificationAttributeIds(flags: AncsEventFlags, legacy: Boolean = false): List<Int> =
+        if (legacy) NOTIFICATION_ATTRIBUTE_IDS else buildList {
+            addAll(NOTIFICATION_ATTRIBUTE_IDS)
+            add(DATE)
+            if (flags.has(AncsEventFlags.POSITIVE_ACTION)) add(POSITIVE_ACTION_LABEL)
+            if (flags.has(AncsEventFlags.NEGATIVE_ACTION)) add(NEGATIVE_ACTION_LABEL)
+        }
+
     internal val APP_ATTRIBUTE_IDS = listOf(DISPLAY_NAME)
 }
 
@@ -80,15 +93,25 @@ fun buildGetNotificationAttributesCommand(
     uid: Long,
     maxTitleLength: Int = AncsProtocol.DEFAULT_TITLE_LENGTH,
     maxMessageLength: Int = AncsProtocol.DEFAULT_MESSAGE_LENGTH,
-    maxSubtitleLength: Int = AncsProtocol.DEFAULT_SUBTITLE_LENGTH
+    maxSubtitleLength: Int = AncsProtocol.DEFAULT_SUBTITLE_LENGTH,
+    requestedAttrIds: List<Int> = AncsProtocol.NOTIFICATION_ATTRIBUTE_IDS
 ): ByteArray {
     checkLengths(maxTitleLength, maxSubtitleLength, maxMessageLength)
-    return notificationPrefix(uid) + byteArrayOf(
-        AncsProtocol.APP_IDENTIFIER.toByte(),
-        AncsProtocol.TITLE.toByte(), maxTitleLength.toByte(), (maxTitleLength shr 8).toByte(),
-        AncsProtocol.SUBTITLE.toByte(), maxSubtitleLength.toByte(), (maxSubtitleLength shr 8).toByte(),
-        AncsProtocol.MESSAGE.toByte(), maxMessageLength.toByte(), (maxMessageLength shr 8).toByte()
-    )
+    require(requestedAttrIds.isNotEmpty() && requestedAttrIds.distinct() == requestedAttrIds)
+    return notificationPrefix(uid) + buildList<Byte> {
+        for (id in requestedAttrIds) {
+            val max = when (id) {
+                AncsProtocol.TITLE -> maxTitleLength
+                AncsProtocol.SUBTITLE -> maxSubtitleLength
+                AncsProtocol.MESSAGE -> maxMessageLength
+                AncsProtocol.APP_IDENTIFIER, AncsProtocol.DATE,
+                AncsProtocol.POSITIVE_ACTION_LABEL, AncsProtocol.NEGATIVE_ACTION_LABEL -> null
+                else -> throw IllegalArgumentException("Unsupported notification attribute")
+            }
+            add(id.toByte())
+            if (max != null) { add(max.toByte()); add((max ushr 8).toByte()) }
+        }
+    }.toByteArray()
 }
 
 fun buildGetAppAttributesCommand(appId: String): ByteArray =
@@ -128,7 +151,10 @@ sealed interface ParseResult {
         val appId: String,
         val title: String,
         val message: String,
-        val subtitle: String = ""
+        val subtitle: String = "",
+        val date: String = "",
+        val positiveActionLabel: String = "",
+        val negativeActionLabel: String = ""
     ) : ParseResult
     data class AppAttributes(val appId: String, val displayName: String) : ParseResult
     data class Error(val reason: String) : ParseResult
@@ -166,19 +192,24 @@ class AncsDataSourceAssembler {
             mapOf(
                 AncsProtocol.TITLE to maxTitleLength,
                 AncsProtocol.SUBTITLE to maxSubtitleLength,
-                AncsProtocol.MESSAGE to maxMessageLength
+                AncsProtocol.MESSAGE to maxMessageLength,
+                AncsProtocol.APP_IDENTIFIER to 512,
+                AncsProtocol.DATE to AncsProtocol.MAX_DATE_BYTES,
+                AncsProtocol.POSITIVE_ACTION_LABEL to AncsProtocol.MAX_ACTION_LABEL_BYTES,
+                AncsProtocol.NEGATIVE_ACTION_LABEL to AncsProtocol.MAX_ACTION_LABEL_BYTES
             )
         ) { fields ->
             ParseResult.NotificationAttributes(
                 uid, fields[AncsProtocol.APP_IDENTIFIER].orEmpty(),
                 fields[AncsProtocol.TITLE].orEmpty(), fields[AncsProtocol.MESSAGE].orEmpty(),
-                fields[AncsProtocol.SUBTITLE].orEmpty()
+                fields[AncsProtocol.SUBTITLE].orEmpty(), fields[AncsProtocol.DATE].orEmpty(),
+                fields[AncsProtocol.POSITIVE_ACTION_LABEL].orEmpty(), fields[AncsProtocol.NEGATIVE_ACTION_LABEL].orEmpty()
             )
         }
     }
 
     fun expectAppAttributes(appId: String, requestedAttrIds: List<Int>) {
-        response = Response(appPrefix(appId), checkedIds(requestedAttrIds), emptyMap()) { fields ->
+        response = Response(appPrefix(appId), checkedIds(requestedAttrIds), mapOf(AncsProtocol.DISPLAY_NAME to 512)) { fields ->
             ParseResult.AppAttributes(appId, fields[AncsProtocol.DISPLAY_NAME].orEmpty())
         }
     }
@@ -220,7 +251,12 @@ class AncsDataSourceAssembler {
             offset += count
             if (current.valueOffset < value.size) break
 
-            current.attributes[id] = value.decodeToString()
+            current.attributes[id] = if (id == AncsProtocol.DATE || id == AncsProtocol.POSITIVE_ACTION_LABEL ||
+                id == AncsProtocol.NEGATIVE_ACTION_LABEL
+            ) {
+                try { value.decodeToString(throwOnInvalidSequence = true) }
+                catch (_: java.nio.charset.CharacterCodingException) { return fail("Invalid UTF-8 attribute") }
+            } else value.decodeToString()
             current.headerOffset = 0
             current.valueOffset = 0
             current.value = null

@@ -10,7 +10,10 @@ internal final class WearSysProxyFeatureBridge {
         bleQueue = queue
     }
 
-    var featureL2CAPPeer: UUID?
+    var featureL2CAPPeer: UUID? {
+        didSet { proxyFileControlEpoch = UUID() }
+    }
+    private(set) var proxyFileControlEpoch = UUID()
     var featureServiceAddTimeoutWorkItem: DispatchWorkItem?
     func prepareFeatureServiceForAdvertising(on pm: CBPeripheralManager) -> Bool {
         manager.featureChannel.installIfNeeded(on: pm)
@@ -38,8 +41,8 @@ internal final class WearSysProxyFeatureBridge {
         manager.featureChannel.matchesWatch = { [weak manager] id in
             guard let manager, manager.shouldRun, !manager.acl.isAclResetTeardownInProgress else { return false }
             let watch = manager.feature.featureL2CAPPeer ??
-                (manager.connector.watchPeripheral?.state == .connected ? manager.connector.watchPeripheral?.identifier : nil) ??
-                manager.adaptive.keepAliveCentral?.identifier
+                manager.connector.subscribedWatchID ??
+                manager.connector.watchPeripheral?.identifier
             let subscribers = manager.keepAlive.keepAliveCharacteristic?.subscribedCentrals?.map(\.identifier) ?? []
             return FeaturePeerGuard.matchesWatch(id, activeWatch: watch, keepAliveSubscribers: subscribers)
         }

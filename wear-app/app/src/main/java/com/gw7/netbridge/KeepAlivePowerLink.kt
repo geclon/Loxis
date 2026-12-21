@@ -156,6 +156,7 @@ internal class KeepAlivePowerLink(private val host: BleCentralKeepAliveService) 
     internal fun flushPendingKeepAliveIntervalWrite(gatt: BluetoothGatt) {
         if (host.destroyed || gatt !== host.bleConnector.activeGatt || !host.gattSession.keepAliveSubscribedForGatt) return
         if (inFlightIntervalWrite != null || !host.gattSession.keepAliveRead.canStart || host.intervalProber.probeInProgress || host.featureClients.blocksKeepAlive ||
+            host.gattSession.phoneBattery.isBusy ||
             host.gattSession.pendingKeepAliveCccdDescriptor != null || host.gattSession.cccdRetryRunnable != null ||
             host.mediaRoute.isBusy || host.gattSession.discoveryInFlightForGatt || rediscoverAfterIntervalWrite
         ) return

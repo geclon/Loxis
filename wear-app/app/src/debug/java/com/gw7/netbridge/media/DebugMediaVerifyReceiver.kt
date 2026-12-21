@@ -16,6 +16,7 @@ class DebugMediaVerifyReceiver : BroadcastReceiver() {
         if (intent.action != "com.loxis.wear.DEBUG_MEDIA_VERIFY") return
         when (val command = intent.getStringExtra("cmd")) {
             "inject_track" -> inject(context, intent)
+            "open_player" -> open(context, LoxisMediaPlayerActivity::class.java)
             "open_volume" -> open(context, NetBridgeVolumeOverlayActivity::class.java)
             "adjust_volume" -> LivePhoneBridgeRegistry.adjustVolume(intent.number("delta", 0).coerceIn(-16L, 16L).toInt())
             "clear" -> AmsClient.get(context).clearDebugTrackState()

@@ -94,6 +94,7 @@ object WearSysProxySettingsEnforcer {
     const val KEY_RUNTIME_TYPE = "wear_connectivity_runtime_type"
     const val TARGET_RUNTIME_TYPE = 3
     const val RECOVERY_KICK_RUNTIME_TYPE = 2
+    internal const val BOOT_RECOVERY_KICK_RUNTIME_TYPE = 0
 
     private val runtimeTypeKickInProgress = AtomicBoolean(false)
 
@@ -166,11 +167,16 @@ object WearSysProxySettingsEnforcer {
         )
     }
 
-    fun beginSysProxySocketSwitchRecovery(context: Context, disableHfp: Boolean = false): Boolean {
+    fun beginSysProxySocketSwitchRecovery(
+        context: Context,
+        disableHfp: Boolean = false,
+        afterBoot: Boolean = false
+    ): Boolean {
         return beginSysProxySocketSwitchRecovery(
             store = ContentResolverGlobalSettingsStore(context.contentResolver),
             hasPermission = hasWriteSecureSettingsPermission(context),
-            disableHfp = disableHfp
+            disableHfp = disableHfp,
+            afterBoot = afterBoot
         )
     }
 
@@ -188,7 +194,8 @@ object WearSysProxySettingsEnforcer {
     internal fun beginSysProxySocketSwitchRecovery(
         store: GlobalSettingsStore,
         hasPermission: Boolean,
-        disableHfp: Boolean = false
+        disableHfp: Boolean = false,
+        afterBoot: Boolean = false
     ): Boolean {
         if (!runtimeTypeKickInProgress.compareAndSet(false, true)) {
             return false
@@ -202,8 +209,9 @@ object WearSysProxySettingsEnforcer {
             )
             return false
         }
+        val kickType = if (afterBoot) BOOT_RECOVERY_KICK_RUNTIME_TYPE else RECOVERY_KICK_RUNTIME_TYPE
         val wrote = try {
-            store.putInt(KEY_RUNTIME_TYPE, RECOVERY_KICK_RUNTIME_TYPE)
+            store.putInt(KEY_RUNTIME_TYPE, kickType)
         } catch (se: SecurityException) {
             safeLogWarn("SecurityException starting SysProxy recovery kick: ${se.message}")
             false
@@ -212,7 +220,7 @@ object WearSysProxySettingsEnforcer {
             runtimeTypeKickInProgress.set(false)
             return false
         }
-        safeLogInfo("Started SysProxy socket-switch recovery kick ($KEY_RUNTIME_TYPE -> $RECOVERY_KICK_RUNTIME_TYPE)")
+        safeLogInfo("Started SysProxy socket-switch recovery kick ($KEY_RUNTIME_TYPE -> $kickType)")
         return true
     }
 

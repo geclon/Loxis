@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothProfile
+import android.os.PowerManager
 import com.gw7.netbridge.BleCentralKeepAliveService.Companion.KEEPALIVE_SERVICE_UUID
 import com.gw7.netbridge.FeatureGattTestDevice
 import com.gw7.netbridge.FeatureGattTestDevice.Companion.advance
@@ -63,6 +64,34 @@ class AmsClientTest {
             ReflectionHelpers.setField(bridge, "coverArt", originalCovers)
             ReflectionHelpers.setField(bridge, "appIconStore", originalStore)
         }
+    }
+
+    @Test
+    fun invalidCommandHandleStillRecoversWhenRefreshIsUnavailable() {
+        phone.recording.refreshFails = true
+        phone.recording.descriptorStatuses.add(1)
+        phone.finishConnecting()
+        assertEquals(AmsState.ERROR, client.state.value)
+        assertEquals(1, phone.recording.refreshCount)
+        advance(2_000)
+        phone.finishConnecting()
+        assertEquals(AmsState.SUBSCRIBED, client.state.value)
+    }
+
+    @Test
+    fun repeatedDescriptorFailuresAcrossSubscriptionsRefreshBeforeReconnecting() {
+        phone.recording.descriptorStatuses.add(133)
+        phone.finishConnecting()
+        assertEquals(AmsState.ERROR, client.state.value)
+        assertEquals(0, phone.recording.refreshCount)
+        advance(2_000)
+        phone.recording.descriptorStatuses.addAll(listOf(BluetoothGatt.GATT_SUCCESS, 133))
+        phone.finishConnecting()
+        assertEquals(AmsState.ERROR, client.state.value)
+        assertEquals(1, phone.recording.refreshCount)
+        advance(5_000)
+        phone.finishConnecting()
+        assertEquals(AmsState.SUBSCRIBED, client.state.value)
     }
 
     @Test
@@ -273,6 +302,131 @@ class AmsClientTest {
         advance(20_000)
         assertEquals(initialConnectionCount + 3, phone.connections.size)
         assertEquals(AmsState.UNAVAILABLE, client.state.value)
+        client.resumeAfterWake(phone.device)
+        phone.finishConnecting()
+        assertEquals(AmsState.SUBSCRIBED, client.state.value)
+    }
+
+    @Test
+    fun invalidRemoteHandleAfterPlaybackRestartsOnlyAmsWithoutReplayingCommand() {
+        phone.finishConnecting()
+        phone.recording.reportWrites = false
+        assertTrue(client.sendCommand(AmsRemoteCommandId.NEXT_TRACK))
+        val remote = checkNotNull(service.getCharacteristic(AmsProtocol.REMOTE_COMMAND_UUID))
+        phone.recording.gattCallback.onCharacteristicWrite(phone.gatt, remote, 1)
+        advance(0)
+        assertEquals(AmsState.ERROR, client.state.value)
+        assertEquals(1, phone.recording.refreshCount)
+        advance(2_000)
+        phone.finishConnecting()
+        assertEquals(AmsState.SUBSCRIBED, client.state.value)
+        assertFalse(phone.recording.attempts.any { it.first == AmsProtocol.REMOTE_COMMAND_UUID })
+    }
+
+    @Test
+    fun lostWorkingAmsRetriesAfterShortBackoffWithoutRestartingKeepAlive() {
+        phone.finishConnecting()
+        phone.disconnect()
+        for (delay in listOf(2_000L, 5_000L, 15_000L)) {
+            advance(delay)
+            phone.disconnect()
+        }
+        val attempts = phone.connections.size
+        client.resumeAfterWake(phone.device)
+        advance(59_999)
+        assertEquals(attempts, phone.connections.size)
+        advance(1)
+        assertEquals(attempts + 1, phone.connections.size)
+        phone.finishConnecting()
+        assertEquals(AmsState.SUBSCRIBED, client.state.value)
+    }
+
+    @Test
+    fun removingPlayerClearsStaleTrackButPauseKeepsItAndNextTrackWorks() {
+        phone.finishConnecting()
+        notifyAttribute(AmsEntityId.PLAYER, AmsPlayerAttributeId.NAME, "Spotify")
+        notifyAttribute(AmsEntityId.TRACK, AmsTrackAttributeId.TITLE, "Old song")
+        notifyAttribute(AmsEntityId.PLAYER, AmsPlayerAttributeId.PLAYBACK_INFO, "0,0,12")
+        advance(3_100)
+        assertEquals("Old song", client.trackState.value.title)
+        notifyAttribute(AmsEntityId.PLAYER, AmsPlayerAttributeId.NAME, "")
+        advance(3_100)
+        assertFalse(client.trackState.value.hasTrack)
+        assertEquals(AmsState.SUBSCRIBED, client.state.value)
+        notifyAttribute(AmsEntityId.TRACK, AmsTrackAttributeId.TITLE, "New song")
+        assertEquals("New song", client.trackState.value.title)
+    }
+
+    @Test
+    fun idlePlaybackCheckWhileInteractiveKeepsPauseAndClearsAnEmptyPlayer() {
+        val power = checkNotNull(app.getSystemService(PowerManager::class.java))
+        shadowOf(power).setIsInteractive(true)
+        phone.finishConnecting()
+        notifyAttribute(AmsEntityId.PLAYER, AmsPlayerAttributeId.NAME, "Spotify")
+        notifyAttribute(AmsEntityId.TRACK, AmsTrackAttributeId.TITLE, "Paused song")
+        notifyAttribute(AmsEntityId.PLAYER, AmsPlayerAttributeId.PLAYBACK_INFO, "0,0,12")
+        advance(1_000)
+        phone.recording.attempts.clear()
+        phone.recording.attributeReadValue = "0,0,12".encodeToByteArray()
+        advance(60_000)
+        val playback = buildEntityAttributeRequest(AmsEntityId.PLAYER, AmsPlayerAttributeId.PLAYBACK_INFO).toList()
+        assertEquals(listOf(playback), attributeRequests())
+        assertEquals("Paused song", client.trackState.value.title)
+
+        phone.recording.attributeReadValue = ByteArray(0)
+        advance(60_000)
+        assertEquals(listOf(playback, playback), attributeRequests())
+        assertFalse(client.trackState.value.hasTrack)
+        assertEquals(AmsState.SUBSCRIBED, client.state.value)
+        advance(60_000)
+        assertEquals(listOf(playback, playback), attributeRequests())
+    }
+
+    @Test
+    fun newTrackNotificationWinsOverAnEmptyInFlightPlaybackCheck() {
+        val power = checkNotNull(app.getSystemService(PowerManager::class.java))
+        shadowOf(power).setIsInteractive(true)
+        phone.finishConnecting()
+        notifyAttribute(AmsEntityId.PLAYER, AmsPlayerAttributeId.NAME, "Spotify")
+        notifyAttribute(AmsEntityId.TRACK, AmsTrackAttributeId.TITLE, "Old song")
+        advance(1_000)
+        phone.recording.attempts.clear()
+        phone.recording.attributeReadValue = null
+        advance(59_100)
+        assertEquals(
+            listOf(buildEntityAttributeRequest(AmsEntityId.PLAYER, AmsPlayerAttributeId.PLAYBACK_INFO).toList()),
+            attributeRequests()
+        )
+
+        notifyAttribute(AmsEntityId.TRACK, AmsTrackAttributeId.TITLE, "New song")
+        completeAttributeRead("")
+        assertEquals("New song", client.trackState.value.title)
+        assertEquals(AmsState.SUBSCRIBED, client.state.value)
+    }
+
+    @Test
+    fun sleepingWatchSkipsCheckAndWakeRecoversAnUnresponsiveAmsConnection() {
+        val power = checkNotNull(app.getSystemService(PowerManager::class.java))
+        shadowOf(power).setIsInteractive(false)
+        phone.finishConnecting()
+        notifyAttribute(AmsEntityId.PLAYER, AmsPlayerAttributeId.NAME, "Spotify")
+        notifyAttribute(AmsEntityId.TRACK, AmsTrackAttributeId.TITLE, "Old song")
+        advance(1_000)
+        phone.recording.attempts.clear()
+        phone.recording.reportWrites = false
+
+        advance(120_000)
+        assertTrue(attributeRequests().isEmpty())
+        assertEquals(AmsState.SUBSCRIBED, client.state.value)
+        shadowOf(power).setIsInteractive(true)
+        client.resumeAfterWake(phone.device)
+        advance(1_500)
+        assertEquals(AmsState.ERROR, client.state.value)
+        assertFalse(client.trackState.value.hasTrack)
+        advance(2_000)
+        phone.finishConnecting()
+        assertEquals(AmsState.SUBSCRIBED, client.state.value)
+        assertFalse(phone.recording.attempts.any { it.first == AmsProtocol.REMOTE_COMMAND_UUID })
     }
 
     @Test

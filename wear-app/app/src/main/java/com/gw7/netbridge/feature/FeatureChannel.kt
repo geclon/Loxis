@@ -78,12 +78,19 @@ class FeatureChannel internal constructor(
     internal var sessionId = 0L
         private set
 
+    private var filterHandler: ((String, Long, ByteArray) -> ByteArray)? = null
+
+    internal fun onNotificationFilters(handler: ((String, Long, ByteArray) -> ByteArray)?) =
+        setHandler { filterHandler = handler }
+
+    private var phoneBatteryHandler: ((Int?, Boolean?) -> Unit)? = null
     private var findHandler: ((FeatureFind) -> FeatureStatus)? = null
     private var findStopHandler: (() -> Unit)? = null
     private var dismissHandler: ((FeatureDismiss) -> FeatureStatus)? = null
     private var clipboardHandler: ((FeatureClipboard) -> FeatureStatus)? = null
     private var quietHandler: ((FeatureQuietState, Boolean) -> FeatureQuietAck)? = null
 
+    fun onPhoneBattery(handler: ((Int?, Boolean?) -> Unit)?) = setHandler { phoneBatteryHandler = handler }
     fun onFind(handler: ((FeatureFind) -> FeatureStatus)?) = setHandler { findHandler = handler }
     fun onFindStop(handler: (() -> Unit)?) = setHandler { findStopHandler = handler }
     fun onDismiss(handler: ((FeatureDismiss) -> FeatureStatus)?) = setHandler { dismissHandler = handler }
@@ -133,8 +140,19 @@ class FeatureChannel internal constructor(
     fun quietSnapshot(value: FeatureQuietState, completion: ((FeatureStatus) -> Unit)? = null) =
         sendEvent(FeatureFrameType.QUIET_STATE, value::encode, completion)
 
-    fun battery(value: FeatureBattery, completion: ((FeatureStatus) -> Unit)? = null) =
-        sendEvent(FeatureFrameType.BATTERY, value::encode, completion)
+    /** Reports success only after the iPhone accepts the GATT write. */
+    fun battery(value: FeatureBattery, completion: ((FeatureStatus) -> Unit)? = null) {
+        handler.post {
+            val status = submit(FeatureFrameType.BATTERY, value::encode, 0, null)
+            if (status == FeatureStatus.OK) {
+                batteryCompletion = completion ?: {}
+                Log.d("WatchBattery", "Queued: level=${value.level} status=${value.charging} externalPower=${value.externalPower}")
+            } else {
+                completion?.invoke(status)
+            }
+            pump()
+        }
+    }
 
     private val rxLimits = FeatureLimits()
     private val txLimits = FeatureLimits()
@@ -142,7 +160,7 @@ class FeatureChannel internal constructor(
     private var rxSequence = FeatureReceiveSequence()
     private var txSequence = 1L
     private val tx = FeatureTxQueue<Outbound>()
-    private var batteryQueued = false
+    private var batteryCompletion: ((FeatureStatus) -> Unit)? = null
     private var nextBattery = 0L
     private val requests = FeatureRequests<(FeatureFrame?) -> Unit>()
     private var gatt: BluetoothGatt? = null
@@ -263,6 +281,16 @@ class FeatureChannel internal constructor(
 
     internal fun keepAliveFinished() { pump() }
 
+    internal fun hasEndpointFor(gatt: BluetoothGatt): Boolean = this.gatt === gatt
+
+    internal fun resumeAfterWake() {
+        if (gatt == null || phase != Phase.IDLE || !handshakeRequested ||
+            handshakeDeadline != null || pending != null
+        ) return
+        nextAttempt = 0
+        pump()
+    }
+
     internal fun descriptorWritten(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
         complete(gatt, descriptor, status)
     }
@@ -315,8 +343,10 @@ class FeatureChannel internal constructor(
                     transfer = null
                     if (current.frame.header.type != FeatureFrameType.HELLO) {
                         if (current.frame.header.type == FeatureFrameType.BATTERY) {
-                            batteryQueued = false
-                            nextBattery = now + FeatureLink.BATTERY_INTERVAL_MS
+                            val value = current.frame.battery()
+                            Log.d("WatchBattery", "Sent: level=${value.level} status=${value.charging} externalPower=${value.externalPower}")
+                            nextBattery = now + FeatureLink.batteryIntervalMs(agreed)
+                            finishBattery(FeatureStatus.OK)
                         }
                         val id = current.frame.header.requestId
                         if (id != 0 && current.frame.header.type.reply != null) requests.sent(id, now)
@@ -334,7 +364,7 @@ class FeatureChannel internal constructor(
                     handshakeDeadline = null
                     nextAttempt = 0
                     recoveryStep = 0
-                    txLimits.resetBattery()
+                    txLimits.resetBattery(FeatureLink.batteryIntervalMs(agreed))
                     state.value = Connection(true, agreed)
                 } else if (frame.header.type.reply != null && frame.header.requestId != 0 && !tx.hasRoom(transfer != null)) {
                     require(deferredRequest == null)
@@ -381,6 +411,12 @@ class FeatureChannel internal constructor(
             require(enqueue(type, payload, id) == FeatureStatus.OK)
         }
         when (frame.header.type) {
+            FeatureFrameType.FILTER_REQUEST -> {
+                val peer = gatt?.takeIf { phase == Phase.ACTIVE && isActiveGatt(it) && isBonded() }?.device?.address
+                val result = peer?.let { filterHandler?.invoke(it, sessionId, frame.payload) }
+                reply(FeatureFrameType.FILTER_REPLY, result ?: FeatureStatus.UNAVAILABLE.encode())
+            }
+            FeatureFrameType.PHONE_BATTERY -> phoneBatteryHandler?.invoke(frame.phoneBattery(), frame.phoneBatteryCharging())
             FeatureFrameType.FIND -> reply(FeatureFrameType.FIND_RESULT,
                 (findHandler?.invoke(frame.find()) ?: FeatureStatus.UNAVAILABLE).encode())
             FeatureFrameType.FIND_STOP -> findStopHandler?.invoke()
@@ -419,7 +455,7 @@ class FeatureChannel internal constructor(
         val item = Outbound(type, payload, id, window)
         item.frame(1)
         val battery = type == FeatureFrameType.BATTERY
-        if (battery && (batteryQueued || SystemClock.elapsedRealtime() < nextBattery)) return FeatureStatus.BUSY
+        if (battery && (batteryCompletion != null || SystemClock.elapsedRealtime() < nextBattery)) return FeatureStatus.BUSY
         val offered = if (type == FeatureFrameType.NOTIFICATION) {
             if (deferredRequest != null) return FeatureStatus.BUSY
             val current = transfer
@@ -439,7 +475,6 @@ class FeatureChannel internal constructor(
             tx.offer(item, priority = type.response || type.finder, inFlight = transfer != null)
         }
         if (!offered) return FeatureStatus.BUSY
-        if (battery) batteryQueued = true
         return FeatureStatus.OK
     }
 
@@ -603,12 +638,21 @@ class FeatureChannel internal constructor(
         transfer = null
         retryNotBefore = 0
         txSequence--
-        if (type == FeatureFrameType.BATTERY) batteryQueued = false
+        if (type == FeatureFrameType.BATTERY) {
+            Log.d("WatchBattery", "Battery write deferred after GATT contention")
+            finishBattery(FeatureStatus.BUSY)
+        }
         requests.remove(current.frame.header.requestId)?.invoke(null)
         deferredRequest?.let {
             deferredRequest = null
             dispatch(it)
         }
+    }
+
+    private fun finishBattery(status: FeatureStatus) {
+        val completion = batteryCompletion
+        batteryCompletion = null
+        completion?.invoke(status)
     }
 
     private fun subscribe(gatt: BluetoothGatt, now: Long, opDeadline: Long, wakeDeadline: Long) {
@@ -683,6 +727,7 @@ class FeatureChannel internal constructor(
         agreed = 0
         sessionId++
         state.value = Connection()
+        phoneBatteryHandler?.invoke(null, null)
         handshakeDeadline = null
         handshakeRequested = false
         transfer = null
@@ -693,8 +738,8 @@ class FeatureChannel internal constructor(
         rxSequence = FeatureReceiveSequence()
         txSequence = 1
         tx.clear()
-        batteryQueued = false
         nextBattery = 0
+        finishBattery(FeatureStatus.UNAVAILABLE)
         requests.clear().forEach { it(null) }
     }
 }

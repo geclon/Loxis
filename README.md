@@ -4,29 +4,37 @@ Loxis is a free, open-source Wear OS companion for iPhone. I built it so I could
 
 With Wi-Fi and LTE off on the watch, I can still load a web page through my iPhone over Bluetooth. When an iMessage notification has a **Reply** button, I can answer from my wrist.
 
-**[Website](https://geclon.github.io/Loxis/)** · **[Download the beta](https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.2)** · **[Installation guide](INSTALL.md)** · [Tried Loxis? Tell me how it went](https://github.com/geclon/Loxis/discussions/2)
+**[Website](https://geclon.github.io/Loxis/)** · **[Download v1.0.0-beta.3](https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.3)** · **[Installation guide](INSTALL.md)** · [Tried Loxis? Tell me how it went](https://github.com/geclon/Loxis/discussions/2)
 
 ![Loxis on iPhone showing the Bluetooth bridge, L Drop and watch controls](docs/screens/iphone.webp)
 
 ## What you need
 
 - A Galaxy Watch running Wear OS with initial setup complete.
-- An iPhone running iOS 16 or later. The guide uses SideStore inside LiveContainer to install `Loxis.ipa`.
-- A Windows PC to run `setup-watch.bat` from `Loxis-Watch.zip`. The installer downloads ADB if needed.
+- An iPhone running iOS 16 or later. Install **one** IPA in SideStore. [`Loxis.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa) is recommended for a free Apple ID (one extension, 2 App IDs). [`Loxis-Drive-SideStore.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Drive-SideStore.ipa) adds L Drive in Files and the iOS Share Sheet (three extensions, 4 App IDs).
+- Windows, macOS or Linux for first setup. Extract [`Loxis-Watch.zip`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Watch.zip) and run `setup-watch.bat` on Windows or `bash setup-watch.sh` on macOS and Linux with PowerShell 7.4 or later.
+
+## What's new in Beta 3
+
+- **Battery on both devices.** Check either battery from the other device and set charge alerts. A Live Activity shows the watch battery on the iPhone Lock Screen and in Dynamic Island on supported models.
+- **Quieter notifications.** Filter by app or category. Updates to existing iPhone notifications (ANCS) arrive silently. Optional 48-hour history on the watch keeps app names and times.
+- **Transfers and apps.** L Drop can hand off from Bluetooth to Wi-Fi. Use L Drive in either IPA to manage watch files, apps and APKs. The optional Drive IPA adds access from Files and the Share Sheet.
+- **Music and connection recovery.** The round Wear OS player puts playback and volume controls on your wrist. Local controls and BLE internet reconnect independently, with faster service recovery.
+- **Setup and updates.** The cross-platform installer checks and repairs the Wear OS companion before the first install. Add the [SideStore Source](https://geclon.github.io/Loxis/sidestore.json) for standard iPhone updates. [See update instructions](INSTALL.md#update-loxis).
 
 ## Before you start
 
 1. **Finish setting up your watch.** If it’s new or you’ve reset it, follow the setup steps on the watch until you can open its apps. Loxis can’t activate the watch for you.
 2. **Pair the watch with your iPhone.** Turn on Bluetooth on both devices. On your iPhone, open **Settings → Bluetooth**, tap your watch’s name and confirm pairing on both screens. If it’s already paired, skip this step.
-3. **[Download and install Loxis](INSTALL.md).** During installation, you’ll also pair the watch with your Windows PC over Wi-Fi. This separate step lets the PC install the watch app using ADB.
+3. **[Download and install Loxis](INSTALL.md).** During installation, you’ll also pair the watch with your computer over Wi-Fi. This separate step lets the computer install the watch app using ADB.
 
 ## What works
 
 - **Messages.** You can reply to iMessages from the watch when the notification has a **Reply** button. Other apps can show alerts without supporting replies.
 - **Calls.** Sync your contacts and recent calls. To talk through the watch, turn on **Bluetooth calls** in Loxis.
-- **Music.** Start a song on your iPhone. You can pause it, skip tracks and change the volume in the watch’s usual music player.
+- **Music.** Start a song on your iPhone. You can pause it, skip tracks and change the volume in the round Loxis player.
 - **Reminders.** See your synced Apple Reminders in Loxis on the watch.
-- **Files and text.** L Drop transfers photos, videos and files over Wi-Fi or Bluetooth. The clipboard works both ways, so you can copy a long link on your phone and paste it on the watch.
+- **Files and text.** L Drop transfers photos, videos and files over Wi-Fi or Bluetooth. Send clipboard text manually over BLE in either direction.
 - **Find my phone or watch.** Make either device ring or vibrate from the other while they’re connected.
 - **Native watch apps over Bluetooth.** Compatible Wear OS apps can use your iPhone’s internet connection with Wi-Fi and LTE off on the watch. Try refreshing Samsung Weather or looking up a new place in Google Maps. Each app’s account, location and phone requirements still apply.
 
@@ -38,9 +46,12 @@ You can also use [Apple Shortcuts](INSTALL.md#work-and-sleep) to put the watch o
 
 ## Compatibility
 
-I’ve tested this beta on a **Galaxy Watch7 running Wear OS 6 and One UI Watch 8**. I haven’t confirmed other models yet.
+- **Galaxy Watch7** (`SM-L300`, Wear OS 6 / One UI Watch 8) was tested by the maintainer and confirmed by the community.
+- **Galaxy Watch Ultra 2** (`SM-L715F`, Android 17) was community-tested on Beta 3. Bluetooth internet, notifications, contacts, L Drop and two-way Find were confirmed.
 
-Loxis doesn’t sync steps, heart rate or sleep to Apple Health.
+Beta 3 includes Android 17 Bluetooth and SysProxy fixes and improves compatibility when an Apple Watch is also connected. Loxis detects SysProxy V1 or V1.5 automatically. [See tested devices and pending reports](COMPATIBILITY.md#tested-devices).
+
+Beta 3 does not sync steps, heart rate or sleep to Apple Health.
 
 After Bluetooth reconnects, the watch may get online before you can ring your phone. In testing, Find and Shortcuts sometimes took about a minute to come back.
 
@@ -55,6 +66,12 @@ Loxis may send a song title and artist to iTunes, Deezer or YouTube to find cove
 ## Testing and building
 
 [Report a device that works](COMPATIBILITY.md) · [Report a bug](https://github.com/geclon/Loxis/issues/new?template=bug.md) · [Security](SECURITY.md) · [Build from source](BUILD.md)
+
+## Thanks
+
+- [@roizoulou](https://github.com/roizoulou) tested on Galaxy Watch7 and shared logs that revealed a hidden lock left by an old Android companion and edge cases in notification delivery.
+- [@Sdaro7575](https://github.com/Sdaro7575) tested extensively on Galaxy Watch Ultra 2 (Android 17) and shared system dumps that made Android 17 Bluetooth and SysProxy support and the Apple Watch compatibility fix possible.
+- [@Thebeastoftechnology](https://github.com/Thebeastoftechnology) tested on Google Pixel Watch 2 and shared diagnostic logs to help debug Wear OS companion pairing.
 
 ## License
 

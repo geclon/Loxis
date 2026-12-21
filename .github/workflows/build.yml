@@ -2,200 +2,190 @@ name: Build Loxis
 
 on:
   push:
-    branches: ["**"]
+    branches: [main, 'release/**']
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  RELEASE_TAG: v1.0.0-beta.3
+  IOS_BUILD: '46472'
+
 jobs:
-  changes:
-    name: Detect Changed Paths
-    runs-on: ubuntu-latest
-    outputs:
-      wear: ${{ steps.filter.outputs.wear }}
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          persist-credentials: false
+      - run: ./tools/test-setup-watch.ps1
+        shell: pwsh
+        if: runner.os == 'Windows'
+      - run: ./tools/test-setup-watch-unix.ps1
+        shell: pwsh
 
-      - name: Check WearOS paths
-        id: filter
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "wear=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          CHANGED=""
-          FALLBACK=0
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
-              if ! CHANGED=$(git -c core.quotepath=false diff --name-only HEAD^1 HEAD 2>/dev/null); then
-                FALLBACK=1
-              fi
-            else
-              BASE_REF="$GITHUB_BASE_REF"
-              if ! git rev-parse --verify "origin/$BASE_REF" >/dev/null 2>&1; then
-                git fetch --no-tags origin "$BASE_REF" 2>/dev/null || true
-              fi
-              if git rev-parse --verify "origin/$BASE_REF" >/dev/null 2>&1; then
-                if ! CHANGED=$(git -c core.quotepath=false diff --name-only "origin/$BASE_REF...HEAD" 2>/dev/null); then
-                  FALLBACK=1
-                fi
-              else
-                FALLBACK=1
-              fi
-            fi
-          else
-            BEFORE="${{ github.event.before }}"
-            SHA="${{ github.sha }}"
-            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-              FALLBACK=1
-            elif ! CHANGED=$(git -c core.quotepath=false diff --name-only "$BEFORE" "$SHA" 2>/dev/null); then
-              FALLBACK=1
-            fi
-          fi
-
-          if [ "$FALLBACK" -eq 1 ]; then
-            echo "wear=true" >> "$GITHUB_OUTPUT"
-          elif printf '%s\n' "$CHANGED" | grep -qE '^(wear-app/|tools/|LICENSES/|LICENSE$|THIRD_PARTY_NOTICES\.md$|NOTICE\.md$|\.github/workflows/build\.yml$)'; then
-            echo "wear=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "wear=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  build-ios:
-    name: Build iOS App (.ipa)
+  ios:
+    name: Build ${{ matrix.ipa }}
     runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standard
+            spec: project.yml
+            ipa: Loxis.ipa
+            extensions: 1
+          - variant: drive
+            spec: project-drive.yml
+            ipa: Loxis-Drive-SideStore.ipa
+            extensions: 3
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Confirm Xcode and iPhone SDK
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select Xcode and check the iPhone SDK
+        shell: bash
         run: |
+          set -euo pipefail
+          if [[ -d /Applications/Xcode_26.2.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-
-      - name: Run Swift Package tests (if present)
+      - name: Run Swift and delivery tests
+        if: matrix.variant == 'standard'
         run: |
-          if [ -f "ios-app/Package.swift" ]; then
-            echo "Running swift test in ios-app..."
-            cd ios-app && swift test
-          else
-            echo "No Package.swift found, proceeding to XcodeGen."
-          fi
-
-      - name: Install XcodeGen
-        run: command -v xcodegen >/dev/null || brew install xcodegen
-
-      - name: Generate Xcode Project
+          swift test --package-path ios-app
+          python3 tools/test-drop-delivery.py
+      - name: Install pinned XcodeGen 2.49.1
+        shell: bash
         run: |
-          cd ios-app
-          xcodegen generate
+          set -euo pipefail
+          date -u '+%Y-%m-%dT%H:%M:%SZ Downloading XcodeGen'
+          archive="$RUNNER_TEMP/xcodegen-2.49.1.zip"
+          curl --fail --location --silent --show-error --retry 3 --connect-timeout 15 --max-time 120 \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip --output "$archive"
+          printf '%s  %s\n' '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b' "$archive" | shasum -a 256 -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          xcodegen="$RUNNER_TEMP/xcodegen/bin/xcodegen"
+          "$xcodegen" --version
+          printf 'LOXIS_XCODEGEN=%s\n' "$xcodegen" >> "$GITHUB_ENV"
+      - name: Generate ${{ matrix.variant }} Xcode project
+        working-directory: ios-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$LOXIS_XCODEGEN" generate --spec ${{ matrix.spec }}
           sed -i '' 's/objectVersion = 77;/objectVersion = 56;/g' Loxis.xcodeproj/project.pbxproj
-
       - name: Test background audio and diagnostics
+        if: matrix.variant == 'standard'
+        shell: bash
         run: |
           set -euo pipefail
           simulator=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for devices in json.load(sys.stdin)["devices"].values() for d in devices if d["name"].startswith("iPhone")))')
           xcodebuild test -project ios-app/Loxis.xcodeproj -scheme KeepAliveTests \
             -destination "platform=iOS Simulator,id=$simulator" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
-
-      - name: Build Unsigned iOS App
-        run: |
-          xcodebuild -project ios-app/Loxis.xcodeproj \
-            -scheme Loxis \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath ios-app/build \
-            LOXIS_GIT_SHA="$(git rev-parse HEAD)" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            AD_HOC_CODE_SIGNING_ALLOWED=YES
-
-      - name: Package IPA
-        run: |
-          mkdir -p Payload
-          APP_PATH=$(find ios-app/build/Build/Products -name "Loxis.app" -type d | head -n 1)
-          if [ -z "$APP_PATH" ]; then
-            echo "Error: Loxis.app not found in build products"
-            exit 1
-          fi
-          echo "Found app bundle at: $APP_PATH"
-          codesign --force --sign - --entitlements ios-app/Sources/Loxis.entitlements --timestamp=none "$APP_PATH"
-          codesign -d --entitlements :- "$APP_PATH"
-          cp -R "$APP_PATH" Payload/
-          zip -r Loxis.ipa Payload
-
-      - name: Upload iOS IPA Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Loxis-iOS
-          path: Loxis.ipa
-          if-no-files-found: error
-
-  build-wear:
-    name: Build WearOS App (.apk)
-    needs: changes
-    if: needs.changes.outputs.wear == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Accept Android SDK Licenses
-        run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Build WearOS App with Gradle
-        run: |
-          cd wear-app
-          gradle testDebugUnitTest assembleDebug --no-daemon
-
-      - name: Locate and Copy APK
-        run: |
-          APK_PATH=$(find wear-app/app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-          if [ -z "$APK_PATH" ]; then
-            echo "Error: APK not found in wear-app/app/build/outputs/apk/debug"
-            exit 1
-          fi
-          echo "Found APK at: $APK_PATH"
-          cp "$APK_PATH" Loxis-WearOS.apk
-
-      - name: Package the watch installer for testing
+      - name: Compile ${{ matrix.variant }} app and extensions
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir -p build-artifacts/watch
-          cp Loxis-WearOS.apk tools/setup-watch.bat LICENSE NOTICE.md THIRD_PARTY_NOTICES.md build-artifacts/watch/
-          cp -R LICENSES build-artifacts/watch/
-          cd build-artifacts/watch
-          zip -qr ../../Loxis-Watch.zip .
-
-      - name: Upload WearOS APK Artifact
-        uses: actions/upload-artifact@v4
+          xcodebuild -showBuildTimingSummary -project ios-app/Loxis.xcodeproj -scheme Loxis \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/loxis-${{ matrix.variant }}" LOXIS_GIT_SHA="$GITHUB_SHA" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=YES
+      - name: Verify bundles and package ${{ matrix.ipa }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/loxis-${{ matrix.variant }}/Build/Products/Release-iphoneos/Loxis.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = com.loxis.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Info.plist")" = "$IOS_BUILD"
+          test "$(/usr/libexec/PlistBuddy -c 'Print LoxisReleaseTag' "$app/Info.plist")" = "$RELEASE_TAG"
+          test "$(/usr/libexec/PlistBuddy -c 'Print LoxisGitSHA' "$app/Info.plist")" = "$GITHUB_SHA"
+          shopt -s nullglob
+          extensions=("$app"/PlugIns/*.appex)
+          test "${#extensions[@]}" -eq ${{ matrix.extensions }}
+          widget="$app/PlugIns/WatchBatteryWidgets.appex"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$widget/Info.plist")" = "$IOS_BUILD"
+          if [[ '${{ matrix.variant }}' == standard ]]; then
+            codesign --force --sign - --timestamp=none "$widget"
+            codesign --force --sign - --timestamp=none --entitlements ios-app/Sources/Loxis.entitlements "$app"
+            codesign --verify --deep --strict "$app"
+            mkdir Payload
+            cp -R "$app" Payload/
+            zip -qry Loxis.ipa Payload
+          else
+            bash ios-app/scripts/package-drive-ipa.sh "$app" Loxis-Drive-SideStore.ipa
+            python3 tools/test-drive-extensions.py --ipa Loxis-Drive-SideStore.ipa --build "$IOS_BUILD"
+          fi
+          unzip -tq ${{ matrix.ipa }}
+      - uses: actions/upload-artifact@v4
         with:
-          name: Loxis-WearOS
-          path: Loxis-WearOS.apk
+          name: Loxis-iOS-${{ matrix.variant }}
+          path: ${{ matrix.ipa }}
           if-no-files-found: error
 
-      - name: Upload watch installer for testing
-        uses: actions/upload-artifact@v4
+  wear:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
         with:
-          name: Loxis-Watch-debug
-          path: Loxis-Watch.zip
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Test Wear OS and build the release APK for offline signing
+        working-directory: wear-app
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Loxis-WearOS-unsigned
+          path: wear-app/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+
+  package:
+    needs: [ios, wear, installer]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Stage both IPAs, generate SideStore metadata and test watch packaging
+        run: |
+          set -euo pipefail
+          # Repackage with the signed APK locally before publication.
+          python3 tools/package-release.py dist --unsigned-preview
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+          unzip -tq Loxis-Watch.zip
+          for file in setup-watch.bat setup-watch.sh setup-watch-unix.ps1 Loxis-WearOS.apk; do
+            unzip -Z1 Loxis-Watch.zip | grep -Fx "$file"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Loxis-unsigned-preview
+          path: |
+            dist/Loxis.ipa
+            dist/Loxis-Drive-SideStore.ipa
+            dist/Loxis-WearOS.apk
+            dist/Loxis-Watch.zip
+            dist/SHA256SUMS.txt
+            dist/sidestore.json
           if-no-files-found: error

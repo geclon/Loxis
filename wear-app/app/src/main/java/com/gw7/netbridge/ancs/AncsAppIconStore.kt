@@ -48,10 +48,12 @@ internal class AncsAppIconStore(
     private val memory = object : LinkedHashMap<String, Bitmap>(48, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean = size > 48
     }
-    private val negative = object : LinkedHashMap<String, Long>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 256
+    private data class IconMiss(val expiresAt: Long, val transient: Boolean)
+
+    private val negative = object : LinkedHashMap<String, IconMiss>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, IconMiss>?): Boolean = size > 256
     }
-    private val inFlight = mutableMapOf<String, MutableList<(Bitmap) -> Unit>>()
+    private val inFlight = mutableMapOf<String, MutableList<(Bitmap?, Boolean) -> Unit>>()
 
     // Called under lock so concurrent callers share the same bitmap.
     private fun memoryOrBuiltin(appId: String): Bitmap? =
@@ -73,21 +75,32 @@ internal class AncsAppIconStore(
         return FileProvider.getUriForFile(context, "${context.packageName}.appicons.fileprovider", file)
     }
 
-    fun fetchIconAsync(appId: String, onReady: (Bitmap) -> Unit) {
-        if (appId.isBlank() || appId.lowercase(Locale.ROOT) in NON_STORE_BUILTIN_BUNDLE_IDS) return
+    fun fetchIconAsync(appId: String, onReady: (Bitmap) -> Unit) =
+        fetchIconAsync(appId, retryTransientFailure = false) { bitmap, _ -> bitmap?.let(onReady) }
+
+    fun fetchIconAsync(appId: String, retryTransientFailure: Boolean, onResult: (Bitmap?, Boolean) -> Unit) {
+        if (appId.isBlank() || appId.lowercase(Locale.ROOT) in NON_STORE_BUILTIN_BUNDLE_IDS) {
+            mainHandler.post { onResult(null, false) }
+            return
+        }
         synchronized(lock) {
             memoryOrBuiltin(appId)?.let { bitmap ->
-                mainHandler.post { onReady(bitmap) }
+                mainHandler.post { onResult(bitmap, false) }
                 return
             }
             val now = SystemClock.elapsedRealtime()
-            negative.entries.removeAll { it.value <= now }
-            if (appId in negative) return
+            negative.entries.removeAll { it.value.expiresAt <= now }
             inFlight[appId]?.let { callbacks ->
-                callbacks.add(onReady)
+                callbacks.add(onResult)
                 return
             }
-            inFlight[appId] = mutableListOf(onReady)
+            negative[appId]?.let { miss ->
+                if (!retryTransientFailure || !miss.transient) {
+                    mainHandler.post { onResult(null, miss.transient) }
+                    return
+                }
+            }
+            inFlight[appId] = mutableListOf(onResult)
         }
         try {
             executor.execute {
@@ -96,16 +109,18 @@ internal class AncsAppIconStore(
                 val callbacks = synchronized(lock) {
                     if (bitmap == null) {
                         val ttl = if (result.isFailure) TRANSIENT_NEGATIVE_TTL_MS else NEGATIVE_TTL_MS
-                        negative[appId] = SystemClock.elapsedRealtime() + ttl
+                        negative[appId] = IconMiss(SystemClock.elapsedRealtime() + ttl, result.isFailure)
                     } else {
+                        negative.remove(appId)
                         memory[appId] = bitmap
                     }
                     inFlight.remove(appId).orEmpty()
                 }
-                if (bitmap != null) mainHandler.post { callbacks.forEach { it(bitmap) } }
+                mainHandler.post { callbacks.forEach { it(bitmap, result.isFailure) } }
             }
         } catch (_: RejectedExecutionException) {
-            synchronized(lock) { inFlight.remove(appId) }
+            val callbacks = synchronized(lock) { inFlight.remove(appId).orEmpty() }
+            mainHandler.post { callbacks.forEach { it(null, true) } }
         }
     }
 

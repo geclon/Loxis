@@ -42,7 +42,8 @@ internal class KeepAliveFeatureClientsBridge(
     private val isDiscoveryPending: () -> Boolean,
     private val canWriteOnGatt: () -> Boolean,
     private val operationFinished: () -> Unit,
-    private val onGattStalled: ((BluetoothGatt) -> Unit)? = null
+    private val onGattStalled: ((BluetoothGatt) -> Unit)? = null,
+    private val onPhoneBatteryRefresh: (() -> Unit)? = null
 ) {
     private val ancsClient by lazy { AncsClient.get(context) }
     private val contactsScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -90,7 +91,9 @@ internal class KeepAliveFeatureClientsBridge(
 
     fun start(onBound: () -> Unit) {
         featureChannel.start()
-        FeatureSuite.get(context).bind(featureChannel)
+        val suite = FeatureSuite.get(context)
+        suite.bind(featureChannel)
+        suite.setPhoneBatteryRefreshHandler(onPhoneBatteryRefresh)
         onBound()
         ancsPreferences.registerOnSharedPreferenceChangeListener(ancsPreferenceListener)
         amsPreferences.registerOnSharedPreferenceChangeListener(amsPreferenceListener)
@@ -108,7 +111,11 @@ internal class KeepAliveFeatureClientsBridge(
     fun launchInContactsScope(block: suspend CoroutineScope.() -> Unit): Job =
         contactsScope.launch(block = block)
 
-    fun unbind() = FeatureSuite.get(context).unbind(featureChannel)
+    fun unbind() {
+        val suite = FeatureSuite.get(context)
+        suite.setPhoneBatteryRefreshHandler(null)
+        suite.unbind(featureChannel)
+    }
 
     fun cancelContactsScope() {
         contactsScope.cancel()
@@ -133,7 +140,11 @@ internal class KeepAliveFeatureClientsBridge(
         else Log.i("KeepAliveFeatureClients", "Retaining subscribed AMS during KeepAlive recovery")
     }
 
+    @android.annotation.SuppressLint("MissingPermission")
     fun onKeepAliveTargetSelected(device: BluetoothDevice) {
+        if (runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)) {
+            com.gw7.netbridge.ancs.WearNotificationHistory.selectPeer(context, device.address)
+        }
         retainedAmsDevice?.takeIf { it != device }?.let(::releaseRetainedAms)
     }
 
@@ -159,6 +170,9 @@ internal class KeepAliveFeatureClientsBridge(
     fun keepAliveFinished() = featureChannel.keepAliveFinished()
 
     fun requestContactSyncOnWake() {
+        if (featureClientsStartedForGatt && AmsClient.isEnabled(context)) {
+            getConnectedDevice()?.let(amsClient::resumeAfterWake)
+        }
         if (AncsClient.isEnabled(context) && featureClientsStartedForGatt) {
             val state = ancsClient.state.value
             if (state == AncsState.ERROR || state == AncsState.UNAVAILABLE) syncAncsWithLink()

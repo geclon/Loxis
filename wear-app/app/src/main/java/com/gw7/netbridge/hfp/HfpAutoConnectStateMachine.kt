@@ -44,6 +44,7 @@ internal interface HfpProfileSession {
     fun disconnect(address: String): Boolean
     fun connectionState(address: String): Int
     fun hasActiveCalls(address: String): Boolean
+    fun reportBattery(address: String, level: Int, initialize: Boolean): Boolean
 }
 
 internal interface HfpProfile {
@@ -178,6 +179,9 @@ internal class HfpAutoConnectStateMachine(
     @Volatile private var inFlight: Trigger? = null
     private var settleAt: Long? = null
     private var classicMac: String? = null
+    private val battery = HfpBatteryReporter(worker)
+
+    fun onWatchBattery(percent: Int) = battery.update(percent)
     private var classicAclConnected = false
     private var aclUnverified = false
     private var aclEpoch = 0L
@@ -637,7 +641,10 @@ internal class HfpAutoConnectStateMachine(
         }
         runOnOwner {
             runProfileWork(profile.targetLookup()) { address ->
-                if (!address.equals(classicMac, ignoreCase = true)) classicAclConnected = false
+                if (!address.equals(classicMac, ignoreCase = true)) {
+                    classicAclConnected = false
+                    battery.disconnect()
+                }
                 classicMac = address
                 when {
                     address == null -> {
@@ -768,7 +775,8 @@ internal class HfpAutoConnectStateMachine(
                     val dispatch = AtomicBoolean()
                     turboDisconnectDispatch = dispatch
                     runTurboDisconnectWork(session, operation = {
-                        if (phoneCallActive || session.hasActiveCalls(address) || isAudioInCallNow() ||
+                        if (hasActiveCall || phoneCallActive || hfpCallOrAudioActive ||
+                            session.hasActiveCalls(address) || isAudioInCallNow() ||
                             !dispatch.compareAndSet(false, true)
                         ) null else session.disconnect(address)
                     }) { result ->
@@ -1188,6 +1196,7 @@ internal class HfpAutoConnectStateMachine(
     }
 
     private fun detachProfile() {
+        battery.disconnect()
         if (!canCheck) {
             profile.close()
             return
@@ -1204,6 +1213,13 @@ internal class HfpAutoConnectStateMachine(
         updateSnapshot(HfpAutoConnectSnapshot(state, detail, reason))
 
     private fun updateSnapshot(value: HfpAutoConnectSnapshot) {
+        val session = profile.session
+        val address = classicMac
+        if (value.state == HfpAutoConnectState.CONNECTED && session != null && address != null) {
+            battery.connected(session, address)
+        } else {
+            battery.disconnect()
+        }
         if (snapshot == value) return
         snapshot = value
         publish(value)
