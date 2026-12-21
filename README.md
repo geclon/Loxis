@@ -10,9 +10,9 @@ With Wi-Fi and LTE off on the watch, I can still load a web page through my iPho
 
 ## What you need
 
-- A Galaxy Watch running Wear OS with initial setup complete.
-- An iPhone running iOS 16 or later. Install **one** IPA in SideStore. [`Loxis.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa) is recommended for a free Apple ID (one extension, 2 App IDs). [`Loxis-Drive-SideStore.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Drive-SideStore.ipa) adds L Drive in Files and the iOS Share Sheet (three extensions, 4 App IDs).
-- Windows, macOS or Linux for first setup. Extract [`Loxis-Watch.zip`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Watch.zip) and run `setup-watch.bat` on Windows or `bash setup-watch.sh` on macOS and Linux with PowerShell 7.4 or later.
+- A Wear OS watch with initial setup complete, paired with your iPhone in **Settings → Bluetooth**.
+- An iPhone running iOS 16 or later with **SideStore**. Standard [`Loxis.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa) (1 extension, 2 App IDs) is recommended for free Apple IDs. [`Loxis-Drive-SideStore.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Drive-SideStore.ipa) (3 extensions, 4 App IDs) is optional for L Drive in Files and the iOS Share Sheet.
+- Windows, macOS or Linux for first setup with [`Loxis-Watch.zip`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Watch.zip) (`setup-watch.bat` on Windows, or `bash setup-watch.sh` with PowerShell 7.4+ on macOS and Linux).
 
 ## What's new in Beta 3
 
@@ -24,9 +24,13 @@ With Wi-Fi and LTE off on the watch, I can still load a web page through my iPho
 
 ## Before you start
 
-1. **Finish setting up your watch.** If it’s new or you’ve reset it, follow the setup steps on the watch until you can open its apps. Loxis can’t activate the watch for you.
-2. **Pair the watch with your iPhone.** Turn on Bluetooth on both devices. On your iPhone, open **Settings → Bluetooth**, tap your watch’s name and confirm pairing on both screens. If it’s already paired, skip this step.
-3. **[Download and install Loxis](INSTALL.md).** During installation, you’ll also pair the watch with your computer over Wi-Fi. This separate step lets the computer install the watch app using ADB.
+Make sure your watch can already open apps (Loxis can’t perform initial watch activation) and is paired with your iPhone under **Settings → Bluetooth**. Then get started in three steps:
+
+1. **[Add Loxis to SideStore](sidestore://source?url=https://geclon.github.io/Loxis/sidestore.json)** in one tap to install and update standard `Loxis.ipa` (2 App IDs). *(Only use LiveContainer if all 3 active app slots on your free Apple ID are already full; `Loxis-Drive-SideStore.ipa` is optional.)*
+2. **Run the watch installer** on Windows (`setup-watch.bat`), macOS or Linux (`bash setup-watch.sh`). It downloads ADB automatically, checks and repairs any old Android companion before first install (including Android 16/17), and on Windows auto-discovers your watch over Wi-Fi (mDNS) so you usually only enter the 6-digit pairing code.
+3. **Turn on 2 Bluetooth switches on iPhone** under **Settings → Bluetooth → ⓘ** beside your watch — **Share System Notifications** and **Sync Contacts** — then open Loxis on both devices and start the bridge.
+
+See the full [Installation guide](INSTALL.md) for details.
 
 ## What works
 

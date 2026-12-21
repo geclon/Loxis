@@ -117,22 +117,22 @@
         <div>
           <div class="kicker">Setup &nbsp; / &nbsp; Beta 3</div>
           <h2 id="setupheading">Get Loxis</h2>
-          <p>Start with a watch you’ve already set up. Keep your apps and settings. Pair the watch in <strong>Settings → Bluetooth</strong> on your iPhone before installing Loxis.</p>
+          <p>Three steps: add Loxis to SideStore, run the watch installer, and turn on <strong>Share System Notifications</strong> + <strong>Sync Contacts</strong> under iPhone <strong>Settings → Bluetooth → ⓘ</strong>.</p>
           <a class="guide" href="https://github.com/geclon/Loxis/blob/main/INSTALL.md">Step-by-step guide <svg aria-hidden="true"><use href="#up"/></svg></a>
         </div>
         <div class="downloads">
           <article>
             <h3>01 &nbsp; iPhone</h3>
-            <p>On iOS 16 or later, save one IPA to Files and select it in <strong>SideStore → My Apps → +</strong>. The standard app is recommended for a free Apple ID (1 extension, 2 App IDs).</p>
-            <a class="file" href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa"><svg aria-hidden="true"><use href="#down"/></svg>Loxis.ipa</a>
-            <p class="small">Add the <a href="https://geclon.github.io/Loxis/sidestore.json">SideStore Source</a> for standard updates.</p>
-            <p class="small">For L Drive in Files and the iOS Share Sheet, install and update <a href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Drive-SideStore.ipa">Loxis-Drive-SideStore.ipa</a> manually (3 extensions, 4 App IDs).</p>
+            <p>On iOS 16 or later, add Loxis to <strong>SideStore</strong> in one tap for standard <code>Loxis.ipa</code> (1 extension, 2 App IDs) and automatic in-app updates.</p>
+            <a class="file" href="sidestore://source?url=https://geclon.github.io/Loxis/sidestore.json"><svg aria-hidden="true"><use href="#up"/></svg>Add to SideStore</a>
+            <p class="small">Manual download: <a href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa">Loxis.ipa</a> · Source URL: <a href="https://geclon.github.io/Loxis/sidestore.json">sidestore.json</a>.</p>
+            <p class="small">Only use LiveContainer if all 3 active slots on your free Apple ID are full. Optional: <a href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Drive-SideStore.ipa">Loxis-Drive-SideStore.ipa</a> adds L Drive in Files and Share Sheet (3 extensions, 4 App IDs).</p>
           </article>
           <article>
             <h3>02 &nbsp; Galaxy Watch</h3>
-            <p>Extract the ZIP. On Windows run <strong>setup-watch.bat</strong>. On macOS or Linux use <strong>bash setup-watch.sh</strong> with PowerShell 7.4 or later. Keep <strong>setup-watch-unix.ps1</strong> and the BAT file beside the APK. Check the <a href="https://github.com/geclon/Loxis/blob/main/INSTALL.md#watch">permissions</a> before choosing Update, Basic, Full or Repair.</p>
+            <p>Extract the ZIP and run <strong>setup-watch.bat</strong> (Windows) or <strong>bash setup-watch.sh</strong> (macOS/Linux, PowerShell 7.4+). Setup downloads ADB, checks your companion before first install (Android 16/17), and on Windows finds the watch over Wi-Fi (mDNS) automatically.</p>
             <a class="file" href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Watch.zip"><svg aria-hidden="true"><use href="#down"/></svg>Loxis-Watch.zip</a>
-            <p class="small">First setup checks the companion before installation. Confirm removal only for a recognized old Android device. Setup verifies pairings after reboot.</p>
+            <p class="small">Confirm removal only for a recognized old Android device. Setup verifies pairings after reboot.</p>
             <p class="small">Already using L Drive? Get the same <a href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-WearOS.apk">Loxis-WearOS.apk</a> for a watch update.</p>
           </article>
           <p class="small">Open Loxis on both devices and <a href="https://github.com/geclon/Loxis/blob/main/INSTALL.md#connect">start the bridge</a>.</p>

@@ -14,10 +14,10 @@
         {
           "version": "1.0.0",
           "buildVersion": "46472",
-          "date": "2026-12-21T00:00:00Z",
+          "date": "2026-12-21T20:36:13Z",
           "downloadURL": "https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa",
           "localizedDescription": "Loxis v1.0.0-beta.3 adds two-way battery alerts, a Live Activity, notification filters, optional 48-hour history, a round player, Bluetooth to Wi-Fi handoff and watch file and app management. Faster reconnection and fixes for Android 17 and Apple Watch coexistence. For Files and Share Sheet integration, install Loxis-Drive-SideStore.ipa manually instead.",
-          "size": 0,
+          "size": 4251148,
           "minOSVersion": "16.0"
         }
       ]
