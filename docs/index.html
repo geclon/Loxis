@@ -123,9 +123,13 @@
         <div class="downloads">
           <article>
             <h3>01 &nbsp; iPhone</h3>
-            <p>On iOS 16 or later, add Loxis to <strong>SideStore</strong> in one tap for standard <code>Loxis.ipa</code> (1 extension, 2 App IDs) and automatic in-app updates.</p>
-            <a class="file" href="sidestore://source?url=https://geclon.github.io/Loxis/sidestore.json"><svg aria-hidden="true"><use href="#up"/></svg>Add to SideStore</a>
-            <p class="small">Manual download: <a href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa">Loxis.ipa</a> · Source URL: <a href="https://geclon.github.io/Loxis/sidestore.json">sidestore.json</a>.</p>
+            <p>On iOS 16 or later, download standard <code>Loxis.ipa</code> (1 extension, 2 App IDs) or add the SideStore Source for automatic in-app updates.</p>
+            <div class="actions" style="margin-top:0;gap:1.1rem">
+              <a class="file" href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa"><svg aria-hidden="true"><use href="#down"/></svg>Loxis.ipa</a>
+              <a id="add-sidestore" class="guide" style="margin-top:0" href="sidestore://source?url=https%3A%2F%2Fgeclon.github.io%2FLoxis%2Fsidestore.json">Add to SideStore <svg aria-hidden="true"><use href="#up"/></svg></a>
+            </div>
+            <p class="small"><a id="copy-source" href="https://geclon.github.io/Loxis/sidestore.json">Copy source URL</a> &nbsp; · &nbsp; <a href="https://geclon.github.io/Loxis/sidestore.json">View JSON</a></p>
+            <p id="sidestore-note" class="small" role="status" aria-live="polite" hidden></p>
             <p class="small">Only use LiveContainer if all 3 active slots on your free Apple ID are full. Optional: <a href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Drive-SideStore.ipa">Loxis-Drive-SideStore.ipa</a> adds L Drive in Files and Share Sheet (3 extensions, 4 App IDs).</p>
           </article>
           <article>
@@ -160,5 +164,34 @@
     <p>Free and open source. An independent project by <a href="https://github.com/geclon">geclon</a>.<br>Unaffiliated with Apple or Samsung.</p></div>
     <nav aria-label="Project"><a href="https://github.com/geclon/Loxis/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/geclon/Loxis/blob/main/SECURITY.md">Security</a><a href="https://github.com/geclon/Loxis#license">License</a><a href="https://github.com/geclon/Loxis">GitHub</a></nav>
   </footer>
+  <script>
+    (() => {
+      const sourceUrl = "https://geclon.github.io/Loxis/sidestore.json";
+      const note = document.getElementById("sidestore-note");
+      const copyText = (text) => navigator.clipboard?.writeText ? navigator.clipboard.writeText(text) : Promise.reject();
+      const fallbackCopy = (text) => {
+        const input = Object.assign(document.createElement("textarea"), { value: text });
+        input.style.position = "fixed";
+        input.style.opacity = "0";
+        document.body.appendChild(input);
+        input.select();
+        document.execCommand("copy");
+        input.remove();
+      };
+      const copySource = (msg) => {
+        copyText(sourceUrl).catch(() => fallbackCopy(sourceUrl)).finally(() => {
+          note.textContent = msg;
+          note.hidden = false;
+        });
+      };
+      document.getElementById("copy-source")?.addEventListener("click", (e) => {
+        e.preventDefault();
+        copySource("Source URL copied. Paste it in SideStore → Sources → +.");
+      });
+      document.getElementById("add-sidestore")?.addEventListener("click", () => {
+        copySource("Source URL copied. If SideStore didn’t open (desktop or LiveContainer), open SideStore → Sources → + and paste it.");
+      });
+    })();
+  </script>
 </body>
 </html>

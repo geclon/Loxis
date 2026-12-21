@@ -26,7 +26,7 @@ With Wi-Fi and LTE off on the watch, I can still load a web page through my iPho
 
 Make sure your watch can already open apps (Loxis can’t perform initial watch activation) and is paired with your iPhone under **Settings → Bluetooth**. Then get started in three steps:
 
-1. **[Add Loxis to SideStore](sidestore://source?url=https://geclon.github.io/Loxis/sidestore.json)** in one tap to install and update standard `Loxis.ipa` (2 App IDs). *(Only use LiveContainer if all 3 active app slots on your free Apple ID are already full; `Loxis-Drive-SideStore.ipa` is optional.)*
+1. **Install Loxis in SideStore** via the one-tap button on [the Loxis website](https://geclon.github.io/Loxis/#setup) (iPhone), by pasting `https://geclon.github.io/Loxis/sidestore.json` into **SideStore → Sources → +**, or by downloading [`Loxis.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa) (2 App IDs). *(Only use LiveContainer if all 3 active app slots on your free Apple ID are already full; `Loxis-Drive-SideStore.ipa` is optional.)*
 2. **Run the watch installer** on Windows (`setup-watch.bat`), macOS or Linux (`bash setup-watch.sh`). It downloads ADB automatically, checks and repairs any old Android companion before first install (including Android 16/17), and on Windows auto-discovers your watch over Wi-Fi (mDNS) so you usually only enter the 6-digit pairing code.
 3. **Turn on 2 Bluetooth switches on iPhone** under **Settings → Bluetooth → ⓘ** beside your watch — **Share System Notifications** and **Sync Contacts** — then open Loxis on both devices and start the bridge.
 
