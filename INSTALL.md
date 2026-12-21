@@ -19,7 +19,7 @@ Later, pair your watch with your computer over Wi-Fi so it can install the app u
 
 ## Downloads
 
-**Fastest iPhone setup:** use the **Add to SideStore** button on [the Loxis website](https://geclon.github.io/Loxis/#setup) (iPhone) or paste `https://geclon.github.io/Loxis/sidestore.json` into **SideStore → Sources → +** to install standard `Loxis.ipa` (2 App IDs) and get future updates directly inside SideStore without downloading IPAs manually.
+**Fastest iPhone setup:** tap **Copy SideStore Source** on [the Loxis website](https://geclon.github.io/Loxis/#setup) (or copy `https://geclon.github.io/Loxis/sidestore.json`) and paste it into **SideStore → Sources → +** to install standard `Loxis.ipa` (2 App IDs) and get future updates directly inside SideStore without downloading IPAs manually.
 
 Or choose **one** iPhone app and the watch installer from [v1.0.0-beta.3](https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.3). Use iOS 16 or later. Save an IPA to Files only if you prefer manual install, and save the ZIP to Downloads on your computer.
 
@@ -39,7 +39,7 @@ Use standard **[SideStore](https://docs.sidestore.io)** to install **Loxis** dir
 ### Option 1: Install in one tap with SideStore Source (recommended)
 
 1. Connect your iPhone to Wi-Fi and make sure SideStore’s pairing VPN (LocalDevVPN) is connected.
-2. On your iPhone, tap **Add to SideStore** on [the Loxis website](https://geclon.github.io/Loxis/#setup), or copy and paste `https://geclon.github.io/Loxis/sidestore.json` into **SideStore → Sources → +**.
+2. Tap **Copy SideStore Source** on [the Loxis website](https://geclon.github.io/Loxis/#setup) (or copy `https://geclon.github.io/Loxis/sidestore.json`) and paste it into **SideStore → Sources → +**.
 3. Review the source, select **Loxis**, and install it. Keep extensions when prompted.
 4. Open **Loxis** from your Home Screen, allow Bluetooth access, and leave it on the **Bridge** tab.
 
@@ -59,7 +59,7 @@ Use standard **[SideStore](https://docs.sidestore.io)** to install **Loxis** dir
 
 ### SideStore Source
 
-If you haven’t added the source yet, tap **Add to SideStore** on [the Loxis website](https://geclon.github.io/Loxis/#setup) (iPhone) or open **SideStore → Sources → +** and paste:
+If you haven’t added the source yet, tap **Copy SideStore Source** on [the Loxis website](https://geclon.github.io/Loxis/#setup), or open **SideStore → Sources → +** and paste:
 
 ```text
 https://geclon.github.io/Loxis/sidestore.json
