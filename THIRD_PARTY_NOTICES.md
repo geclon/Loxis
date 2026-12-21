@@ -86,7 +86,7 @@ org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1
 org.jetbrains:annotations:23.0.0
 ```
 
-JUnit and Robolectric are used for testing. The Android SDK, Gradle, JDK and Android platform tools are separate tools. The Windows helper downloads platform tools from Google if ADB is missing.
+JUnit and Robolectric are used for testing. The Android SDK, Gradle, JDK and Android platform tools are separate tools. The installer can download platform tools from Google on Windows, macOS and x86_64 Linux if ADB is missing.
 
 ## iPhone
 

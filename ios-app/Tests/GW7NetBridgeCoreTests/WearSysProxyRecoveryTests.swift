@@ -29,6 +29,90 @@ final class WearSysProxyRecoveryTests: XCTestCase {
         return manager
     }
 
+    func testInternetOffKeepsControlsButRejectsProxyAndStaleCallbacks() throws {
+        let manager = try makeManager()
+        let keepAlive = WearSysProxyManager.makeKeepAliveService()
+        manager.seedActiveBleStateForTesting(psm: 192, keepAliveService: keepAlive)
+        manager.onBleQueue {
+            var published = 0
+            var removed: [CBL2CAPPSM] = []
+            manager.l2cap.publishL2capForTesting = { published += 1 }
+            manager.l2cap.unpublishL2capForTesting = { removed.append($0) }
+            manager.gatt.proxyConfigWriteForTesting = { _, _ in XCTFail("no proxy configuration while off") }
+            manager.setDiagnostic(BridgeDiagnosticMapper.diagnostic(for: .l2capChannelClosed))
+            XCTAssertTrue(manager.proxyInternetEnabled) // Existing installs default to the full bridge.
+            manager.applyProxyInternetEnabled(false)
+            XCTAssertTrue(manager.shouldRun)
+            XCTAssertFalse(manager.isStoppedByUser)
+            XCTAssertTrue(manager.keepAlive.keepAliveService === keepAlive)
+            XCTAssertTrue(manager.keepAlive.isKeepAliveServiceAdded)
+            XCTAssertNil(manager.currentDiagnostic)
+            #if os(iOS)
+            XCTAssertTrue(manager.featureChannel.canUseLink())
+            #endif
+            manager.l2cap.publishL2CAP()
+            manager.gatt.sendProxyConfigIfReady()
+            manager.gatt.sendProxyConfig()
+            manager.gatt.retryProxyConfigOnBleQueue()
+            manager.simulateL2capCloseForTesting(aclConnected: true)
+            manager.simulateL2capPublicationForTesting(psm: 193)
+            XCTAssertEqual(manager.l2cap.disposition(for: 192), .reject)
+            XCTAssertEqual(manager.l2cap.disposition(for: 193), .reject)
+            XCTAssertEqual(removed, [192, 193])
+            XCTAssertEqual(published, 0)
+            XCTAssertNil(manager.l2cap.pathMonitor)
+            XCTAssertNil(manager.gatt.l2capRetryTimer)
+            XCTAssertNil(manager.currentDiagnostic)
+
+            manager.gatt.proxyConfigWriteForTesting = nil
+            manager.applyProxyInternetEnabled(true)
+            XCTAssertEqual(published, 1)
+            manager.simulateL2capPublicationForTesting(psm: 194)
+            XCTAssertEqual(manager.l2cap.disposition(for: 194), .accept)
+            XCTAssertTrue(manager.keepAlive.keepAliveService === keepAlive)
+        }
+    }
+
+    func testOffOnDuringOutstandingPublishDropsOldListenerAndDoesNotOverlap() throws {
+        let manager = try makeManager()
+        manager.onBleQueue {
+            var count = 0
+            var removed: [CBL2CAPPSM] = []
+            manager.l2cap.publishL2capForTesting = { count += 1 }
+            manager.l2cap.unpublishL2capForTesting = { removed.append($0) }
+            manager.l2cap.publishL2CAP()
+            manager.applyProxyInternetEnabled(false)
+            manager.applyProxyInternetEnabled(true)
+            XCTAssertEqual(count, 1)
+            manager.simulateL2capPublicationForTesting(psm: 200)
+            XCTAssertEqual(removed, [200])
+            XCTAssertEqual(count, 2)
+            XCTAssertEqual(manager.l2cap.disposition(for: 200), .reject)
+            manager.simulateL2capPublicationForTesting(psm: 201)
+            XCTAssertEqual(manager.l2cap.disposition(for: 201), .accept)
+        }
+    }
+
+    func testInternetPreferenceAfterStopDoesNotStartBridgeAndRestoresOnLaunch() throws {
+        let manager = try makeManager()
+        manager.stop()
+        manager.setProxyInternetEnabled(false)
+        manager.onBleQueue {
+            XCTAssertFalse(manager.shouldRun)
+            XCTAssertTrue(manager.isStoppedByUser)
+            XCTAssertFalse(manager.proxyInternetEnabled)
+            let restored = WearSysProxyManager(userDefaults: manager.userDefaults,
+                onStateChange: { _, _, _ in }, onMetrics: { _, _, _, _ in }, onLog: { _ in })
+            XCTAssertFalse(restored.proxyInternetEnabled)
+            XCTAssertFalse(restored.shouldRun)
+            var count = 0
+            manager.l2cap.publishL2capForTesting = { count += 1 }
+            manager.applyProxyInternetEnabled(true)
+            XCTAssertEqual(count, 0)
+            XCTAssertFalse(manager.shouldRun)
+        }
+    }
+
     func testProxyConfigReadyWithNoPSMPublishesOnce() throws {
         let manager = try makeManager()
         manager.onBleQueue {

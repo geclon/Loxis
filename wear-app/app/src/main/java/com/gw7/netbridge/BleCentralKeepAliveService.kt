@@ -15,6 +15,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -65,6 +66,18 @@ class BleCentralKeepAliveService : Service() {
                             ACTION_HFP_AUDIO_STATE ->
                                 hfpCalls.onHfpClientProfileEvent(intent)
                             else -> {
+                                if (intent.action == BluetoothDevice.ACTION_BOND_STATE_CHANGED) {
+                                    @Suppress("DEPRECATION")
+                                    intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)?.let {
+                                        gattSession.phoneBattery.onBondStateChanged(it)
+                                        if (intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR) ==
+                                            BluetoothDevice.BOND_NONE
+                                        ) {
+                                            batteryServer.forget(it)
+                                            com.gw7.netbridge.ancs.WearNotificationHistory.forget(context, it.address)
+                                        }
+                                    }
+                                }
                                 hfpCalls.onHfpBluetoothDeviceEvent(intent)
                                 if (intent.getIntExtra(BluetoothDevice.EXTRA_TRANSPORT, BluetoothDevice.TRANSPORT_AUTO) ==
                                     BluetoothDevice.TRANSPORT_LE
@@ -138,12 +151,26 @@ class BleCentralKeepAliveService : Service() {
     internal val featureClients: KeepAliveFeatureClientsBridge = createFeatureClients()
 
     internal val hfpCalls: HfpCallCoordinator = createHfpCalls(::takePendingWatchDial)
+    internal val batteryServer by lazy { WatchBatteryServer(applicationContext) }
+    private var batteryPercent: Int? = null
 
     internal val screenPowerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
             val action = intent?.action ?: return
             runOnMain {
                 if (destroyed) return@runOnMain
+                if (action == Intent.ACTION_BATTERY_CHANGED) {
+                    val percent = watchBatteryPercent(
+                        intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
+                        intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                    ) ?: return@runOnMain
+                    if (percent != batteryPercent) {
+                        batteryPercent = percent
+                        batteryServer.update(percent)
+                        hfpCalls.onWatchBattery(percent)
+                    }
+                    return@runOnMain
+                }
                 handleScreenPowerBroadcast(context, action)
             }
         }
@@ -188,13 +215,15 @@ class BleCentralKeepAliveService : Service() {
         }
 
         val action = intent?.action
-        val forceReconnect = action == ACTION_RECONNECT
+        val forceReconnect = action == ACTION_RECONNECT ||
+            (action == ACTION_SYSPROXY_RECOVER && ProxyPsmSignal.usesSettingsOnPlatform())
         mainHandler.post {
             if (!destroyed) {
                 hfpCalls.refreshSettings()
                 ClassicIphoneLocator.startPassiveCarKitSdp(this)
                 if (action == ACTION_HFP_RECONNECT) hfpCalls.onManualReconnect()
                 bleConnector.connectToCompanion(forceReconnect = forceReconnect)
+                sysProxyRecovery.scheduleAtBootIfNeeded()
                 when (action) {
                     ACTION_RECONNECT ->
                         sysProxyRecovery.schedule(0L, "manual_ble_reconnect")
@@ -208,6 +237,7 @@ class BleCentralKeepAliveService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        batteryServer.destroy()
         linkMonitor.stop()
         featureClients.unbind()
         // Cancel contact work and release wake locks before HFP unregisters its observers.
@@ -422,6 +452,11 @@ class BleCentralKeepAliveService : Service() {
         fun requestPhoneWiFiDropWake(): Boolean = liveService?.gattSession?.requestPhoneWiFiDropWake() ?: false
 
         fun recoverSysProxy(context: Context): Boolean {
+            // Re-subscribe to KeepAlive so the iPhone delivers ProxyConfig again.
+            if (ProxyPsmSignal.usesSettingsOnPlatform()) {
+                return hasBluetoothConnectPermission(context) &&
+                    startServiceWithAction(context, ACTION_SYSPROXY_RECOVER)
+            }
             val service = liveService
             if (service != null) {
                 service.runOnMain {

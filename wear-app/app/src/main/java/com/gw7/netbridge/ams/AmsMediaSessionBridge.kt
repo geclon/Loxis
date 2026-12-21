@@ -32,6 +32,7 @@ import android.widget.RemoteViews
 import com.gw7.netbridge.BleCentralKeepAliveService
 import com.gw7.netbridge.LinkPowerReason
 import com.gw7.netbridge.ancs.AncsAppIconStore
+import com.gw7.netbridge.media.MediaControlsRouter
 import com.gw7.netbridge.R
 import kotlin.math.abs
 
@@ -40,6 +41,7 @@ internal class AmsMediaSessionBridge(
     private val coverArt: CoverArtEngine = CoverArtEngine(context),
     private val client: AmsClient? = null,
     private val appIconStore: AncsAppIconStore? = null,
+    private val buildMediaControlsIntent: () -> Intent = { MediaControlsRouter.buildLaunchIntent(context) },
     private val onCommand: (Int) -> Unit
 ) {
     private data class Metadata(
@@ -99,12 +101,19 @@ internal class AmsMediaSessionBridge(
     private var lastPlaybackPresentation: PlaybackPresentation? = null
     private var lastCustomActionIds = emptyList<String>()
     private var lastMetadata: Metadata? = null
-    private var sessionAppIconUri: Uri? = null
+    private enum class IconLookup { IDLE, LOADING, READY, RETRYABLE }
+    private var iconLookup = IconLookup.IDLE
+    private var iconTimedRetryUsed = false
+    private var iconWakeRetryUsed = false
+    private var pendingIconRetry: Runnable? = null
     private var lastPublishedBitmap: Bitmap? = null
     @Volatile private var artworkRequest: ArtworkRequest? = null
     @Volatile private var inFlightArtworkRequest: ArtworkRequest? = null
     private var artwork: Bitmap? = null
     private var artworkIsReal = false
+    private var artworkTimedRetryUsed = false
+    private var artworkWakeRetryUsed = false
+    private var pendingArtworkRetry: Runnable? = null
     private val pendingClear = Runnable { clearOnMain() }
     private val fallbackCache = object : LinkedHashMap<String, Bitmap>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean = size > 8
@@ -116,13 +125,13 @@ internal class AmsMediaSessionBridge(
     }
 
     private val callback = object : MediaSession.Callback() {
-        override fun onPlay() = sendPlayPause(AmsRemoteCommandId.PLAY)
-        override fun onPause() = sendPlayPause(AmsRemoteCommandId.PAUSE)
-        override fun onStop() = onPause()
-        override fun onSkipToNext() = onCommand(AmsRemoteCommandId.NEXT_TRACK)
-        override fun onSkipToPrevious() = onCommand(AmsRemoteCommandId.PREVIOUS_TRACK)
-        override fun onFastForward() = skipRelative(1)
-        override fun onRewind() = skipRelative(-1)
+        override fun onPlay() = play()
+        override fun onPause() = pause()
+        override fun onStop() = pause()
+        override fun onSkipToNext() = skipNext()
+        override fun onSkipToPrevious() = skipPrevious()
+        override fun onFastForward() = seekRelative(10)
+        override fun onRewind() = seekRelative(-10)
 
         override fun onSeekTo(pos: Long) {
             if (client?.seekToDebugPosition(pos) == true) return
@@ -130,21 +139,10 @@ internal class AmsMediaSessionBridge(
                 val age = (SystemClock.elapsedRealtime() - track.playbackInfoUpdatedAtRealtimeMs).coerceAtLeast(0)
                 (age * track.playbackRate).toLong()
             } else 0L
-            skipRelative(pos.compareTo(track.elapsedMs + elapsed))
+            seekRelative(pos.compareTo(track.elapsedMs + elapsed) * 10)
         }
 
-        override fun onSkipToQueueItem(id: Long) {
-            if (queue.rows.none { it.id == id }) return
-            if (client != null) {
-                client.skipToQueueItem(id)
-                return
-            }
-            val from = queue.rows.indexOfFirst { it.id == queue.activeId }
-            val to = queue.rows.indexOfFirst { it.id == id }
-            if (from == -1 || from == to) return
-            val command = if (to > from) AmsRemoteCommandId.NEXT_TRACK else AmsRemoteCommandId.PREVIOUS_TRACK
-            repeat(abs(to - from)) { onCommand(command) }
-        }
+        override fun onSkipToQueueItem(id: Long) = skipToQueueItem(id)
 
         override fun onSetRating(rating: Rating) {
             if (rating.ratingStyle == Rating.RATING_HEART && rating.isRated && rating.hasHeart() != track.liked) {
@@ -153,33 +151,11 @@ internal class AmsMediaSessionBridge(
         }
 
         override fun onCustomAction(action: String, extras: Bundle?) {
-            when {
-                action == ACTION_LIKE && canToggleLike() -> {
-                    if (client != null) client.toggleLike() else {
-                        val command = when {
-                            track.liked && supports(AmsRemoteCommandId.DISLIKE_TRACK) -> AmsRemoteCommandId.DISLIKE_TRACK
-                            supports(AmsRemoteCommandId.LIKE_TRACK) -> AmsRemoteCommandId.LIKE_TRACK
-                            else -> AmsRemoteCommandId.DISLIKE_TRACK
-                        }
-                        onCommand(command)
-                        track = track.copy(liked = !track.liked)
-                    }
-                }
-                action == ACTION_SHUFFLE && supports(AmsRemoteCommandId.ADVANCE_SHUFFLE_MODE) -> {
-                    if (client != null) client.toggleShuffle() else {
-                        onCommand(AmsRemoteCommandId.ADVANCE_SHUFFLE_MODE)
-                        track = track.copy(shuffleMode = AmsShuffleMode.entries[(track.shuffleMode.ordinal + 1) % 3])
-                    }
-                }
-                action == ACTION_REPEAT && supports(AmsRemoteCommandId.ADVANCE_REPEAT_MODE) -> {
-                    if (client != null) client.toggleRepeat() else {
-                        onCommand(AmsRemoteCommandId.ADVANCE_REPEAT_MODE)
-                        track = track.copy(repeatMode = AmsRepeatMode.entries[(track.repeatMode.ordinal + 1) % 3])
-                    }
-                }
-                else -> return
+            when (action) {
+                ACTION_LIKE -> toggleLike()
+                ACTION_SHUFFLE -> toggleShuffle()
+                ACTION_REPEAT -> toggleRepeat()
             }
-            if (client == null) mediaSession?.takeIf { it.isActive }?.let(::publishPlaybackState)
         }
     }
 
@@ -191,8 +167,8 @@ internal class AmsMediaSessionBridge(
         isDebug: Boolean = false,
         localMode: Boolean = false
     ) = runOnMain {
-        val hasMedia = trackState.hasTrack || trackState.isPlaying || trackState.supportedCommands.isNotEmpty() ||
-            trackState.queueCount > 0 || !queueItems.isNullOrEmpty()
+        // Remote command capabilities and queue count may outlive the player.
+        val hasMedia = trackState.hasTrack || trackState.isPlaying || !queueItems.isNullOrEmpty()
         if (!hasMedia || (track.hasTrack && !trackState.hasTrack)) {
             scheduleClearOnMain()
             return@runOnMain
@@ -222,7 +198,7 @@ internal class AmsMediaSessionBridge(
         this.localMode = localMode
         val session = mediaSession ?: createSession(newBranding, initialVolume)
         if (branding != newBranding) {
-            sessionAppIconUri = null
+            resetAppIconLookup()
             session.setExtras(buildExtras(newBranding))
             branding = newBranding
         }
@@ -253,6 +229,7 @@ internal class AmsMediaSessionBridge(
             newBranding.packageName == "com.google.android.youtube"
         )
         if (artworkRequest != request) {
+            resetArtworkRetries()
             val cached = coverArt.cachedArtwork(track.artist, track.album, track.title)
             val inFlight = inFlightArtworkRequest
             artworkRequest = request
@@ -277,7 +254,7 @@ internal class AmsMediaSessionBridge(
         // Publish metadata and notification before session activation so controllers read complete state immediately.
         publishMetadataAndNotification(session)
         if (!session.isActive) session.isActive = true
-        LivePhoneBridgeRegistry.publish(this, track, initialVolume, localMode)
+        publishLiveState(initialVolume)
         if (fetchCoverArt && artworkIsReal && (queueChanged || loadedFromCache)) prefetchNextArtwork()
     }
 
@@ -297,10 +274,12 @@ internal class AmsMediaSessionBridge(
             (rawPrefix.length >= 12 && next.rawTitle.startsWith(rawPrefix, ignoreCase = true))
     }
 
-    private fun scheduleArtworkLookup(request: ArtworkRequest, trackState: AmsTrackState) {
+    private fun scheduleArtworkLookup(request: ArtworkRequest, trackState: AmsTrackState, retry: Boolean = false) {
         // AMS delivers the artist, album and title in separate notifications.
         mainHandler.postDelayed({
-            if (artworkRequest !== request) return@postDelayed
+            if (artworkRequest !== request || (artworkIsReal && retry) || inFlightArtworkRequest === request) {
+                return@postDelayed
+            }
             inFlightArtworkRequest = request
             val isCancelled = {
                 val current = artworkRequest
@@ -319,10 +298,21 @@ internal class AmsMediaSessionBridge(
                         val current = artworkRequest
                         if (current != null && current.rawTitle != request.rawTitle) {
                             scheduleArtworkLookup(current, track)
+                        } else if (current != null && current.allowNetwork && !artworkTimedRetryUsed &&
+                            coverArt.hadTransientFailure(request.key)
+                        ) {
+                            artworkTimedRetryUsed = true
+                            val task = Runnable {
+                                pendingArtworkRetry = null
+                                scheduleArtworkLookup(current, track, retry = true)
+                            }
+                            pendingArtworkRetry = task
+                            mainHandler.postDelayed(task, ARTWORK_RETRY_DELAY_MS)
                         }
                     }
                 },
-                youtubeFirst = request.youtubeFirst
+                youtubeFirst = request.youtubeFirst,
+                retryTransientFailure = retry
             ) { resultKey, bitmap ->
                 val current = artworkRequest ?: return@fetchCoverArtAsync
                 if (isCancelled()) return@fetchCoverArtAsync
@@ -334,12 +324,33 @@ internal class AmsMediaSessionBridge(
                 artwork = bitmap
                 artworkIsReal = true
                 publishMetadataAndNotification(activeSession)
+                publishLiveState()
                 if (current.allowNetwork) prefetchNextArtwork()
             }
         }, ARTWORK_LOOKUP_DELAY_MS)
     }
 
     fun clear() = runOnMain { scheduleClearOnMain() }
+
+    fun onScreenAwake() = runOnMain {
+        val session = mediaSession ?: return@runOnMain
+        if (!session.isActive) return@runOnMain
+        artworkRequest?.let { request ->
+            if (!artworkIsReal && request.allowNetwork && inFlightArtworkRequest == null &&
+                !artworkWakeRetryUsed && coverArt.hadTransientFailure(request.key)
+            ) {
+                artworkWakeRetryUsed = true
+                scheduleArtworkLookup(request, track, retry = true)
+            }
+        }
+        branding?.let { source ->
+            if (iconLookup == IconLookup.RETRYABLE && !iconWakeRetryUsed) {
+                iconWakeRetryUsed = true
+                updateSessionAppIcon(session, source, retry = true)
+            }
+        }
+        refreshNowBar()
+    }
 
     fun refreshNowBar() = runOnMain {
         val source = branding ?: return@runOnMain
@@ -359,6 +370,7 @@ internal class AmsMediaSessionBridge(
                 artwork = bitmap
                 artworkIsReal = true
                 publishMetadataAndNotification(session)
+                publishLiveState()
             }
         }
     }
@@ -368,6 +380,7 @@ internal class AmsMediaSessionBridge(
         LivePhoneBridgeRegistry.clear(this)
         releaseSession()
         artworkRequest = null
+        resetArtworkRetries()
         inFlightArtworkRequest?.let { coverArt.cancelLookup(it.key) }
         inFlightArtworkRequest = null
         artwork = null
@@ -388,7 +401,7 @@ internal class AmsMediaSessionBridge(
         mediaSession = null
         volumeProvider = null
         branding = null
-        sessionAppIconUri = null
+        resetAppIconLookup()
         lastPlaybackPresentation = null
         lastMetadata = null
         lastPublishedBitmap = null
@@ -469,22 +482,55 @@ internal class AmsMediaSessionBridge(
         branding?.let { postNowBar(it, publishedArtwork, artworkIsReal) }
     }
 
-    private fun updateSessionAppIcon(session: MediaSession, source: IosAppBranding) {
+    private fun updateSessionAppIcon(session: MediaSession, source: IosAppBranding, retry: Boolean = false) {
         val store = appIconStore ?: return
-        if (sessionAppIconUri != null || source.iosBundleId.isBlank()) return
-        store.fetchIconAsync(source.iosBundleId) {
-            if (mediaSession !== session || branding != source || sessionAppIconUri != null) {
+        if (source.iosBundleId.isBlank()) return
+        if (retry && iconLookup != IconLookup.RETRYABLE) return
+        if (!retry && iconLookup != IconLookup.IDLE) return
+        iconLookup = IconLookup.LOADING
+        store.fetchIconAsync(source.iosBundleId, retryTransientFailure = retry) { bitmap, transientFailure ->
+            if (mediaSession !== session || branding != source) {
                 return@fetchIconAsync
             }
+            iconLookup = when {
+                bitmap != null -> IconLookup.READY
+                transientFailure -> IconLookup.RETRYABLE
+                else -> IconLookup.IDLE
+            }
+            if (transientFailure && !iconTimedRetryUsed) {
+                iconTimedRetryUsed = true
+                val task = Runnable {
+                    pendingIconRetry = null
+                    updateSessionAppIcon(session, source, retry = true)
+                }
+                pendingIconRetry = task
+                mainHandler.postDelayed(task, ARTWORK_RETRY_DELAY_MS)
+            }
+            if (bitmap == null) return@fetchIconAsync
             store.cachedIconUri(source.iosBundleId)?.let { uri ->
                 runCatching {
                     context.grantUriPermission(MEDIA_CONTROLLER_PACKAGE, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }.onFailure { Log.w(TAG, "Could not grant Samsung MediaController access to the app icon", it) }
-                sessionAppIconUri = uri
                 session.setExtras(buildExtras(source, uri))
             }
             refreshNowBar()
+            publishLiveState()
         }
+    }
+
+    private fun resetAppIconLookup() {
+        iconLookup = IconLookup.IDLE
+        iconTimedRetryUsed = false
+        iconWakeRetryUsed = false
+        pendingIconRetry?.let(mainHandler::removeCallbacks)
+        pendingIconRetry = null
+    }
+
+    private fun resetArtworkRetries() {
+        artworkTimedRetryUsed = false
+        artworkWakeRetryUsed = false
+        pendingArtworkRetry?.let(mainHandler::removeCallbacks)
+        pendingArtworkRetry = null
     }
 
     private fun buildQueue(items: List<AmsClient.DebugQueueEntry>?): QueueState {
@@ -665,14 +711,112 @@ internal class AmsMediaSessionBridge(
     private fun canToggleLike(): Boolean =
         supports(AmsRemoteCommandId.LIKE_TRACK) || supports(AmsRemoteCommandId.DISLIKE_TRACK)
 
-    private fun skipRelative(direction: Int) {
-        if (direction == 0) return
-        if (client != null) {
-            client.seekRelative(direction * 10)
+    internal fun play() = runOnMain { sendPlayPause(AmsRemoteCommandId.PLAY) }
+
+    internal fun pause() = runOnMain { sendPlayPause(AmsRemoteCommandId.PAUSE) }
+
+    internal fun togglePlayPause() = runOnMain {
+        if (supports(AmsRemoteCommandId.TOGGLE_PLAY_PAUSE)) {
+            onCommand(AmsRemoteCommandId.TOGGLE_PLAY_PAUSE)
         } else {
-            val command = if (direction > 0) AmsRemoteCommandId.SKIP_FORWARD else AmsRemoteCommandId.SKIP_BACKWARD
+            sendPlayPause(if (track.isPlaying) AmsRemoteCommandId.PAUSE else AmsRemoteCommandId.PLAY)
+        }
+    }
+
+    internal fun skipNext() = runOnMain { onCommand(AmsRemoteCommandId.NEXT_TRACK) }
+
+    internal fun skipPrevious() = runOnMain { onCommand(AmsRemoteCommandId.PREVIOUS_TRACK) }
+
+    internal fun seekRelative(deltaSeconds: Int) = runOnMain {
+        if (deltaSeconds == 0) return@runOnMain
+        if (client != null) {
+            client.seekRelative(deltaSeconds)
+        } else {
+            val command = if (deltaSeconds > 0) AmsRemoteCommandId.SKIP_FORWARD else AmsRemoteCommandId.SKIP_BACKWARD
             if (supports(command)) onCommand(command)
         }
+    }
+
+    internal fun toggleLike() = runOnMain {
+        if (!canToggleLike()) return@runOnMain
+        if (client != null) {
+            client.toggleLike()
+            return@runOnMain
+        }
+        val command = when {
+            track.liked && supports(AmsRemoteCommandId.DISLIKE_TRACK) -> AmsRemoteCommandId.DISLIKE_TRACK
+            supports(AmsRemoteCommandId.LIKE_TRACK) -> AmsRemoteCommandId.LIKE_TRACK
+            else -> AmsRemoteCommandId.DISLIKE_TRACK
+        }
+        onCommand(command)
+        track = track.copy(liked = !track.liked)
+        mediaSession?.takeIf { it.isActive }?.let(::publishPlaybackState)
+        publishLiveState()
+    }
+
+    internal fun toggleShuffle() = runOnMain {
+        if (!supports(AmsRemoteCommandId.ADVANCE_SHUFFLE_MODE)) return@runOnMain
+        if (client != null) {
+            client.toggleShuffle()
+            return@runOnMain
+        }
+        onCommand(AmsRemoteCommandId.ADVANCE_SHUFFLE_MODE)
+        track = track.copy(shuffleMode = AmsShuffleMode.entries[(track.shuffleMode.ordinal + 1) % 3])
+        mediaSession?.takeIf { it.isActive }?.let(::publishPlaybackState)
+        publishLiveState()
+    }
+
+    internal fun toggleRepeat() = runOnMain {
+        if (!supports(AmsRemoteCommandId.ADVANCE_REPEAT_MODE)) return@runOnMain
+        if (client != null) {
+            client.toggleRepeat()
+            return@runOnMain
+        }
+        onCommand(AmsRemoteCommandId.ADVANCE_REPEAT_MODE)
+        track = track.copy(repeatMode = AmsRepeatMode.entries[(track.repeatMode.ordinal + 1) % 3])
+        mediaSession?.takeIf { it.isActive }?.let(::publishPlaybackState)
+        publishLiveState()
+    }
+
+    internal fun skipToQueueItem(id: Long) = runOnMain {
+        if (queue.rows.none { it.id == id }) return@runOnMain
+        if (client != null) {
+            client.skipToQueueItem(id)
+            return@runOnMain
+        }
+        val from = queue.rows.indexOfFirst { it.id == queue.activeId }
+        val to = queue.rows.indexOfFirst { it.id == id }
+        if (from == -1 || from == to) return@runOnMain
+        val command = if (to > from) AmsRemoteCommandId.NEXT_TRACK else AmsRemoteCommandId.PREVIOUS_TRACK
+        repeat(abs(to - from)) { onCommand(command) }
+    }
+
+    private fun currentVolumeStep(): Int =
+        volumeProvider?.currentVolume ?: track.volumeFraction?.let { volumeFractionToStep(it) } ?: 8
+
+    private fun publishLiveState(volumeStep: Int = currentVolumeStep()) {
+        val currentSource = branding
+        val currentArtwork = artwork
+        val palette = if (currentArtwork != null && currentSource != null) {
+            extractNowBarPalette(currentArtwork, artworkIsReal, currentSource)
+        } else null
+        val cachedAppIcon = currentSource?.iosBundleId?.takeIf { it.isNotBlank() }?.let {
+            appIconStore?.getCachedIcon(it)
+        }
+        LivePhoneBridgeRegistry.publish(
+            owner = this,
+            track = track,
+            volumeStep = volumeStep,
+            localMode = localMode,
+            artwork = currentArtwork,
+            artworkIsReal = artworkIsReal,
+            appIcon = cachedAppIcon,
+            branding = currentSource,
+            paletteStart = palette?.first,
+            paletteEnd = palette?.second,
+            queue = queue.rows,
+            activeQueueItemId = queue.activeId
+        )
     }
 
     private fun sendPlayPause(command: Int) {
@@ -698,7 +842,7 @@ internal class AmsMediaSessionBridge(
             val command = if (delta > 0) AmsRemoteCommandId.VOLUME_UP else AmsRemoteCommandId.VOLUME_DOWN
             repeat(abs(delta.toLong()).coerceAtMost(4).toInt()) { onCommand(command) }
             provider.setCurrentVolume((provider.currentVolume.toLong() + delta).coerceIn(1L, 15L).toInt())
-            LivePhoneBridgeRegistry.publish(this, track, provider.currentVolume, localMode)
+            publishLiveState(provider.currentVolume)
         }
     }
 
@@ -718,7 +862,7 @@ internal class AmsMediaSessionBridge(
         if (client != null) client.reportCompanionVolume(step)
         else {
             volumeProvider?.setCurrentVolume(step)
-            LivePhoneBridgeRegistry.publish(this, track, step, localMode)
+            publishLiveState(step)
         }
     }
 
@@ -873,8 +1017,7 @@ internal class AmsMediaSessionBridge(
     private fun mediaControlsIntent(): PendingIntent = PendingIntent.getActivity(
         context,
         NOW_BAR_NOTIFICATION_ID,
-        Intent("com.google.android.wearable.action.MEDIA_CONTROLS")
-            .setPackage("com.samsung.android.mediacontroller"),
+        buildMediaControlsIntent(),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 
@@ -908,7 +1051,9 @@ internal class AmsMediaSessionBridge(
     private fun clearOnMain() {
         track = AmsTrackState()
         cancelNowBar()
+        resetAppIconLookup()
         artworkRequest = null
+        resetArtworkRetries()
         inFlightArtworkRequest?.let { coverArt.cancelLookup(it.key) }
         inFlightArtworkRequest = null
         artwork = null
@@ -954,6 +1099,7 @@ internal class AmsMediaSessionBridge(
         private const val MAX_VOLUME = 16
         private const val MAX_QUEUE_ROWS = 200
         private const val ARTWORK_LOOKUP_DELAY_MS = 15L
+        private const val ARTWORK_RETRY_DELAY_MS = 15_000L
         private const val CLEAR_DEBOUNCE_MS = 3_000L
     }
 }

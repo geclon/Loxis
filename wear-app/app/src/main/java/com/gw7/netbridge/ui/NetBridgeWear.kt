@@ -38,6 +38,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -58,6 +60,7 @@ import androidx.wear.compose.material.Text
 import androidx.wear.compose.material.TimeText
 import androidx.wear.compose.material.ToggleChip
 import androidx.wear.compose.material.ToggleChipDefaults
+import com.gw7.netbridge.R
 
 internal val bridgeColors = Colors(
     primary = Color(0xFF8DE8CF),
@@ -121,14 +124,27 @@ internal fun WatchHeading(title: String, pageTitle: Boolean = false) {
 }
 
 @Composable
-internal fun WatchDetail(text: String, centered: Boolean = false) {
-    Text(
-        text,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp),
-        textAlign = if (centered) TextAlign.Center else TextAlign.Start,
-        style = MaterialTheme.typography.caption1,
-        color = MaterialTheme.colors.onSurfaceVariant
-    )
+internal fun WatchDetail(text: String, centered: Boolean = false, charging: Boolean = false) {
+    val modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp)
+    val color = MaterialTheme.colors.onSurfaceVariant
+    if (charging) {
+        Row(
+            modifier,
+            horizontalArrangement = if (centered) Arrangement.Center else Arrangement.Start,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text, style = MaterialTheme.typography.caption1, color = color)
+            WatchChargingIcon(color)
+        }
+    } else {
+        Text(
+            text,
+            modifier = modifier,
+            textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+            style = MaterialTheme.typography.caption1,
+            color = color
+        )
+    }
 }
 
 @Composable
@@ -153,6 +169,7 @@ internal fun WatchAction(
     glyph: WatchGlyph? = null,
     enabled: Boolean = true,
     primary: Boolean = false,
+    detailCharging: Boolean = false,
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colors
@@ -171,7 +188,7 @@ internal fun WatchAction(
         if (glyph != null) {
             CompositionLocalProvider(LocalContentColor provides tint) { WatchIcon(glyph) }
         }
-        WatchControlText(label, detail, Modifier.weight(1f), tint)
+        WatchControlText(label, detail, Modifier.weight(1f), tint, detailCharging)
     }
 }
 
@@ -197,13 +214,37 @@ internal fun WatchSwitch(label: String, checked: Boolean, detail: String? = null
 }
 
 @Composable
-private fun WatchControlText(label: String, detail: String?, modifier: Modifier, color: Color) {
+private fun WatchControlText(
+    label: String,
+    detail: String?,
+    modifier: Modifier,
+    color: Color,
+    detailCharging: Boolean = false
+) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, style = MaterialTheme.typography.button, fontWeight = FontWeight.Medium, color = color)
         if (detail != null) {
-            Text(detail, style = MaterialTheme.typography.caption2, color = color.copy(alpha = color.alpha * .76f))
+            val detailColor = color.copy(alpha = color.alpha * .76f)
+            if (detailCharging) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(detail, style = MaterialTheme.typography.caption2, color = detailColor)
+                    WatchChargingIcon(detailColor)
+                }
+            } else {
+                Text(detail, style = MaterialTheme.typography.caption2, color = detailColor)
+            }
         }
     }
+}
+
+@Composable
+private fun WatchChargingIcon(tint: Color) {
+    Icon(
+        painter = painterResource(R.drawable.ic_battery_charging),
+        contentDescription = stringResource(R.string.wear_iphone_battery_charging),
+        modifier = Modifier.padding(start = 3.dp).size(13.dp),
+        tint = tint
+    )
 }
 
 @Composable
@@ -272,7 +313,8 @@ internal enum class LinkTone { Idle, Joining, Ready, Attention }
 
 @Composable
 internal fun WatchConnectionStatus(title: String, status: String, tone: LinkTone, detail: String? = null,
-                                   wifi: Boolean = false, channelClosed: Boolean = false) {
+                                   wifi: Boolean = false, channelClosed: Boolean = false,
+                                   phoneBattery: String? = null, phoneCharging: Boolean = false) {
     val color by animateColorAsState(
         targetValue = when (tone) {
             LinkTone.Ready -> MaterialTheme.colors.primary
@@ -324,6 +366,13 @@ internal fun WatchConnectionStatus(title: String, status: String, tone: LinkTone
         if (detail != null) {
             Text(detail, textAlign = TextAlign.Center, color = MaterialTheme.colors.onSurfaceVariant,
                 style = MaterialTheme.typography.caption1, fontSize = 13.sp)
+        }
+        if (phoneBattery != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val tint = MaterialTheme.colors.onSurfaceVariant
+                Text(phoneBattery, color = tint, style = MaterialTheme.typography.caption1, fontSize = 13.sp)
+                if (phoneCharging) WatchChargingIcon(tint)
+            }
         }
     }
 }

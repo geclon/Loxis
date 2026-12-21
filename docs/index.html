@@ -5,7 +5,7 @@
   <meta name="google-site-verification" content="alZMtDs9AyzJSvOt5fnIJRigpursKoY4sEDh_JsQT1g" />
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Loxis — Galaxy Watch for iPhone | Free Wear OS companion</title>
-  <meta name="description" content="Use a Samsung Galaxy Watch with your iPhone. Reply to supported iMessages, control music and get online over Bluetooth. Download the free Loxis beta for iOS and Wear OS.">
+  <meta name="description" content="Use a Samsung Galaxy Watch with your iPhone. Reply to supported iMessages, control music and get online over Bluetooth. Get Loxis Beta 3 for iOS and Wear OS. Install from Windows, macOS or Linux.">
   <link rel="canonical" href="https://geclon.github.io/Loxis/">
   <link rel="icon" type="image/png" href="icon.png">
   <link rel="apple-touch-icon" href="icon.png">
@@ -26,9 +26,9 @@
     "@context":"https://schema.org","@type":"SoftwareApplication","name":"Loxis",
     "url":"https://geclon.github.io/Loxis/","image":"https://geclon.github.io/Loxis/loxis.png","applicationCategory":"UtilitiesApplication",
     "screenshot":["https://geclon.github.io/Loxis/screens/iphone.webp","https://geclon.github.io/Loxis/screens/watch.png"],
-    "operatingSystem":["iOS 16 or later","Wear OS"],"softwareVersion":"1.0.0-beta.2",
+    "operatingSystem":["iOS 16 or later","Wear OS"],"softwareVersion":"1.0.0-beta.3",
     "description":"Open-source companion for Samsung Galaxy Watch and iPhone.",
-    "license":"https://github.com/geclon/Loxis/blob/main/LICENSE","downloadUrl":"https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.2",
+    "license":"https://github.com/geclon/Loxis/blob/main/LICENSE","downloadUrl":"https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.3",
     "offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}
   }
   </script>
@@ -49,7 +49,7 @@
   <main id="main">
     <section class="hero wrap" aria-labelledby="title">
       <div class="copy">
-        <a class="release" href="https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.2">Free &amp; open source &nbsp;·&nbsp; Beta 2</a>
+        <a class="release" href="https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.3">Free &amp; open source &nbsp;·&nbsp; Beta 3</a>
         <h1 id="title">Galaxy Watch<br>with iPhone</h1>
         <p>Take calls, reply to supported iMessages and use your iPhone’s internet connection on your Samsung Galaxy Watch.</p>
         <div class="actions">
@@ -67,7 +67,7 @@
         <article>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 0 1-8 8c-1.4 0-2.6-.3-3.7-.8L3 21l1.8-5.1A8.3 8.3 0 1 1 20 12Z"/><path d="M8.5 10h7m-7 4h4"/></svg>
           <h3>Messages</h3>
-          <p>Read iPhone notifications on your wrist. If an iMessage shows a Reply button, you can answer right there.</p>
+          <p>Filter iPhone alerts by app or category. ANCS updates arrive quietly. Reply to supported iMessages or enable a 48-hour history of app names and times on the watch.</p>
         </article>
         <article>
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
@@ -82,7 +82,17 @@
         <article>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V5l11-2v12M9 9l11-2"/><ellipse cx="6" cy="17.5" rx="3" ry="2.5"/><ellipse cx="17" cy="15.5" rx="3" ry="2.5"/></svg>
           <h3>Music controls</h3>
-          <p>Start a song on your iPhone. Skip tracks, pause or adjust the volume in the watch’s usual player.</p>
+          <p>Start a song on your iPhone. Use the new round Wear OS player to change volume, pause and skip tracks.</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="18" height="12" rx="3"/><path d="M23 10v4M6 10v4m4-4v4m4-4v4"/></svg>
+          <h3>Battery on both devices</h3>
+          <p>Check the other device’s charge and set alerts on either one. See your watch battery in a Live Activity and in Dynamic Island on supported iPhones.</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15-6l3 3M21 4v5h-5M21 12a9 9 0 0 1-15 6l-3-3M3 20v-5h5"/></svg>
+          <h3>Faster reconnection</h3>
+          <p>Local watch controls and BLE internet recover independently. The Bridge screen shows which connection is ready, so you know when you can use Find or Shortcuts again.</p>
         </article>
       </div>
       <div class="demo">
@@ -98,31 +108,35 @@
             <img src="screens/share.webp" width="1400" height="1480" loading="lazy" alt="Browse watch storage on iPhone and send clipboard text from Galaxy Watch">
           </a>
           <h3>Files and clipboard</h3>
-          <p>Send photos and files with L Drop over Wi-Fi or Bluetooth. Copy a link on one device and paste it on the other.</p>
+          <p>L Drop can switch from Bluetooth to Wi-Fi. Manage watch files, apps and APKs with L Drive, or send clipboard text manually over BLE in either direction.</p>
         </article>
       </div>
     </section>
     <section class="paper" id="setup" aria-labelledby="setupheading">
       <div class="wrap columns">
         <div>
-          <div class="kicker">Setup &nbsp; / &nbsp; Beta 2</div>
+          <div class="kicker">Setup &nbsp; / &nbsp; Beta 3</div>
           <h2 id="setupheading">Get Loxis</h2>
-          <p>Start with a watch you’ve already set up. Keep your apps and settings. Pair the watch in <strong>Settings → Bluetooth</strong> on your iPhone before installing Loxis.</p>
+          <p>Three steps: add Loxis to SideStore, run the watch installer, and turn on <strong>Share System Notifications</strong> + <strong>Sync Contacts</strong> under iPhone <strong>Settings → Bluetooth → ⓘ</strong>.</p>
           <a class="guide" href="https://github.com/geclon/Loxis/blob/main/INSTALL.md">Step-by-step guide <svg aria-hidden="true"><use href="#up"/></svg></a>
         </div>
         <div class="downloads">
           <article>
             <h3>01 &nbsp; iPhone</h3>
-            <p>On iOS 16 or later, save the IPA to Files. Open SideStore inside LiveContainer and tap <strong>My Apps → +</strong>.</p>
-            <a class="file" href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.2/Loxis.ipa"><svg aria-hidden="true"><use href="#down"/></svg>Loxis.ipa</a>
+            <p>On iOS 16 or later, add Loxis to <strong>SideStore</strong> in one tap for standard <code>Loxis.ipa</code> (1 extension, 2 App IDs) and automatic in-app updates.</p>
+            <a class="file" href="sidestore://source?url=https://geclon.github.io/Loxis/sidestore.json"><svg aria-hidden="true"><use href="#up"/></svg>Add to SideStore</a>
+            <p class="small">Manual download: <a href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa">Loxis.ipa</a> · Source URL: <a href="https://geclon.github.io/Loxis/sidestore.json">sidestore.json</a>.</p>
+            <p class="small">Only use LiveContainer if all 3 active slots on your free Apple ID are full. Optional: <a href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Drive-SideStore.ipa">Loxis-Drive-SideStore.ipa</a> adds L Drive in Files and Share Sheet (3 extensions, 4 App IDs).</p>
           </article>
           <article>
             <h3>02 &nbsp; Galaxy Watch</h3>
-            <p>On a Windows PC, extract the ZIP and run <strong>setup-watch.bat</strong>. Check the <a href="https://github.com/geclon/Loxis/blob/main/INSTALL.md#watch">permissions</a> before choosing Update, Basic, Full or Repair.</p>
-            <a class="file" href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.2/Loxis-Watch.zip"><svg aria-hidden="true"><use href="#down"/></svg>Loxis-Watch.zip</a>
+            <p>Extract the ZIP and run <strong>setup-watch.bat</strong> (Windows) or <strong>bash setup-watch.sh</strong> (macOS/Linux, PowerShell 7.4+). Setup downloads ADB, checks your companion before first install (Android 16/17), and on Windows finds the watch over Wi-Fi (mDNS) automatically.</p>
+            <a class="file" href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Watch.zip"><svg aria-hidden="true"><use href="#down"/></svg>Loxis-Watch.zip</a>
+            <p class="small">Confirm removal only for a recognized old Android device. Setup verifies pairings after reboot.</p>
+            <p class="small">Already using L Drive? Get the same <a href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-WearOS.apk">Loxis-WearOS.apk</a> for a watch update.</p>
           </article>
           <p class="small">Open Loxis on both devices and <a href="https://github.com/geclon/Loxis/blob/main/INSTALL.md#connect">start the bridge</a>.</p>
-          <p class="small"><a href="https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.2">Release notes</a> &nbsp; · &nbsp; <a href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.2/SHA256SUMS.txt">SHA-256 checksums</a></p>
+          <p class="small"><a href="https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.3">Release notes</a> &nbsp; · &nbsp; <a href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/SHA256SUMS.txt">SHA256SUMS.txt</a></p>
         </div>
       </div>
     </section>
@@ -132,10 +146,11 @@
         <a class="guide" href="https://github.com/geclon/Loxis/discussions/2">How did setup go? <svg aria-hidden="true"><use href="#up"/></svg></a>
       </div>
       <div>
-        <details><summary>Will my Galaxy Watch work?</summary><p>I’ve tested the beta on a Galaxy Watch7 with Wear OS 6 and One UI Watch 8. Other models are unconfirmed. If you try one, <a href="https://github.com/geclon/Loxis/discussions/2">share your results</a>.</p></details>
+        <details><summary>Will my Galaxy Watch work?</summary><p>The maintainer and community tested Galaxy Watch7 (SM-L300, Wear OS 6 / One UI Watch 8). On Galaxy Watch Ultra 2 (SM-L715F, Android 17), the community confirmed Bluetooth internet, notifications, contacts, L Drop and two-way Find. Beta 3 includes Android 17 SysProxy and Apple Watch compatibility fixes. <a href="https://github.com/geclon/Loxis/blob/main/COMPATIBILITY.md#tested-devices">See device reports</a>. If you try one, <a href="https://github.com/geclon/Loxis/discussions/2">share your results</a>.</p></details>
         <details><summary>Can I use a brand-new watch?</summary><p>Complete the watch’s initial setup before installing Loxis. You may need an Android phone for that step. If you can already open apps on your watch, keep it as it is.</p></details>
-        <details><summary>Do I need to keep using the PC?</summary><p>You need Windows to install or update the watch app. For daily use, keep Bluetooth on and leave Loxis running in the background on your iPhone. Refresh the iPhone app in SideStore before its signing expires.</p></details>
+        <details><summary>Do I need to keep using a computer?</summary><p>Use Windows, macOS or Linux for first setup or repair. Once L Drive is working, you can also update the watch from your iPhone. For daily use, keep Bluetooth on and leave Loxis running in the background on your iPhone. Refresh the iPhone app in SideStore before its signing expires.</p></details>
         <details><summary>What happens if I walk out of range?</summary><p>Loxis tries to reconnect when you return. Internet access can come back first. In testing, Find and Shortcuts sometimes took about a minute to recover. <a href="https://github.com/geclon/Loxis/blob/main/INSTALL.md#get-help">Connection help</a></p></details>
+        <details><summary>Does Beta 3 sync with Apple Health?</summary><p>Steps, heart rate and sleep do not sync to Apple Health in Beta 3.</p></details>
         <details><summary>What data does Loxis use?</summary><p>You choose which permissions to grant. Full setup can access contacts, call history and files. Artwork and icon lookups can send track or app details to external services. Use a trusted network for Wi-Fi transfers. <a href="https://github.com/geclon/Loxis/blob/main/PRIVACY.md">Read the privacy guide</a></p></details>
       </div>
     </section>

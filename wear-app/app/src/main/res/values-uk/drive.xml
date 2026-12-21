@@ -1,0 +1,26 @@
+<resources>
+    <string name="drive_install_confirm">Торкніться, щоб перевірити встановлення APK.</string>
+    <string name="drive_uninstall_confirm">Торкніться, щоб перевірити видалення застосунку.</string>
+    <string name="drive_storage">Пам’ять годинника</string>
+    <string name="drive_free">Вільно %1$s</string>
+    <string name="drive_folder">Нова папка</string>
+    <string name="drive_file">Новий файл</string>
+    <string name="drive_open">Відкрити</string>
+    <string name="drive_copy">Копіювати</string>
+    <string name="drive_move">Перемістити</string>
+    <string name="drive_extract">Розпакувати ZIP</string>
+    <string name="drive_here">Вибрати цю папку</string>
+    <string name="drive_rename">Перейменувати</string>
+    <string name="drive_trash">Кошик</string>
+    <string name="drive_remove">До кошика</string>
+    <string name="drive_purge">Видалити назавжди</string>
+    <string name="drive_restore">Відновити</string>
+    <string name="drive_install">Встановити APK</string>
+    <string name="drive_failed">Не вдалося виконати дію.</string>
+    <string name="drive_unsupported">Немає програми для цього файлу.</string>
+    <string name="drive_empty">Порожня папка</string>
+    <string name="drive_busy">Виконується…</string>
+    <string name="drive_up">На рівень вище</string>
+    <string name="drive_incompatible">Несумісний APK</string>
+    <string name="drive_conflict">Таке ім’я вже існує.</string>
+</resources>

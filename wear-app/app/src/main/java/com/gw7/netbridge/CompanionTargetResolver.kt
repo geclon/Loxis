@@ -1,5 +1,12 @@
 package com.gw7.netbridge
 
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothDevice
+import com.gw7.netbridge.ams.AmsProtocol
+import com.gw7.netbridge.ancs.AncsProtocol
+import java.util.UUID
+
 enum class CompanionMacSource {
     COMPANION_ADDRESS,
     BONDED_DEVICE,
@@ -28,36 +35,72 @@ object CompanionTargetResolver {
         return upper
     }
 
-    /**
-     * Resolves the iPhone target MAC in priority order:
-     * 1. `companion_address` from `Settings.Global` if valid and `paired_device_os_type == 2` (iOS).
-     * 2. Fallback to bonded devices: matching `companion_address` if present, else first valid bonded MAC.
-     */
+    private val appleServices = setOf(
+        AncsProtocol.SERVICE_UUID, AmsProtocol.SERVICE_UUID,
+        UUID.fromString("00000000-deca-fade-deca-deafdecacafe")
+    )
+    private val headsetServices = setOf(
+        UUID.fromString("0000110b-0000-1000-8000-00805f9b34fb"), // A2DP sink
+        UUID.fromString("0000111e-0000-1000-8000-00805f9b34fb")  // HFP hands-free unit
+    )
+
+    data class Candidate(
+        val address: String,
+        val deviceClass: Int? = null,
+        val services: List<UUID> = emptyList(),
+        val name: String? = null,
+        val activeBleLink: Boolean = false
+    ) {
+        // BluetoothClass.deviceClass already strips the service bits from e.g. 0x7A020C.
+        private val major = deviceClass?.and(0x1f00)
+        val audio = major == BluetoothClass.Device.Major.AUDIO_VIDEO ||
+            (major != BluetoothClass.Device.Major.PHONE && services.any { it in headsetServices })
+        val phoneScore = when {
+            services.any { it in appleServices } -> 3
+            name.orEmpty().contains("iPhone", ignoreCase = true) -> 2
+            major == BluetoothClass.Device.Major.PHONE -> 1
+            else -> 0
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    internal fun describe(device: BluetoothDevice) = Candidate(
+        device.address, device.bluetoothClass?.deviceClass, device.uuids.orEmpty().map { it.uuid }, device.name
+    )
+
+    // Prefer phone identity before activity, then use the configured address to break ties.
     fun resolveTarget(
         companionAddressRaw: String?,
         pairedDeviceOsType: Int?,
-        bondedMacs: Iterable<String?>
+        candidates: Iterable<Candidate>
     ): CompanionTarget? {
         val companionMac = normalizeValidMac(companionAddressRaw)
-        if (companionMac != null && pairedDeviceOsType == WearSysProxySettingsEnforcer.PAIRED_OS_TYPE_IOS) {
+        val valid = candidates.mapNotNull { device ->
+            normalizeValidMac(device.address)?.let { it to device }
+        }.toMap()
+        if (companionMac != null && pairedDeviceOsType == WearSysProxySettingsEnforcer.PAIRED_OS_TYPE_IOS &&
+            valid[companionMac]?.audio != true
+        ) {
             return CompanionTarget(companionMac, CompanionMacSource.COMPANION_ADDRESS)
         }
 
-        val validBonded = bondedMacs.mapNotNull { normalizeValidMac(it) }
-        if (validBonded.isEmpty()) return null
-
-        if (companionMac != null && validBonded.contains(companionMac)) {
-            return CompanionTarget(companionMac, CompanionMacSource.BONDED_DEVICE)
-        }
-        return CompanionTarget(validBonded.first(), CompanionMacSource.BONDED_DEVICE)
+        val eligible = valid.entries.filter { !it.value.audio }
+        val rank = compareBy<Map.Entry<String, Candidate>>(
+            { it.value.phoneScore },
+            { it.value.activeBleLink },
+            { it.key == companionMac }
+        )
+        val best = eligible.maxWithOrNull(rank) ?: return null
+        val match = eligible.singleOrNull { rank.compare(it, best) == 0 } ?: return null
+        return CompanionTarget(match.key, CompanionMacSource.BONDED_DEVICE)
     }
 
     internal fun resolveTarget(
         store: GlobalSettingsStore,
-        bondedMacs: Iterable<String?>
+        candidates: Iterable<Candidate>
     ): CompanionTarget? {
         val companionRaw = WearSysProxySettingsEnforcer.readCompanionAddressRaw(store)
         val osType = WearSysProxySettingsEnforcer.readPairedDeviceOsType(store)
-        return resolveTarget(companionRaw, osType, bondedMacs)
+        return resolveTarget(companionRaw, osType, candidates)
     }
 }

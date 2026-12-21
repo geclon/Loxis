@@ -146,6 +146,7 @@ public struct WiFiDropChunkAck: Codable, Sendable {
     public let isComplete: Bool
     public var verifiedSha256: String? = nil
     public var savedFileName: String? = nil
+    public var savedPath: String? = nil
     public var error: String? = nil
 }
 

@@ -40,6 +40,8 @@ import com.gw7.netbridge.diagnostics.SysProxyDiagnosticReason
 import com.gw7.netbridge.diagnostics.WearAccessibilityDiagnostics
 import com.gw7.netbridge.diagnostics.WearDiagnostics
 import com.gw7.netbridge.feature.FeatureToolsActivity
+import com.gw7.netbridge.feature.FeatureSuite
+import com.gw7.netbridge.battery.BatteryAlertsActivity
 import com.gw7.netbridge.feature.FindPhoneActivity
 import com.gw7.netbridge.hfp.HfpAutoConnectState
 import com.gw7.netbridge.hfp.HfpAutoConnectStateStore
@@ -69,6 +71,7 @@ class MainActivity : ComponentActivity() {
     private var ancsEnabled by mutableStateOf(true)
     private val ancsClient by lazy { AncsClient.get(this) }
     private var amsEnabled by mutableStateOf(true)
+    private var batteryAlertsEnabled by mutableStateOf(true)
     private val amsClient by lazy { AmsClient.get(this) }
     private var hfpEnabled by mutableStateOf(true)
     private var hfpAutoTurboEnabled by mutableStateOf(true)
@@ -104,6 +107,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         ancsEnabled = AncsClient.isEnabled(this)
         amsEnabled = AmsClient.isEnabled(this)
+        batteryAlertsEnabled = FeatureSuite.get(this).batteryAlerts.enabled
         hfpEnabled = BleCentralKeepAliveService.isHfpAutoConnectEnabled(this)
         hfpAutoTurboEnabled = BleCentralKeepAliveService.isHfpAutoTurboEnabled(this)
         refreshAndApplySysProxySettings()
@@ -114,6 +118,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        batteryAlertsEnabled = FeatureSuite.get(this).batteryAlerts.enabled
+        FeatureSuite.get(this).requestPhoneBatteryRefresh()
         hfpAutoTurboEnabled = BleCentralKeepAliveService.isHfpAutoTurboEnabled(this)
         refreshAndApplySysProxySettings()
         ensureCentralKeepAliveStarted(userRequestedReconnect = false, requestPermissionIfMissing = false)
@@ -181,7 +187,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun needsNotificationPermission(): Boolean =
-        (ancsEnabled || amsEnabled) && !AncsNotificationPoster.canPostNotifications(this)
+        (ancsEnabled || amsEnabled || batteryAlertsEnabled) && !AncsNotificationPoster.canPostNotifications(this)
 
     private fun requestNotificationPermission() {
         if (needsNotificationPermission()) {
@@ -242,6 +248,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         val centralSnap by BleCentralKeepAliveState.snapshot.collectAsState()
+        val suite = FeatureSuite.get(this)
+        val phoneBattery by suite.phoneBattery.collectAsState()
+        val phoneBatteryCharging by suite.phoneBatteryCharging.collectAsState()
         val hfpSnap by HfpAutoConnectStateStore.snapshot.collectAsState()
         val ancsState by ancsClient.state.collectAsState()
         val ancsClientReason by ancsClient.diagnosticReason.collectAsState()
@@ -335,9 +344,12 @@ class MainActivity : ComponentActivity() {
                     centralSnap.state == BleCentralRoleState.CONNECTED_FALLBACK -> bleDiagText
                     else -> null
                 }
+                val phoneLevel = phoneBattery?.let { stringResource(R.string.wear_iphone_battery, it) }
                 WatchConnectionStatus(
                     "Loxis", stringResource(link.title), link.tone, detail,
-                    channelClosed = link.channelClosed && !checking && !sysProxyNetworkPresent
+                    channelClosed = link.channelClosed && !checking && !sysProxyNetworkPresent,
+                    phoneBattery = phoneLevel,
+                    phoneCharging = phoneBatteryCharging
                 )
             }
             if (sysProxyReason == SysProxyDiagnosticReason.MISSING_WRITE_SECURE_SETTINGS ||
@@ -361,6 +373,11 @@ class MainActivity : ComponentActivity() {
             item("find-iphone") {
                 WatchAction(stringResource(R.string.feature_find_phone), glyph = WatchGlyph.FindPhone) {
                     startActivity(Intent(this@MainActivity, FindPhoneActivity::class.java))
+                }
+            }
+            item("drive") {
+                WatchAction("L Drive", glyph = WatchGlyph.Files) {
+                    startActivity(Intent(this@MainActivity, com.gw7.netbridge.wifidrop.WatchDriveActivity::class.java))
                 }
             }
             item("files") {
@@ -391,6 +408,11 @@ class MainActivity : ComponentActivity() {
                     if (enabled) requestNotificationPermission()
                 }
             }
+            item("notification-history") {
+                WatchAction(stringResource(R.string.nh_title)) {
+                    startActivity(Intent(this@MainActivity, com.gw7.netbridge.ancs.NotificationHistoryActivity::class.java))
+                }
+            }
             item("ams") {
                 WatchSwitch(stringResource(R.string.wear_ams), amsEnabled, amsText) { enabled ->
                     amsEnabled = enabled
@@ -398,7 +420,14 @@ class MainActivity : ComponentActivity() {
                     if (enabled) requestNotificationPermission()
                 }
             }
-            if ((ancsEnabled || amsEnabled) && !hasPostNotifications) {
+            item("iphone-battery") {
+                WatchAction(stringResource(R.string.iphone_battery),
+                    detail = phoneBattery?.let { "$it%" } ?: stringResource(R.string.feature_unavailable),
+                    detailCharging = phoneBattery != null && phoneBatteryCharging) {
+                    startActivity(Intent(this@MainActivity, BatteryAlertsActivity::class.java))
+                }
+            }
+            if ((ancsEnabled || amsEnabled || batteryAlertsEnabled) && !hasPostNotifications) {
                 item("notifications-permission") {
                     WatchAction(stringResource(R.string.wear_grant_notifications)) {
                         requestNotificationPermission()

@@ -19,6 +19,7 @@ import com.gw7.netbridge.BleCentralKeepAliveService.Companion.MTU_NEGOTIATION_TI
 import com.gw7.netbridge.BleCentralKeepAliveService.Companion.TAG
 import com.gw7.netbridge.BleCentralKeepAliveService.Companion.TARGET_MTU_BYTES
 import com.gw7.netbridge.feature.FeatureChannel
+import com.gw7.netbridge.feature.FeatureSuite
 import com.gw7.netbridge.wifidrop.WifiDropBleSignal
 import com.gw7.netbridge.wifidrop.WifiDropService
 
@@ -26,6 +27,22 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
     internal val keepAliveRead = GattReadDeadline<BluetoothGatt>(
         postDelayed = { task, delayMs -> host.mainHandler.postDelayed(task, delayMs) },
         remove = { task -> host.mainHandler.removeCallbacks(task) }
+    )
+    internal val phoneBattery = PhoneBatteryGattSource(
+        handler = host.mainHandler,
+        activeGatt = { if (host.destroyed) null else host.bleConnector.activeGatt },
+        canStartGattOp = {
+            !host.featureClients.isDiscoveryDeferred && !host.featureClients.blocksKeepAlive &&
+                host.powerLink.isPowerIdleForWakeLock() && canWriteFeatureChannel()
+        },
+        updateLevel = { FeatureSuite.get(host).updatePhoneBatteryFromGatt(it) },
+        onOpFinished = {
+            resumeDeferredDiscoveryOrSetup()
+            host.featureClients.keepAliveFinished()
+        },
+        isInteractive = host::isInteractive,
+        attTimeoutMs = 4_000L,
+        maxDeferrals = 30
     )
 
     internal var discoverRetryRunnable: Runnable? = null
@@ -49,7 +66,8 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
     internal var initialSetupReadTimeoutCount: Int = 0
     internal fun canStartMediaRouteGattOp(): Boolean =
         keepAliveRead.canStart && !host.intervalProber.probeInProgress && !host.powerLink.isWriting &&
-            !host.featureClients.blocksKeepAlive && pendingKeepAliveCccdDescriptor == null && !discoveryInFlightForGatt
+            !host.featureClients.blocksKeepAlive && !phoneBattery.isBusy &&
+            pendingKeepAliveCccdDescriptor == null && !discoveryInFlightForGatt
 
     internal fun canWriteFeatureChannel(): Boolean =
         keepAliveSubscribedForGatt && !discoveryInFlightForGatt &&
@@ -57,7 +75,7 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
             pendingKeepAliveCccdDescriptor == null && cccdRetryRunnable == null &&
             keepAliveRead.canStart && !awaitingInitialSetupReadForGatt &&
             pendingKeepAliveSetupRead == null && !host.intervalProber.probeInProgress && !host.intervalProber.pendingProbeOnFinish &&
-            !host.powerLink.isWriting && !host.mediaRoute.isBusy
+            !host.powerLink.isWriting && !host.mediaRoute.isBusy && !phoneBattery.isBusy
 
     internal fun resumeDeferredDiscoveryOrSetup() {
         val gatt = host.bleConnector.activeGatt ?: return
@@ -71,6 +89,7 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
         host.powerLink.flushPendingKeepAliveIntervalWrite(gatt)
         host.intervalProber.resumeDeferredProbe()
         if (host.mediaRoute.hasLink) host.mediaRoute.schedulePump()
+        phoneBattery.onGattIdle()
     }
 
     internal var pendingKeepAliveCccdDescriptor: BluetoothGattDescriptor? = null
@@ -100,9 +119,36 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
     private var abandonedReadDrainRunnable: Runnable? = null
     private var stableStreakRunnable: Runnable? = null
     private var mtuFallbackRunnable: Runnable? = null
+    private var wakeRediscoveryAttempted = false
+
+    internal var systemServicesOnly = false
+
+    @SuppressLint("MissingPermission")
+    internal fun isBondedPeer(gatt: BluetoothGatt): Boolean =
+        runCatching { gatt.device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
+
+    fun resumeAfterWake(gatt: BluetoothGatt) {
+        if (!keepAliveSubscribedForGatt) {
+            // After the finite retry window, recheck the parked link once per wake,
+            // without disconnecting ANCS or AMS or starting another retry burst.
+            if (systemServicesOnly && isBondedPeer(gatt)) startServiceDiscovery(gatt)
+            return
+        }
+        val features = host.featureClients.featureChannel
+        val missingKnownFeature = host.linkMonitor.connectedAt != null && !features.hasEndpointFor(gatt)
+        if (!wakeRediscoveryAttempted && canWriteFeatureChannel() &&
+            (!keepAliveSubscribedViaCccdForGatt || missingKnownFeature)
+        ) {
+            wakeRediscoveryAttempted = true
+            onServiceChanged(gatt)
+        } else {
+            features.resumeAfterWake()
+        }
+    }
 
     fun canStartProbeRead() = !awaitingInitialSetupReadForGatt && !host.mediaRoute.isBusy &&
-        !host.featureClients.blocksKeepAlive && keepAliveRead.canStart && !host.powerLink.isWriting &&
+        !host.featureClients.blocksKeepAlive && !phoneBattery.isBusy &&
+        keepAliveRead.canStart && !host.powerLink.isWriting &&
         pendingKeepAliveCccdDescriptor == null && cccdRetryRunnable == null && !discoveryInFlightForGatt
 
     fun abandonLegacyRead(gatt: BluetoothGatt, probeInProgress: Boolean) {
@@ -250,6 +296,7 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
         val charUuid = characteristic?.uuid
         host.mainHandler.post {
             if (host.destroyed || gatt !== host.bleConnector.activeGatt) return@post
+            if (phoneBattery.onDescriptorWrite(gatt, descriptor, status)) return@post
             if (descriptorUuid == CCCD_UUID && charUuid == FeatureChannel.OUTPUT) {
                 host.featureClients.descriptorWritten(gatt, descriptor, status)
                 return@post
@@ -306,6 +353,7 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
     }
 
     internal fun resetLinkTuning() {
+        phoneBattery.clear()
         cancelMtuFallback()
         host.featureClients.cancelFallback()
         host.powerLink.powerGovernor.onDisconnected()
@@ -313,6 +361,8 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
         host.powerLink.rediscoverAfterIntervalWrite = false
         negotiatedMtuForGatt = 23
         discoveryStartedForGatt = false
+        systemServicesOnly = false
+        wakeRediscoveryAttempted = false
         probeRediscoveryTriggeredForGatt = false
         gattCacheRefreshedForGatt = false
         postRefreshDiscoveryAllowedAtMs = 0L
@@ -383,12 +433,14 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
             readKeepAliveCharacteristic(gatt, characteristic)
         }
         host.featureClients.afterInitialKeepAlive(gatt, negotiatedMtuForGatt)
+        phoneBattery.prepare(gatt)
 
         stableStreakRunnable?.let { host.mainHandler.removeCallbacks(it) }
         val settled = Runnable {
             stableStreakRunnable = null
             if (!host.destroyed && gatt === host.bleConnector.activeGatt && keepAliveSubscribedForGatt) {
                 host.stateMachine.onConnectionSettled()
+                phoneBattery.prepare(gatt)
             }
         }
         stableStreakRunnable = settled
@@ -407,7 +459,9 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
     ) {
         if (host.destroyed || gatt !== host.bleConnector.activeGatt) return
         pendingKeepAliveSetupRead = characteristic
-        if (!keepAliveRead.canStart || host.powerLink.isWriting || host.mediaRoute.isBusy || host.featureClients.blocksKeepAlive) return
+        if (!keepAliveRead.canStart || host.powerLink.isWriting || host.mediaRoute.isBusy ||
+            host.featureClients.blocksKeepAlive || phoneBattery.isBusy
+        ) return
         pendingKeepAliveSetupRead = null
         val readStarted = try {
             @Suppress("DEPRECATION")
@@ -454,6 +508,7 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
         val charUuid = characteristic.uuid
         host.mainHandler.post {
             if (host.destroyed || gatt !== host.bleConnector.activeGatt) return@post
+            if (phoneBattery.onCharacteristicRead(gatt, characteristic, valueCopy, status)) return@post
             if (host.mediaRoute.onCharacteristicRead(gatt, characteristic, valueCopy, status)) return@post
             if (charUuid != KEEPALIVE_CHAR_UUID) return@post
             val accepted = keepAliveRead.acceptCallback(gatt)
@@ -530,12 +585,20 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
         val charUuid = characteristic.uuid
         host.mainHandler.post {
             if (host.destroyed || gatt !== host.bleConnector.activeGatt) return@post
+            if (phoneBattery.onCharacteristicChanged(gatt, characteristic, payloadBytes)) return@post
             if (charUuid == FeatureChannel.OUTPUT) {
                 host.featureClients.characteristicChanged(characteristic, payloadBytes)
                 return@post
             }
             if (host.mediaRoute.onCharacteristicChanged(characteristic, payloadBytes)) return@post
             if (charUuid != KEEPALIVE_CHAR_UUID) return@post
+
+            if (ProxyPsmSignal.hasPrefix(payloadBytes)) {
+                if (characteristic.service?.uuid == KEEPALIVE_SERVICE_UUID) {
+                    ProxyPsmSignal.receive(host, gatt.device, payloadBytes)
+                }
+                return@post
+            }
 
             if (WifiDropBleSignal.hasPrefix(payloadBytes)) {
                 WifiDropBleSignal.parseBleWake(payloadBytes)?.let { wake ->
@@ -631,6 +694,7 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
             keepAliveSubscribedForGatt = false
             keepAliveSubscribedViaCccdForGatt = false
             discoverRetryCount = 0
+            phoneBattery.invalidate()
             host.mediaRoute.clear()
             startServiceDiscovery(gatt)
             return

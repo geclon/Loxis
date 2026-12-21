@@ -19,6 +19,7 @@ public struct WatchContactsStatus: Decodable, Equatable, Sendable {
 }
 
 public struct WatchFSInfo: Decodable, Sendable {
+    public let driveDeviceId: String?
     public let `protocol`: String
     public let deviceName: String
     public let chunkSize: Int
@@ -59,6 +60,7 @@ public struct WatchFSListResponse: Decodable, Sendable {
 public struct WatchFSRenameResponse: Decodable, Sendable {
     public let path: String
     public let name: String
+    public let skipped: Bool?
 }
 
 public struct WatchFSItem: Decodable, Identifiable, Sendable {
@@ -121,10 +123,13 @@ public final class WatchURLSessionTransport: NSObject, WatchHttpTransport, URLSe
 
     public override init() {
         let config = URLSessionConfiguration.ephemeral
+        // Watch file traffic is local; a queue explicitly selected as Wi-Fi must not
+        // consume a cellular route if the local network changes mid-transfer.
+        config.allowsCellularAccess = false
         config.waitsForConnectivity = false
         config.httpMaximumConnectionsPerHost = 4
         config.timeoutIntervalForRequest = 20
-        config.timeoutIntervalForResource = 60
+        config.timeoutIntervalForResource = 180
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         session = URLSession(configuration: config)
         super.init()
@@ -153,6 +158,10 @@ public actor WatchFileManagerClient {
     private let transport: any WatchHttpTransport
     private let maxChunkSize: Int
     private var token: String?
+    func hasAuthenticatedSession() -> Bool { token?.isEmpty == false }
+    #if DRIVE_EXTENSIONS
+    func driveSessionToken() -> String? { token }
+    #endif
     private var activeUploads: Set<String> = []
 
     public init(baseURL: URL, token: String? = nil, transport: any WatchHttpTransport = WatchURLSessionTransport(),
@@ -366,6 +375,22 @@ public actor WatchFileManagerClient {
         return try decode(WatchFSRenameResponse.self, data)
     }
 
+    public enum DestinationAction: String, Sendable {
+        case move, extract, copy
+    }
+
+    @discardableResult
+    public func perform(_ action: DestinationAction, path: String, destinationDir: String,
+                        conflict: WatchDriveConflict = .fail, entries: [String]? = nil) async throws -> WatchFSRenameResponse {
+        var body: [String: Any] = ["path": path, "destinationDir": destinationDir]
+        if conflict != .fail { body["conflict"] = conflict.rawValue }
+        if let entries {
+            guard action == .extract, !entries.isEmpty else { throw WatchFSError.invalidLocalFile }
+            body["entries"] = entries
+        }
+        return try await drivePost("fs/" + action.rawValue, body)
+    }
+
     public func deleteItem(path: String) async throws {
         let (_, response) = try await send("DELETE", "fs/item", query: ["path": path])
         try requireSuccess(response)
@@ -375,6 +400,57 @@ public actor WatchFileManagerClient {
         let (_, response) = try await send("POST", "fs/open", json: ["path": path])
         try requireSuccess(response)
     }
+
+    private static let maximumTextBytes = 128 * 1024
+
+    public func readTextFile(path: String) async throws -> (text: String, sha256: String) {
+        let meta = try await fetchMetadata(path: path)
+        guard meta.path == path, meta.chunkSize > 0, WiFiDropCrypto.isValidSha256Hex(meta.sha256) else {
+            throw WatchFSError.invalidResponse
+        }
+        guard meta.totalSize <= UInt64(Self.maximumTextBytes) else { throw WatchFSError.http(413) }
+        let hash = meta.sha256.lowercased()
+        var bytes = Data()
+        bytes.reserveCapacity(Int(meta.totalSize))
+        while UInt64(bytes.count) < meta.totalSize {
+            let offset = UInt64(bytes.count)
+            let length = min(Int(meta.totalSize - offset), meta.chunkSize, maxChunkSize)
+            bytes.append(try await fetchDownloadChunk(path: path, offset: offset, length: length,
+                                                      total: meta.totalSize, hash: hash))
+        }
+        guard WiFiDropCrypto.sha256Hex(of: bytes) == hash else { throw WatchFSError.fileChecksumMismatch }
+        let text = String(decoding: bytes, as: UTF8.self)
+        guard text.utf8.elementsEqual(bytes), !bytes.contains(0) else { throw WatchFSError.http(422) }
+        return (text, hash)
+    }
+
+    public func replaceTextFile(path: String, text: String, expectedSHA256: String) async throws {
+        guard text.utf8.count <= Self.maximumTextBytes else { throw WatchFSError.http(413) }
+        let bytes = Data(text.utf8)
+        guard !bytes.contains(0) else { throw WatchFSError.http(422) }
+        guard WiFiDropCrypto.isValidSha256Hex(expectedSHA256) else { throw WatchFSError.invalidLocalFile }
+        let hash = WiFiDropCrypto.sha256Hex(of: bytes)
+        let (data, response) = try await send("PUT", "fs/text", query: ["path": path], body: bytes, headers: [
+            "Content-Type": "text/plain; charset=utf-8",
+            "X-Loxis-Original-Sha256": expectedSHA256.lowercased(),
+            "X-Transfer-File-Sha256": hash
+        ])
+        try requireSuccess(response)
+        guard try decode(TextWriteResponse.self, data).sha256.lowercased() == hash else {
+            throw WatchFSError.fileChecksumMismatch
+        }
+    }
+
+    public func requestLoxisUpdate(path: String) async throws {
+        let (data, response) = try await send("POST", "fs/loxis-update", json: ["path": path])
+        try requireSuccess(response)
+        guard try decode(UpdateRequestResponse.self, data).pendingConfirmation else {
+            throw WatchFSError.invalidResponse
+        }
+    }
+
+    private struct TextWriteResponse: Decodable { let sha256: String }
+    private struct UpdateRequestResponse: Decodable { let pendingConfirmation: Bool }
 
     private struct DownloadResume: Codable, Equatable {
         let path: String
@@ -471,6 +547,7 @@ public actor WatchFileManagerClient {
     }
 
     private struct UploadInit: Decodable {
+        let savedPath: String?
         let transferId: String
         let nextOffset: UInt64
         let totalSize: UInt64
@@ -484,6 +561,12 @@ public actor WatchFileManagerClient {
 
     public func uploadFileResumable(fileURL: URL, dirPath: String, fileName: String, transferId: String,
                                     onProgress: @Sendable (WatchFSTransferUpdate) async -> Void = { _ in }) async throws {
+        _ = try await uploadWithReceipt(fileURL: fileURL, dirPath: dirPath, fileName: fileName,
+                                        transferId: transferId, onProgress: onProgress)
+    }
+
+    func uploadWithReceipt(fileURL: URL, dirPath: String, fileName: String, transferId: String,
+                           onProgress: @Sendable (WatchFSTransferUpdate) async -> Void) async throws -> String? {
         guard activeUploads.insert(transferId).inserted else { throw WatchFSError.transferInProgress }
         defer { activeUploads.remove(transferId) }
         let size = try localFileSize(fileURL)
@@ -502,7 +585,7 @@ public actor WatchFileManagerClient {
             if let verified = initial.verifiedSha256 {
                 guard verified.lowercased() == hash else { throw WatchFSError.fileChecksumMismatch }
                 await onProgress(.init(bytesTransferred: size, totalSize: size, isVerified: true))
-                return
+                return initial.savedPath
             }
         }
 
@@ -510,6 +593,7 @@ public actor WatchFileManagerClient {
         defer { try? handle.close() }
         var consecutiveConflicts = 0
         while true {
+            try Task.checkCancellation()
             let length = Int(min(size - offset, UInt64(min(initial.chunkSize, maxChunkSize))))
             try handle.seek(toOffset: offset)
             let chunk = length == 0 ? Data() : (try handle.read(upToCount: length) ?? Data())
@@ -531,7 +615,7 @@ public actor WatchFileManagerClient {
                     throw WatchFSError.fileChecksumMismatch
                 }
                 await onProgress(.init(bytesTransferred: size, totalSize: size, isVerified: true))
-                return
+                return ack.savedPath
             }
             guard !chunk.isEmpty, ack.nextOffset == offset + UInt64(chunk.count) else { throw WatchFSError.invalidResponse }
             offset = ack.nextOffset
@@ -613,16 +697,16 @@ public actor WatchFileManagerClient {
         }
     }
 
-    private func get<T: Decodable>(_ type: T.Type, _ route: String, query: [String: String] = [:],
+    func get<T: Decodable>(_ type: T.Type, _ route: String, query: [String: String] = [:],
                                    authenticated: Bool = true) async throws -> T {
         let (data, response) = try await send("GET", route, query: query, authenticated: authenticated)
         try requireSuccess(response)
         return try decode(type, data)
     }
 
-    private func send(_ method: String, _ route: String, query: [String: String] = [:], authenticated: Bool = true,
+    func send(_ method: String, _ route: String, query: [String: String] = [:], authenticated: Bool = true,
                       json: [String: Any]? = nil, body: Data? = nil,
-                      headers: [String: String] = [:]) async throws -> (Data, HTTPURLResponse) {
+                      headers: [String: String] = [:], timeout: TimeInterval? = nil) async throws -> (Data, HTTPURLResponse) {
         try Task.checkCancellation()
         guard var url = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
               url.scheme == "http" || url.scheme == "https", url.host != nil,
@@ -637,6 +721,7 @@ public actor WatchFileManagerClient {
         guard let requestURL = url.url else { throw WatchFSError.invalidEndpoint }
         var request = URLRequest(url: requestURL)
         request.httpMethod = method
+        if let timeout { request.timeoutInterval = timeout }
         if authenticated, let token {
             guard Self.isValidToken(token) else { throw WatchFSError.unauthorized }
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -653,7 +738,7 @@ public actor WatchFileManagerClient {
         return response
     }
 
-    private func requireSuccess(_ response: HTTPURLResponse) throws {
+    func requireSuccess(_ response: HTTPURLResponse) throws {
         switch response.statusCode {
         case 200..<300: return
         case 401: throw WatchFSError.unauthorized
@@ -661,7 +746,7 @@ public actor WatchFileManagerClient {
         }
     }
 
-    private func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
+    func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
         do { return try JSONDecoder().decode(type, from: data) }
         catch { throw WatchFSError.invalidResponse }
     }

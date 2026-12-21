@@ -326,8 +326,11 @@ class SysProxyBootReceiverTest {
         ) {
             scheduler.cancelAll()
             Settings.Global.putInt(app.contentResolver, setupSkipped, 1)
+            val osType = WearSysProxySettingsEnforcer.KEY_PAIRED_DEVICE_OS_TYPE
+            Settings.Global.putInt(app.contentResolver, osType, 2)
             SysProxyBootReceiver().onReceive(app, Intent(action))
             assertEquals(0, Settings.Global.getInt(app.contentResolver, setupSkipped))
+            assertEquals(1, Settings.Global.getInt(app.contentResolver, osType))
             assertNotNull(scheduler.getPendingJob(SysProxySettingsJobService.JOB_ID))
         }
     }

@@ -17,10 +17,17 @@ import android.util.Log
 import com.gw7.netbridge.BleCentralKeepAliveService
 import com.gw7.netbridge.FeatureGattRetries
 import com.gw7.netbridge.LinkPowerReason
+import com.gw7.netbridge.R
 import com.gw7.netbridge.diagnostics.AncsDiagnosticReason
+import com.gw7.netbridge.getStringOrFallback
 import com.gw7.netbridge.feature.WATCH_NOTIFICATION_ECHO_MARKER
 import com.gw7.netbridge.map.PbapContactStore
 import com.gw7.netbridge.map.RecipientHandle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -38,12 +45,17 @@ internal class AncsClient private constructor(private val context: Context) {
 
         data class Notification(
             val event: AncsNotificationEvent,
-            val alertOnFirstPost: Boolean
+            val alertOnFirstPost: Boolean,
+            val receivedAtMillis: Long = System.currentTimeMillis(),
+            val receivedElapsedMillis: Long = android.os.SystemClock.elapsedRealtime()
         ) : Request {
             override val uid: Long get() = event.uid
         }
         data class App(val appId: String) : Request
-        data class Action(override val uid: Long, val actionId: Int, val requiresDismissible: Boolean = true) : Request
+        data class Action(val tap: AncsTap) : Request {
+            override val uid get() = tap.key.uid
+            val actionId get() = tap.kind
+        }
     }
 
     private class Flight(val request: Request, val responseRetry: Boolean) {
@@ -61,6 +73,46 @@ internal class AncsClient private constructor(private val context: Context) {
         contacts.resolveContactPhoto(title, recipient)
     }
     private val iconStore = AncsAppIconStore.get(context)
+    private val actionScope = AncsActionScope()
+    private val policy = AncsNotificationStore.get(context)
+    private val historySession = AncsHistorySession()
+    private fun historyRemove(peer: String?, id: String) {
+        if (peer != null) WearNotificationHistory.remove(context, peer, id)
+    }
+
+    /** Only return an actual selected bonded ANCS phone. After disconnect, offline reading is
+     * allowed for the saved consenting peer only while Android still confirms its bond. */
+    fun historyPeer(): String? = synchronized(lock) {
+        try {
+            val current = gatt?.device
+            if (current != null) {
+                return@synchronized current.address.takeIf {
+                    phase == Phase.READY && current.bondState == BluetoothDevice.BOND_BONDED &&
+                        policy.rulesForPhone(it) != null
+                }?.uppercase(java.util.Locale.ROOT)
+            }
+            val saved = WearNotificationHistory.selectedPeer(context) ?: return@synchronized null
+            // Do not confuse Bluetooth being disabled with removing a bond.
+            val adapter = context.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
+                ?: return@synchronized null
+            if (!adapter.isEnabled) return@synchronized null
+            when (adapter.getRemoteDevice(saved).bondState) {
+                BluetoothDevice.BOND_BONDED -> saved
+                BluetoothDevice.BOND_NONE -> { WearNotificationHistory.forget(context, saved); null }
+                else -> null
+            }
+        } catch (_: SecurityException) { null } catch (_: IllegalArgumentException) { null }
+    }
+    private data class PolicySubject(val app: String, val event: AncsNotificationEvent)
+    private val policySubjects = object : LinkedHashMap<Long, PolicySubject>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, PolicySubject>?) = size > 512
+    }
+    private var policyJob: Job? = null
+    // Contains timestamps only; cleared on disconnect/eviction/removal.
+    private val eventTimes = object : LinkedHashMap<Long, AncsEventTime>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, AncsEventTime>?) = size > 512
+    }
+
     private val assembler = AncsDataSourceAssembler()
     private val pending = ArrayDeque<Request>()
     private val userDismissedUids = LinkedHashSet<Long>()
@@ -142,7 +194,7 @@ internal class AncsClient private constructor(private val context: Context) {
             dataSource = data
             controlPoint = point
             phase = Phase.DATA_CCCD
-            setupWrite { subscribe(connection, data) }
+            subscribeWithRetry(connection, data)
         }
 
         override fun onDescriptorWrite(connection: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) =
@@ -156,13 +208,20 @@ internal class AncsClient private constructor(private val context: Context) {
                 if (descriptor.characteristic?.uuid != expectedSource) return@dispatch
                 Log.i(TAG, "descriptor write status=$status phase=$phase")
                 if (status != BluetoothGatt.GATT_SUCCESS) {
+                    retries.onCccdFailure(connection, status)
                     close(AncsState.ERROR, AncsDiagnosticReason.SUBSCRIPTION_FAILED)
                 } else if (phase == Phase.DATA_CCCD) {
                     phase = Phase.NOTIFICATION_CCCD
-                    setupWrite { subscribe(connection, checkNotNull(notificationSource)) }
+                    subscribeWithRetry(connection, checkNotNull(notificationSource))
                 } else {
                     cancelSetupTimeout()
+                    actionScope.reset()
+                    policy.selectPhone(connection.device.address)
+                    if (runCatching { connection.device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)) {
+                        WearNotificationHistory.selectPeer(context, connection.device.address)
+                    }
                     phase = Phase.READY
+                    observeCurrentPolicy(connection)
                     retries.resetRecovery()
                     setState(AncsState.SUBSCRIBED)
                     onContactsNeeded?.invoke(connection.device)
@@ -197,6 +256,11 @@ internal class AncsClient private constructor(private val context: Context) {
             val flight = inFlight ?: return@dispatch
             if (!flight.writeStarted) return@dispatch
             Log.i(TAG, "control point write status=$status")
+            if (flight.request is Request.Action && status == BluetoothGatt.GATT_SUCCESS && actionScope.current(flight.request.tap.key)) {
+                android.widget.Toast.makeText(context,
+                    context.getStringOrFallback(R.string.ancs_action_sent, "Sent to iPhone"),
+                    android.widget.Toast.LENGTH_SHORT).show()
+            }
             if (flight.request is Request.Action || status != BluetoothGatt.GATT_SUCCESS) {
                 finishRequest(flight, null, retryResponse = status != BluetoothGatt.GATT_SUCCESS)
             } else {
@@ -215,7 +279,7 @@ internal class AncsClient private constructor(private val context: Context) {
         if (linkDevice == device && gatt != null &&
             _state.value != AncsState.ERROR && _state.value != AncsState.UNAVAILABLE
         ) return@synchronized
-        retries.resetRecovery()
+        if (linkDevice == device) retries.cancelRecovery() else retries.resetRecovery()
         close(AncsState.IDLE)
         linkDevice = device
         connect(device)
@@ -309,46 +373,66 @@ internal class AncsClient private constructor(private val context: Context) {
         poster.completeReply(token, text, failure)
     }
 
-    fun dismissOnPhone(uid: Long) = synchronized(lock) {
-        val dismissed = poster.onUserDismissedAll(uid)
-        if (dismissed.isEmpty()) return@synchronized
-        _activeNotificationCount.value = poster.activeCount
-        for ((targetUid, dismissible) in dismissed) {
-            queueDismissal(targetUid, dismissible, requiresDismissible = true)
+    private fun observeCurrentPolicy(connection: BluetoothGatt) {
+        policyJob?.cancel()
+        policyJob = CoroutineScope(Dispatchers.Main.immediate).launch {
+            policy.notificationRules.collect {
+                synchronized(lock) {
+                    if (gatt !== connection || phase != Phase.READY) return@synchronized
+                    val current = policy.rulesForPhone(connection.device.address) ?: return@synchronized
+                    val revoked = policySubjects.filterValues { (app, event) ->
+                        !current.allows(event.categoryId, event.eventFlags, app)
+                    }.keys.toList()
+                    for (uid in revoked) {
+                        historySession.forget(uid) { historyRemove(connection.device.address, it) }
+                        policySubjects.remove(uid)
+                        actionScope.forget(uid)
+                        pending.removeAll { it.uid == uid }
+                        obsoleteAttributes(uid)
+                        poster.cancel(uid)
+                        TelegramWearBridge.remove(uid)
+                    }
+                    if (revoked.isNotEmpty()) {
+                        _activeNotificationCount.value = poster.activeCount
+                        sendNextRequest()
+                    }
+                }
+            }
         }
     }
 
-    fun acceptOnPhone(uid: Long) = synchronized(lock) {
-        if (!poster.onCallAccepted(uid)) return@synchronized
-        _activeNotificationCount.value = poster.activeCount
-        pending.removeAll { it.uid == uid }
-        obsoleteAttributes(uid)
-        if (phase == Phase.READY && gatt != null) {
-            if (!makePendingRoom()) pending.removeLast()
-            pending.addFirst(Request.Action(uid, AncsProtocol.ACTION_ID_POSITIVE, requiresDismissible = false))
+    private fun eligible(tap: AncsTap): AncsNotificationPoster.Offered? {
+        if (!isEnabled(context) || phase != Phase.READY || !actionScope.current(tap.key)) return null
+        val offered = poster.offered(tap) ?: return null
+        val rules = gatt?.device?.address?.let(policy::rulesForPhone) ?: return null
+        return offered.takeIf { tap.kind == AncsTap.LOCAL || rules.allows(it.category, it.flags, it.appId) }
+    }
+
+    fun confirmationLabel(tap: AncsTap): String? = synchronized(lock) {
+        eligible(tap)?.takeUnless { it.call }?.label
+    }
+
+    fun handleTap(tap: AncsTap, confirmed: Boolean): Boolean = synchronized(lock) {
+        val offered = eligible(tap) ?: return@synchronized false
+        if (tap.kind == AncsTap.LOCAL) {
+            val dismissed = poster.onUserDismissedAll(tap.key.uid)
+            for ((uid, _) in dismissed) {
+                actionScope.forget(uid)
+                policySubjects.remove(uid)
+                eventTimes.remove(uid)
+                userDismissedUids.add(uid)
+                pending.removeAll { it.uid == uid }
+                obsoleteAttributes(uid)
+            }
+            while (userDismissedUids.size > AncsNotificationPoster.MAX_ACTIVE + TelegramWearBridge.MAX_EVENTS)
+                userDismissedUids.remove(userDismissedUids.first())
+            _activeNotificationCount.value = poster.activeCount
+            return@synchronized dismissed.isNotEmpty()
         }
+        if ((!offered.call && !confirmed) || !makePendingRoom() || !actionScope.reserve(tap)) return@synchronized false
+        pending.addFirst(Request.Action(tap))
         sendNextRequest()
-    }
-
-    fun performNegativeAction(uid: Long) = synchronized(lock) {
-        if (uid !in 0..0xFFFF_FFFFL || phase != Phase.READY || gatt == null || uid in userDismissedUids) {
-            return@synchronized
-        }
-        queueDismissal(uid, sendAction = true, requiresDismissible = false)
-    }
-
-    private fun queueDismissal(uid: Long, sendAction: Boolean, requiresDismissible: Boolean) {
-        userDismissedUids.add(uid)
-        if (userDismissedUids.size > AncsNotificationPoster.MAX_ACTIVE + TelegramWearBridge.MAX_EVENTS) {
-            userDismissedUids.remove(userDismissedUids.first())
-        }
-        pending.removeAll { it.uid == uid }
-        obsoleteAttributes(uid)
-        if (sendAction && phase == Phase.READY && gatt != null) {
-            if (!makePendingRoom()) pending.removeLast()
-            pending.addFirst(Request.Action(uid, AncsProtocol.ACTION_ID_NEGATIVE, requiresDismissible))
-        }
-        sendNextRequest()
+        true
     }
 
     private fun inactiveState() = if (isEnabled(context)) AncsState.IDLE else AncsState.DISABLED
@@ -410,8 +494,15 @@ internal class AncsClient private constructor(private val context: Context) {
         serviceRediscovery = null
     }
 
-    private fun setupWrite(attempt: () -> Boolean) =
-        retries.write(attempt, onStarted = {}, onRejected = { close(AncsState.ERROR) })
+    private fun subscribeWithRetry(connection: BluetoothGatt, source: BluetoothGattCharacteristic) =
+        retries.write(
+            attempt = { subscribe(connection, source) },
+            onStarted = {},
+            onRejected = {
+                retries.onCccdFailure(connection)
+                close(AncsState.ERROR, AncsDiagnosticReason.SUBSCRIPTION_FAILED)
+            }
+        )
 
     @Suppress("DEPRECATION")
     private fun subscribe(connection: BluetoothGatt, source: BluetoothGattCharacteristic): Boolean {
@@ -449,6 +540,17 @@ internal class AncsClient private constructor(private val context: Context) {
     }
 
     private fun handleEvent(event: AncsNotificationEvent) {
+        val historyPeer = gatt?.device?.let { phone ->
+            phone.address.takeIf { phase == Phase.READY && runCatching {
+                phone.bondState == BluetoothDevice.BOND_BONDED
+            }.getOrDefault(false) && policy.rulesForPhone(it) != null }
+        }
+        val consent = historyPeer?.let { WearNotificationHistory.consentToken(context, it) }
+        historySession.receive(event, System.currentTimeMillis(), consent) { historyRemove(historyPeer, it) }
+        // Repeated Removed is a no-op; do not cancel an unrelated reused Android notification ID.
+        if (event.eventId == AncsEventId.REMOVED && actionScope.key(event.uid) == null &&
+            policySubjects[event.uid] == null && event.uid !in userDismissedUids) return
+        policySubjects.remove(event.uid)
         val isIncomingCall = event.categoryId == AncsCategoryId.INCOMING_CALL.id
         BleCentralKeepAliveService.notifyActivity(if (isIncomingCall) LinkPowerReason.CALL else LinkPowerReason.ANCS)
         if (event.eventId == AncsEventId.REMOVED) {
@@ -460,8 +562,6 @@ internal class AncsClient private constructor(private val context: Context) {
             com.gw7.netbridge.calls.CallEventLogStore.get(context).recordFromAncs(event)
         }
         Log.i(TAG, "eventId=${event.eventId.id} flags=${event.eventFlags.bits} categoryId=${event.categoryId}")
-        val stillDismissible = event.eventId == AncsEventId.MODIFIED &&
-            event.eventFlags.has(AncsEventFlags.NEGATIVE_ACTION)
         val alertOnFirstPost = if (event.eventId == AncsEventId.MODIFIED &&
             !event.eventFlags.has(AncsEventFlags.SILENT) && !event.eventFlags.has(AncsEventFlags.PRE_EXISTING)
         ) {
@@ -471,9 +571,19 @@ internal class AncsClient private constructor(private val context: Context) {
         } else {
             event.shouldAlert
         }
-        pending.removeAll {
-            it.uid == event.uid && (it !is Request.Action ||
-                event.eventId != AncsEventId.MODIFIED || (it.requiresDismissible && !stillDismissible))
+        pending.removeAll { it.uid == event.uid }
+        if (event.eventId == AncsEventId.REMOVED) {
+            actionScope.forget(event.uid)
+            eventTimes.remove(event.uid)
+        } else {
+            actionScope.advance(event.uid)
+            if (event.eventId == AncsEventId.ADDED) eventTimes.remove(event.uid)
+            // Invalidate the displayed preview and old labels immediately, even if reading fails.
+            if (event.eventId == AncsEventId.MODIFIED) {
+                poster.invalidateRevision(event.uid)
+                TelegramWearBridge.remove(event.uid)
+                _activeNotificationCount.value = poster.activeCount
+            }
         }
         obsoleteAttributes(event.uid)
         if (event.eventId != AncsEventId.MODIFIED) userDismissedUids.remove(event.uid)
@@ -538,8 +648,10 @@ internal class AncsClient private constructor(private val context: Context) {
         val command = when (request) {
             is Request.Notification -> {
                 val uid = request.event.uid
-                assembler.expectNotificationAttributes(uid, AncsProtocol.NOTIFICATION_ATTRIBUTE_IDS)
-                buildGetNotificationAttributesCommand(uid)
+                // A malformed/unsupported extended read gets only the existing one retry, using the base fields.
+                val ids = AncsProtocol.notificationAttributeIds(request.event.eventFlags, legacy = responseRetry)
+                assembler.expectNotificationAttributes(uid, ids)
+                buildGetNotificationAttributesCommand(uid, requestedAttrIds = ids)
             }
             is Request.App -> {
                 assembler.expectAppAttributes(request.appId, AncsProtocol.APP_ATTRIBUTE_IDS)
@@ -550,7 +662,12 @@ internal class AncsClient private constructor(private val context: Context) {
         val flight = Flight(request, responseRetry)
         inFlight = flight
         retries.write(
-            attempt = { writeControlPoint(connection, point, command) },
+            retryRejected = request !is Request.Action,
+            attempt = {
+                val allowed = request !is Request.Action ||
+                    (gatt === connection && eligible(request.tap) != null && actionScope.consume(request.tap))
+                allowed && writeControlPoint(connection, point, command)
+            },
             onStarted = {
                 flight.writeStarted = true
                 val timeout = Runnable {
@@ -606,11 +723,20 @@ internal class AncsClient private constructor(private val context: Context) {
         when (request) {
             is Request.Notification -> {
                 if (result !is ParseResult.NotificationAttributes) return
-                if (isWatchNotificationEcho(result) ||
+                val peer = gatt?.device?.address ?: return
+                val evt = request.event
+                if (actionScope.key(evt.uid) == null || !isEnabled(context)) return
+                val rules = policy.rulesForPhone(peer) ?: return
+                val echo = isWatchNotificationEcho(result)
+                val allowed = !echo && rules.allows(evt.categoryId, evt.eventFlags, result.appId)
+                if (!echo) policy.observeApp(result.appId, phoneAddress = peer)
+                if (allowed) policySubjects[evt.uid] = PolicySubject(result.appId, evt)
+                if (!allowed ||
                     result.appId == TelegramWearBridge.IOS_BUNDLE && TelegramWearBridge.suppressIfInstalled(
                         context, request.event.uid, result.title, result.message
                     )
                 ) {
+                    historySession.forget(evt.uid) { historyRemove(peer, it) }
                     poster.cancel(request.event.uid)
                     _activeNotificationCount.value = poster.activeCount
                     return
@@ -626,7 +752,10 @@ internal class AncsClient private constructor(private val context: Context) {
             is Request.App -> {
                 val name = (result as? ParseResult.AppAttributes)?.displayName
                 appNames[request.appId] = name.orEmpty()
-                if (name != null) poster.updateAppNameIfActive(request.appId, name)
+                if (!name.isNullOrBlank()) {
+                    gatt?.device?.address?.let { policy.observeApp(request.appId, name, it) }
+                    poster.updateAppNameIfActive(request.appId, name)
+                }
             }
             is Request.Action -> Unit
         }
@@ -649,20 +778,54 @@ internal class AncsClient private constructor(private val context: Context) {
         appName: String
     ) {
         val appId = attributes.appId
+        val key = actionScope.key(request.uid) ?: return
+        val time = eventTimes[request.uid]?.updated(attributes.date) ?:
+            AncsEventTime.from(attributes.date, request.receivedAtMillis, request.receivedElapsedMillis)
+        eventTimes[request.uid] = time
+        val rules = gatt?.device?.address?.let(policy::rulesForPhone) ?: return
+        val silent = rules.options.respectWatchDnd && !isProtectedAncsCall(request.event.categoryId) &&
+            runCatching { context.getSystemService(android.app.NotificationManager::class.java)?.currentInterruptionFilter }
+                .getOrNull() in setOf(android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY,
+                    android.app.NotificationManager.INTERRUPTION_FILTER_NONE, android.app.NotificationManager.INTERRUPTION_FILTER_ALARMS)
+
         val cachedIcon = iconStore.getCachedIcon(appId)
         val recipient = if (appId == AncsNotificationPoster.IMESSAGE) {
             contacts.cachedRecipient(attributes.title, linkDevice?.address)
         } else null
         val posted = poster.postOrUpdate(
             request.event, appId, appName, attributes.title, attributes.message, cachedIcon,
-            request.alertOnFirstPost, recipient, subtitle = attributes.subtitle
+            request.alertOnFirstPost && !silent, recipient, subtitle = attributes.subtitle,
+            actionKey = key, positiveActionLabel = attributes.positiveActionLabel,
+            negativeActionLabel = attributes.negativeActionLabel, eventTime = time
         )
         _activeNotificationCount.value = poster.activeCount
+        val history = historySession.ticket(request.uid)
+        if (history != null) {
+            val peer = gatt?.device?.address
+            if (!posted) historySession.forget(request.uid) { historyRemove(peer, it) }
+            else if (peer != null && actionScope.current(key) &&
+                runCatching { gatt?.device?.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)) {
+                policy.forSelectedPhone(peer) {
+                    val e = request.event
+                    if (policy.rulesForPhone(peer)?.allows(e.categoryId, e.eventFlags, appId) == true) {
+                        // ANCS Date is a local timestamp with no offset. This history explicitly
+                        // displays watch receipt time; a Modify never starts a fresh 48h window.
+                        WearNotificationHistory.record(context, peer, history.id, appId, e.categoryId,
+                            history.receivedAt, e.eventFlags.bits, history.consent)
+                    }
+                }
+            }
+        }
         if (!posted) {
-            Log.w(TAG, "Dropped ANCS notification for appId=$appId (canPost=${AncsNotificationPoster.canPostNotifications(context)})")
+            Log.w(TAG, "Dropped ANCS notification (canPost=${AncsNotificationPoster.canPostNotifications(context)})")
         } else if (cachedIcon == null) {
             iconStore.fetchIconAsync(appId) { bitmap ->
-                synchronized(lock) { poster.updateIconIfActive(appId, bitmap) }
+                synchronized(lock) {
+                    val now = gatt?.device?.address?.let(policy::rulesForPhone)
+                    if (isEnabled(context) && actionScope.current(key) &&
+                        now?.allows(request.event.categoryId, request.event.eventFlags, appId) == true)
+                        poster.updateIconIfActive(appId, bitmap)
+                }
             }
         }
     }
@@ -699,6 +862,12 @@ internal class AncsClient private constructor(private val context: Context) {
         BleCentralKeepAliveService.notifyAncsSessionEnded()
         clearFlight()
         pending.clear()
+        actionScope.reset()
+        policyJob?.cancel()
+        policyJob = null
+        policySubjects.clear()
+        historySession.reset()
+        eventTimes.clear()
         userDismissedUids.clear()
         appNames.clear()
         TelegramWearBridge.clear()

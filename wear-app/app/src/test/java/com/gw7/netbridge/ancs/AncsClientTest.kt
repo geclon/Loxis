@@ -1,6 +1,7 @@
 package com.gw7.netbridge.ancs
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationManager
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
@@ -50,6 +51,47 @@ class AncsClientTest {
     fun stop() = client.stop()
 
     @Test
+    fun invalidNotificationHandleRefreshesOnceThenReconnectsWithFreshServices() {
+        phone.disconnect()
+        advance(2_000)
+        phone.recording.descriptorStatuses.addAll(listOf(BluetoothGatt.GATT_SUCCESS, 1))
+        phone.finishConnecting()
+        assertEquals(AncsState.ERROR, client.state.value)
+        assertEquals(1, phone.recording.refreshCount)
+        advance(5_000)
+        phone.recording.descriptorStatuses.add(1)
+        phone.finishConnecting()
+        assertEquals(0, phone.recording.refreshCount)
+        advance(15_000)
+        phone.finishConnecting()
+        assertEquals(AncsState.SUBSCRIBED, client.state.value)
+        phone.disconnect()
+        advance(2_000)
+        phone.recording.descriptorStatuses.add(1)
+        phone.finishConnecting()
+        assertEquals(1, phone.recording.refreshCount)
+    }
+
+    @Test
+    fun repeatedDescriptorFailuresRefreshAfterTheSecondFailure() {
+        phone.disconnect()
+        advance(2_000)
+        phone.recording.descriptorStatuses.add(133)
+        phone.finishConnecting()
+        assertEquals(AncsState.ERROR, client.state.value)
+        assertEquals(0, phone.recording.refreshCount)
+        advance(5_000)
+        phone.recording.descriptorStatuses.addAll(listOf(BluetoothGatt.GATT_SUCCESS, 133))
+        phone.finishConnecting()
+        assertEquals(AncsState.ERROR, client.state.value)
+        assertEquals(1, phone.recording.refreshCount)
+
+        advance(15_000)
+        phone.finishConnecting()
+        assertEquals(AncsState.SUBSCRIBED, client.state.value)
+    }
+
+    @Test
     fun retriesBusyControlPointAndPostsWhenAttributesArrive() {
         phone.recording.busyWrites = 2
         add(1)
@@ -62,7 +104,7 @@ class AncsClientTest {
         assertEquals(3, phone.recording.attempts.size)
         phone.recording.attempts.forEach { (uuid, command) ->
             assertEquals(AncsProtocol.CONTROL_POINT_UUID, uuid)
-            assertArrayEquals(buildGetNotificationAttributesCommand(1), command)
+            assertArrayEquals(buildGetNotificationAttributesCommand(1, requestedAttrIds = listOf(0, 1, 2, 3, 5)), command)
         }
         phone.notify(data, response(1))
         assertEquals(1, client.activeNotificationCount.value)
@@ -153,7 +195,7 @@ class AncsClientTest {
         advance(3_000)
         assertEquals(2, phone.recording.attempts.size)
         assertArrayEquals(buildGetNotificationAttributesCommand(1), phone.recording.attempts.last().second)
-        phone.notify(data, response(1))
+        phone.notify(data, response(1, extended = false))
         assertEquals(1, client.activeNotificationCount.value)
         assertEquals(NotificationManager.IMPORTANCE_LOW, channelImportance(1))
         assertEquals(3, phone.recording.attempts.size)
@@ -184,8 +226,11 @@ class AncsClientTest {
         phone.notify(data, response(1))
         assertEquals(NotificationManager.IMPORTANCE_HIGH, channelImportance(1))
         modify(1)
+        assertEquals(0, client.activeNotificationCount.value) // No stale preview while attributes are being read.
         phone.notify(data, response(1))
         assertEquals(NotificationManager.IMPORTANCE_HIGH, channelImportance(1))
+        assertEquals(Notification.GROUP_ALERT_SUMMARY,
+            manager.activeNotifications.single { it.id == 1 }.notification.groupAlertBehavior)
     }
 
     @Test
@@ -248,6 +293,28 @@ class AncsClientTest {
         assertEquals(2, phone.connections.size)
     }
 
+    @Test
+    fun malformedExtendedReadFallsBackOnceWithoutSendingAnAction() {
+        add(7, flags = AncsEventFlags.POSITIVE_ACTION or AncsEventFlags.NEGATIVE_ACTION)
+        val commands = phone.recording.attempts
+        assertArrayEquals(buildGetNotificationAttributesCommand(7, requestedAttrIds = listOf(0, 1, 2, 3, 5, 6, 7)), commands.last().second)
+        val bad = response(7, extended = false) + byteArrayOf(5, 16, 0)
+        phone.notify(data, bad)
+        assertArrayEquals(buildGetNotificationAttributesCommand(7), commands.last().second)
+        phone.notify(data, response(7, extended = false))
+        assertEquals(1, client.activeNotificationCount.value)
+        assertEquals(2, commands.size)
+    }
+
+    @Test
+    fun removedWhileExtendedReadIsPendingDoesNotRetryOrPost() {
+        add(3)
+        phone.notify(source, byteArrayOf(2, 0, 0, 0, 3, 0, 0, 0))
+        phone.notify(data, response(3, extended = false) + byteArrayOf(5, 16, 0))
+        assertEquals(0, client.activeNotificationCount.value)
+        assertEquals(1, phone.recording.attempts.size)
+    }
+
     private fun connectWithoutAncs() {
         phone.disconnect()
         advance(2_000)
@@ -276,11 +343,12 @@ class AncsClientTest {
     private fun modify(uid: Byte) =
         phone.notify(source, byteArrayOf(1, 0, 0, 1, uid, 0, 0, 0))
 
-    private fun response(uid: Byte, appId: String = "", title: String = "t", message: String = "m", subtitle: String = ""): ByteArray {
+    private fun response(uid: Byte, appId: String = "", title: String = "t", message: String = "m", subtitle: String = "", extended: Boolean = true): ByteArray {
         fun attribute(id: Byte, value: String): ByteArray {
             val bytes = value.encodeToByteArray()
             return byteArrayOf(id, bytes.size.toByte(), (bytes.size shr 8).toByte()) + bytes
         }
-        return byteArrayOf(0, uid, 0, 0, 0) + attribute(0, appId) + attribute(1, title) + attribute(2, subtitle) + attribute(3, message)
+        return byteArrayOf(0, uid, 0, 0, 0) + attribute(0, appId) + attribute(1, title) + attribute(2, subtitle) + attribute(3, message) +
+            (if (extended) attribute(5, "") else byteArrayOf())
     }
 }

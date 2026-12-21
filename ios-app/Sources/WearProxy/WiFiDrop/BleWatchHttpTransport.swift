@@ -16,6 +16,6 @@ public final class BleWatchHttpTransport: WatchHttpTransport, @unchecked Sendabl
         if let query = components.percentEncodedQuery { target += "?" + query }
         return try await tunnel.sendRequest(method: request.httpMethod ?? "GET", target: target,
                                             headers: request.allHTTPHeaderFields ?? [:],
-                                            body: request.httpBody ?? Data())
+                                            body: request.httpBody ?? Data(), timeout: max(60, min(120, request.timeoutInterval)))
     }
 }

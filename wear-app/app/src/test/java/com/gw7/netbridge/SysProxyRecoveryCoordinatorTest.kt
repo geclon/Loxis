@@ -107,8 +107,42 @@ class SysProxyRecoveryCoordinatorTest {
         assertRuntimeType(3)
     }
 
+    @Test
+    fun bootKickWaitsForBluetoothAndRunsOnceAcrossServiceRecreation() {
+        Settings.Global.putInt(resolver, Settings.Global.BOOT_COUNT, 18)
+        shadowOf(adapter).setState(BluetoothAdapter.STATE_OFF)
+        coordinator.scheduleAtBootIfNeeded()
+        advance(SYSPROXY_RECOVERY_START_DELAY_MS)
+        assertRuntimeType(3)
+
+        shadowOf(adapter).setState(BluetoothAdapter.STATE_ON)
+        coordinator.scheduleAtBootIfNeeded()
+        advance(SYSPROXY_RECOVERY_START_DELAY_MS - 1)
+        coordinator.scheduleAtBootIfNeeded()
+        assertRuntimeType(3)
+        advance(1L)
+        assertRuntimeType(0)
+        advance(SYSPROXY_RECOVERY_HOLD_MS)
+        assertRuntimeType(3)
+
+        val restarted = SysProxyRecoveryCoordinator(context, Handler(Looper.getMainLooper())) { false }
+        restarted.scheduleAtBootIfNeeded()
+        advance(SYSPROXY_RECOVERY_START_DELAY_MS)
+        assertRuntimeType(3)
+    }
+
+    @Test
+    fun android17LeavesLegacySocketModeAlone() {
+        Settings.Global.putInt(resolver, Settings.Global.BOOT_COUNT, 19)
+        val android17 = SysProxyRecoveryCoordinator(context, Handler(Looper.getMainLooper()), sdk = 37) { false }
+        android17.scheduleAtBootIfNeeded()
+        android17.schedule(0L, "manual")
+        advance(SYSPROXY_RECOVERY_START_DELAY_MS)
+        assertRuntimeType(3)
+    }
+
     private fun assertRuntimeType(expected: Int) {
         assertEquals(expected, Settings.Global.getInt(resolver, WearSysProxySettingsEnforcer.KEY_RUNTIME_TYPE, -1))
-        assertEquals(expected == 2, WearSysProxySettingsEnforcer.isRuntimeTypeKickInProgress())
+        assertEquals(expected != 3, WearSysProxySettingsEnforcer.isRuntimeTypeKickInProgress())
     }
 }

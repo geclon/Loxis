@@ -14,7 +14,11 @@ object FeatureMask {
     const val WORK_MODE = 0x40L
     const val SLEEP_POWER_SAVING = 0x80L
     const val CLIPBOARD_PARTS = 0x100L
-    const val ALL = 0x1ffL
+    const val PHONE_BATTERY = 0x200L
+    const val NOTIFICATION_FILTERS = 0x400L
+    const val PHONE_BATTERY_STATE = 0x2000L
+    const val FAST_WATCH_BATTERY = 0x8000L
+    const val ALL = 0x1ffL or PHONE_BATTERY or NOTIFICATION_FILTERS or PHONE_BATTERY_STATE or FAST_WATCH_BATTERY
 }
 
 enum class FeatureStatus(val wire: Int) {
@@ -36,7 +40,9 @@ enum class FeatureFrameType(
     NOTIFICATION(0x30, 8..128), NOTIFICATION_ACK(0x31, 1..1, true),
     DISMISS(0x32, 4..4), DISMISS_ACK(0x33, 1..1, true),
     CLIPBOARD_PUSH(0x40, 3..128), CLIPBOARD_ACK(0x41, 1..1, true),
-    QUIET_STATE(0x50, 4..4), QUIET_ACK(0x51, 2..2, true);
+    QUIET_STATE(0x50, 4..4), QUIET_ACK(0x51, 2..2, true),
+    FILTER_REQUEST(0x34, 7..8), FILTER_REPLY(0x35, 1..128, true),
+    PHONE_BATTERY(0x11, 1..2);
 
     val handshake: Boolean get() = this == HELLO || this == READY
     internal val finder: Boolean get() = this == FIND || this == FIND_RESULT || this == FIND_STOP
@@ -46,6 +52,7 @@ enum class FeatureFrameType(
         NOTIFICATION -> NOTIFICATION_ACK
         DISMISS -> DISMISS_ACK
         CLIPBOARD_PUSH -> CLIPBOARD_ACK
+        FILTER_REQUEST -> FILTER_REPLY
         QUIET_STATE -> QUIET_ACK
         else -> null
     }
@@ -55,9 +62,12 @@ enum class FeatureFrameType(
             HELLO -> return fromWatch
             READY -> return !fromWatch
             BATTERY -> if (fromWatch) FeatureMask.BATTERY else return false
+            PHONE_BATTERY -> if (!fromWatch) FeatureMask.PHONE_BATTERY else return false
             FIND, FIND_STOP -> if (fromWatch) FeatureMask.FIND_PHONE else FeatureMask.FIND_WATCH
             FIND_RESULT -> if (fromWatch) FeatureMask.FIND_WATCH else FeatureMask.FIND_PHONE
             NOTIFICATION, DISMISS_ACK -> if (fromWatch) FeatureMask.NOTIFICATIONS else return false
+            FILTER_REQUEST -> if (!fromWatch) FeatureMask.NOTIFICATION_FILTERS else return false
+            FILTER_REPLY -> if (fromWatch) FeatureMask.NOTIFICATION_FILTERS else return false
             DISMISS, NOTIFICATION_ACK -> if (!fromWatch) FeatureMask.NOTIFICATIONS else return false
             CLIPBOARD_PUSH, CLIPBOARD_ACK -> FeatureMask.CLIPBOARD
             QUIET_STATE, QUIET_ACK -> FeatureMask.QUIET_MODE
@@ -82,7 +92,8 @@ data class FeatureHeader(
         require(sequence in (if (type.handshake) 0L..0L else 1L..0xffffffffL))
         require(payloadLength in type.lengths)
         require(requestId in when (type) {
-            FeatureFrameType.HELLO, FeatureFrameType.READY, FeatureFrameType.BATTERY, FeatureFrameType.FIND_STOP -> 0..0
+            FeatureFrameType.HELLO, FeatureFrameType.READY, FeatureFrameType.BATTERY,
+            FeatureFrameType.PHONE_BATTERY, FeatureFrameType.FIND_STOP -> 0..0
             FeatureFrameType.QUIET_STATE -> 0..65535
             else -> 1..65535
         })
@@ -195,6 +206,10 @@ class FeatureFrame private constructor(val header: FeatureHeader, payload: ByteA
     val bytes: ByteArray get() = header.bytes + body
 
     fun find() = FeatureFind(body.u8(0), body.u8(1))
+    fun phoneBattery(): Int? = body.u8(0).takeUnless { it == 255 }
+    fun phoneBatteryCharging(): Boolean? = if (body.size >= 2) {
+        body.u8(1).let { if (it == 255) null else it == 1 || it == 2 }
+    } else null
     fun battery() = FeatureBattery(body.u8(0).takeUnless { it == 255 }, body.u8(1),
         body.u8(2).takeUnless { it == 255 }?.let { it == 1 })
     fun notification(): FeatureNotification {
@@ -233,8 +248,14 @@ class FeatureFrame private constructor(val header: FeatureHeader, payload: ByteA
             FeatureFrameType.BATTERY -> require((body.u8(0) in 0..100 || body.u8(0) == 255) &&
                 (body.u8(1) in 0..3 || body.u8(1) == 255) &&
                 (body.u8(2) in 0..1 || body.u8(2) == 255))
+            FeatureFrameType.PHONE_BATTERY -> require(
+                (body.u8(0) in 0..100 || body.u8(0) == 255) &&
+                    (body.size == 1 || body.u8(1) in 0..2 || body.u8(1) == 255)
+            )
             // A well-formed command with invalid parameters can receive an INVALID reply.
             FeatureFrameType.FIND -> if (!incoming) require(body.u8(0) in 1..3 && body.u8(1) in 1..10)
+            FeatureFrameType.FILTER_REQUEST -> if (!incoming) require(NotificationFilterSync.validRequest(body))
+            FeatureFrameType.FILTER_REPLY -> NotificationFilterSync.validateReply(body)
             FeatureFrameType.FIND_STOP -> Unit
             FeatureFrameType.NOTIFICATION -> require(notification().notificationId != 0L && body.u8(4) in 0..4)
             FeatureFrameType.DISMISS -> require(dismiss().notificationId != 0L)
@@ -293,7 +314,7 @@ internal fun FeatureQuietState.encode(): ByteArray {
 internal fun FeatureQuietAck.encode() = bytes(status.wire, if (effectiveQuietEnabled) 1 else 0)
 internal fun FeatureStatus.encode() = bytes(wire)
 
-private fun decodeUtf8(bytes: ByteArray, offset: Int, length: Int) = try {
+internal fun decodeUtf8(bytes: ByteArray, offset: Int, length: Int) = try {
     Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, offset, length)).toString()
 } catch (error: CharacterCodingException) {
     throw IllegalArgumentException("Invalid UTF-8", error)
@@ -340,6 +361,10 @@ internal object FeatureLink {
     const val REQUEST_MS = 5_000L
     const val TRANSFER_MS = 6_000L
     const val BATTERY_INTERVAL_MS = 30_000L
+    const val FAST_BATTERY_INTERVAL_MS = 3_000L
+
+    fun batteryIntervalMs(agreed: Long) =
+        if (agreed and FeatureMask.FAST_WATCH_BATTERY != 0L) FAST_BATTERY_INTERVAL_MS else BATTERY_INTERVAL_MS
 
     fun retryableAttStatus(status: Int) = status == ATT_INSUFFICIENT_RESOURCES || status == 0x84
 }
@@ -421,9 +446,10 @@ class FeatureLimits {
     private val operations = FeatureBucket(1.0, 8.0)
     private val valueBytes = FeatureBucket(20.0, 160.0)
 
-    fun resetBattery() {
-        batteryFrames = FeatureBucket(1.0, 1.0 / 30)
-        batteryBytes = FeatureBucket(15.0, 15.0 / 30)
+    fun resetBattery(intervalMs: Long) {
+        val interval = intervalMs / 1000.0
+        batteryFrames = FeatureBucket(1.0, 1.0 / interval)
+        batteryBytes = FeatureBucket(15.0, 15.0 / interval)
     }
 
     fun frame(header: FeatureHeader, now: Long): Boolean {

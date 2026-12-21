@@ -200,7 +200,7 @@ public final class BleDropTunnelServer: WearSysProxyLoopbackHandler, @unchecked 
         }
     }
 
-    public func sendRequest(method: String, target: String, headers: [String: String], body: Data) async throws
+    public func sendRequest(method: String, target: String, headers: [String: String], body: Data, timeout: TimeInterval = 60) async throws
         -> (Data, HTTPURLResponse) {
         try Task.checkCancellation()
         let payload = try LDropBleFraming.encodeHttpRequest(method: method, target: target, headers: headers, body: body)
@@ -224,7 +224,7 @@ public final class BleDropTunnelServer: WearSysProxyLoopbackHandler, @unchecked 
                     connection.pending[id] = (operation, reply, active)
                     if active { self.onActivity?() }
                     self.send(.httpRequest, id: id, payload: payload, on: connection)
-                    self.queue.asyncAfter(deadline: .now() + 60) { [weak self] in
+                    self.queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
                         self?.cancelRequest(operation, failure: TunnelError.timedOut)
                     }
                 }

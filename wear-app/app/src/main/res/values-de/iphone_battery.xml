@@ -1,0 +1,10 @@
+<resources>
+    <string name="iphone_battery">iPhone-Akku</string>
+    <string name="iphone_battery_low">Untere Grenze</string>
+    <string name="iphone_battery_high">Obere Grenze</string>
+    <string name="iphone_battery_low_alert">Niedriger Akkustand · %1$d%%</string>
+    <string name="iphone_battery_high_alert">%1$d%% Ladung erreicht</string>
+    <string name="iphone_battery_reset" formatted="false">Zurück auf 20% und 100%</string>
+    <string name="wear_iphone_battery">iPhone · %1$d%%</string>
+    <string name="wear_iphone_battery_charging">Wird geladen</string>
+</resources>

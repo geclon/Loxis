@@ -31,6 +31,8 @@ import java.net.URLEncoder
 import java.nio.file.Files
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [34])
@@ -458,6 +460,254 @@ class WifiWatchFileServerTest {
         assertEquals(403, call("POST", "fs/mkdir", JSONObject().put("path", "@media/images").put("name", "new")).status)
         assertEquals(403, call("POST", "fs/upload/init",
             uploadInfo("read-only", "@media/images", "photo.jpg", 0, EMPTY_SHA256)).status)
+    }
+
+    @Test
+    fun replacesTextOnlyWhenTheOriginalMatchesAndKeepsExactUtf8() {
+        val file = File(received, "notes.txt")
+        val original = "Перший рядок\r\nSecond line\n".encodeToByteArray()
+        val replacement = "Оновлено\n🌙\n".encodeToByteArray()
+        file.writeBytes(original)
+        val path = encode("@loxisdrop/notes.txt")
+        val base = WifiDropCrypto.sha256Hex(original)
+        fun put(bytes: ByteArray, originalHash: String = base, authorized: Boolean = true) =
+            request("PUT", "fs/text?path=$path", bytes, authenticated = authorized, headers = mapOf(
+                "X-Loxis-Original-Sha256" to originalHash,
+                "X-Transfer-File-Sha256" to WifiDropCrypto.sha256Hex(bytes)
+            ))
+
+        assertEquals(401, put(replacement, authorized = false).status)
+        assertEquals(422, put(byteArrayOf(0xc0.toByte(), 0)).status)
+        assertEquals(413, put(ByteArray(DriveTextFile.LIMIT + 1)).status)
+        assertEquals(409, put(replacement, originalHash = "0".repeat(64)).status)
+        assertTrue(file.readBytes().contentEquals(original))
+
+        val saved = put(replacement)
+        assertEquals(200, saved.status)
+        assertEquals(WifiDropCrypto.sha256Hex(replacement), saved.json().getString("sha256"))
+        assertTrue(file.readBytes().contentEquals(replacement))
+        assertEquals(200, put(replacement).status)
+        assertEquals(409, put(original).status)
+        assertEquals(listOf("notes.txt"), received.list()?.toList())
+    }
+
+    @Test
+    fun updateEndpointRequiresAuthenticationAndRejectsGenericApkOpen() {
+        val path = JSONObject().put("path", "@loxisdrop/test.apk")
+        assertEquals(401, jsonRequest("POST", "fs/loxis-update", path, authenticated = false).status)
+        assertEquals(403, jsonRequest("POST", "fs/open", path).status)
+        assertEquals(422, jsonRequest("POST", "fs/loxis-update", JSONObject().put("path", "notes.txt")).status)
+        assertEquals(503, jsonRequest("POST", "fs/loxis-update", path).status)
+    }
+
+    @Test
+    fun updaterAcceptsOnlyTheInstalledPackageSignerAndNonDowngrades() {
+        val installedKeys = setOf(android.content.pm.Signature(byteArrayOf(1)))
+        fun accepts(
+            candidate: String = "com.loxis.wear", version: Long = 50,
+            keys: Set<android.content.pm.Signature> = installedKeys
+        ) =
+            LoxisUpdate.accepts("com.loxis.wear", 49, installedKeys, candidate, version, keys)
+        assertTrue(accepts())
+        assertFalse(accepts("another.package"))
+        assertFalse(accepts(version = 48))
+        assertFalse(accepts(keys = emptySet()))
+        assertFalse(accepts(keys = setOf(android.content.pm.Signature(byteArrayOf(2)))))
+    }
+
+    private fun transfer(operation: String, path: String, to: String, auth: Boolean = true) =
+        jsonRequest("POST", "fs/$operation", JSONObject().put("path", path).put("destinationDir", to), auth)
+
+    @Test
+    fun movesTreesAcrossRootsAndPreservesConflicts() {
+        val folder = File(external, "Folder").apply { mkdir() }
+        val nested = File(folder, "sub").apply { mkdir() }
+        File(nested, "note.txt").writeText("original")
+        assertEquals(401, transfer("move", "Folder", "@loxisdrop", false).status)
+        assertEquals(400, transfer("move", "Folder", "Folder/sub").status)
+        assertEquals(403, transfer("move", "@loxisdrop", "").status)
+        assertEquals(403, transfer("move", "Folder", "@media").status)
+        assertEquals(403, transfer("move", "Folder", "@loxisdrop/ms").status)
+        assertEquals(400, transfer("move", "Folder", "../received").status)
+        assertEquals(404, transfer("move", "Folder", "missing").status)
+        assertEquals("@loxisdrop/Folder", transfer("move", "Folder", "@loxisdrop").json().getString("path"))
+        assertFalse(folder.exists())
+        val path = "@loxisdrop/Folder/sub/note.txt"
+        val note = File(external, "note.txt").apply { writeText("existing") }
+        assertEquals(409, transfer("move", path, "").status)
+        assertEquals("existing", note.readText())
+        folder.mkdir()
+        assertEquals(200, transfer("move", path, "Folder").status)
+        assertEquals(200, transfer("move", "Folder/note.txt", "@loxisdrop").status)
+        assertEquals(200, transfer("move", "@loxisdrop/note.txt", "@loxisdrop/Folder").status)
+        assertEquals("original", File(received, "Folder/note.txt").readText())
+    }
+
+    @Test
+    fun rejectsLinkedDestinationAndNestedSourceLinks() {
+        val folder = File(external, "source").apply { mkdir() }
+        val link = File(folder, "link")
+        try {
+            Files.createSymbolicLink(link.toPath(), received.toPath())
+        } catch (_: java.nio.file.FileSystemException) {
+            org.junit.Assume.assumeTrue("Symlinks unavailable", false)
+        }
+        File(external, "note").writeText("text")
+        assertEquals(403, transfer("move", "note", "source/link").status)
+        assertEquals(403, transfer("move", "source", "@loxisdrop").status)
+        assertTrue(folder.exists())
+        assertTrue(received.list()!!.isEmpty())
+    }
+
+    private fun archive(vararg entries: String) {
+        ZipOutputStream(File(external, "files.ZIP").outputStream()).use { out ->
+            for (name in entries) {
+                out.putNextEntry(ZipEntry(name))
+                if (!name.endsWith('/')) out.write("content".encodeToByteArray())
+                out.closeEntry()
+            }
+        }
+    }
+
+    @Test
+    fun extractsIntoNewFolderOnlyAndKeepsArchive() {
+        archive("nested/note.txt", "empty/")
+        assertEquals(401, transfer("extract", "files.ZIP", "@loxisdrop", false).status)
+        val result = transfer("extract", "files.ZIP", "@loxisdrop")
+        assertEquals(200, result.status)
+        assertEquals("@loxisdrop/files", result.json().getString("path"))
+        assertTrue(File(external, "files.ZIP").exists())
+        assertTrue(File(received, "files/empty").isDirectory)
+        val note = File(received, "files/nested/note.txt")
+        assertEquals("content", note.readText())
+        note.writeText("changed")
+        assertEquals(409, transfer("extract", "files.ZIP", "@loxisdrop").status)
+        assertEquals("changed", note.readText())
+    }
+
+    @Test
+    fun rejectsUnsafeOrOversizedArchivesWithoutPublishingPartialOutput() {
+        for (bad in listOf("../escape", "/absolute", "a/../../escape", "a\\b", "C:/drive", ".loxisdrop-hidden")) {
+            archive("ok.txt", bad)
+            assertEquals(400, transfer("extract", "files.ZIP", "@loxisdrop").status)
+            assertTrue(received.list()!!.isEmpty())
+        }
+        archive(*(0..2048).map { "$it/" }.toTypedArray())
+        assertEquals(413, transfer("extract", "files.ZIP", "@loxisdrop").status)
+        File(external, "files.ZIP").writeText("invalid")
+        assertEquals(400, transfer("extract", "files.ZIP", "@loxisdrop").status)
+        assertTrue(received.list()!!.isEmpty())
+    }
+
+    private fun drive(operation: String, vararg values: Pair<String, Any>) =
+        jsonRequest("POST", "fs/$operation", JSONObject().apply { values.forEach { put(it.first, it.second) } })
+
+    @Test
+    fun newRoutesRequireAuthentication() {
+        for (route in listOf("create", "copy", "zip", "trash", "restore", "purge", "install-apk",
+            "uninstall-app", "reconcile-gallery")) {
+            assertEquals(401, request("POST", "fs/$route", authenticated = false).status)
+        }
+        for (route in listOf("zip", "trash", "search", "info", "apps", "apk-info", "analysis")) {
+            assertEquals(401, request("GET", "fs/$route", authenticated = false).status)
+        }
+    }
+
+    @Test
+    fun createsAndCopiesArbitraryExtensionsWithoutOverwriting() {
+        assertEquals(200, drive("create", "path" to "", "name" to "empty.data").status)
+        assertEquals(0L, File(external, "empty.data").length())
+        assertEquals(400, drive("create", "path" to "", "name" to "../escape").status)
+        assertEquals(403, drive("create", "path" to "", "name" to ".loxisdrop-trash").status)
+        val text = "Привіт 👋"
+        assertEquals(200, drive("create", "path" to "", "name" to "example.test", "content" to text).status)
+        val file = File(external, "example.test")
+        assertEquals(text, file.readText())
+        assertEquals(409, transfer("copy", file.name, "").status)
+        val duplicate = drive("copy", "path" to file.name, "destinationDir" to "", "conflict" to "keepBoth")
+        assertEquals("example (2).test", duplicate.json().getString("name"))
+        assertEquals(text, File(external, "example (2).test").readText())
+        assertEquals(400, drive("move", "path" to file.name, "destinationDir" to "", "conflict" to "replace").status)
+        assertEquals(text, file.readText())
+        val dest = File(received, file.name).apply { writeText("old") }
+        val skip = drive("move", "path" to file.name, "destinationDir" to "@loxisdrop", "conflict" to "skip")
+        assertTrue(skip.json().getBoolean("skipped"))
+        assertEquals("old", dest.readText())
+        assertEquals(200, drive("copy", "path" to file.name, "destinationDir" to "@loxisdrop",
+            "conflict" to "replace").status)
+        assertEquals(text, dest.readText())
+        assertEquals(text, file.readText())
+        val saved = request("GET", "fs/trash").json().getJSONArray("items").getJSONObject(0)
+        assertEquals(200, drive("restore", "id" to saved.getString("id"), "conflict" to "keepBoth").status)
+        assertEquals("old", File(received, "example (2).test").readText())
+    }
+
+    @Test
+    fun zipListsAndExtractsOnlyRequestedEntriesAndRollsBackFailure() {
+        val folder = File(external, "folder").apply { mkdir() }
+        File(folder, "a.txt").writeText("first")
+        File(folder, "b.txt").writeText("second")
+        File(received, "more.txt").writeText("third")
+        val paths = JSONArray().put("folder").put("@loxisdrop/more.txt")
+        assertEquals(400, drive("zip", "paths" to paths, "destinationDir" to "folder", "name" to "in.zip").status)
+        assertEquals(200, drive("zip", "paths" to paths, "destinationDir" to "", "name" to "pack.zip").status)
+        val entries = request("GET", "fs/zip?path=pack.zip").json().getJSONArray("items")
+        assertEquals(setOf("folder", "folder/a.txt", "folder/b.txt", "more.txt"),
+            (0 until entries.length()).map { entries.getJSONObject(it).getString("name") }.toSet())
+        fun extract(name: String) = drive("extract", "path" to "pack.zip", "destinationDir" to "@loxisdrop",
+            "entries" to JSONArray().put(name), "conflict" to "replace")
+        assertEquals(200, extract("folder/a.txt").status)
+        val first = File(received, "pack/folder/a.txt")
+        assertEquals("first", first.readText())
+        assertFalse(File(received, "pack/folder/b.txt").exists())
+        assertFalse(File(received, "pack/more.txt").exists())
+        assertEquals(404, extract("missing").status)
+        assertEquals("first", first.readText())
+        assertEquals(0, request("GET", "fs/trash").json().getJSONArray("items").length())
+        assertEquals(200, extract("folder").status)
+        assertEquals("second", File(received, "pack/folder/b.txt").readText())
+    }
+
+    @Test
+    fun trashSurvivesRestartAndCannotBeAccessedThroughNormalRoutes() {
+        val tree = File(external, "tree").apply { mkdir() }
+        File(tree, "report.bin").writeText("payload")
+        val deleted = drive("trash", "path" to "tree").json()
+        val id = deleted.getString("id")
+        assertFalse(tree.exists())
+        assertEquals(403, drive("trash", "path" to "").status)
+        assertEquals(403, drive("trash", "path" to "@loxisdrop").status)
+        assertEquals(400, drive("purge", "id" to "../tree").status)
+        assertEquals(403, request("GET", "fs/list?path=.loxisdrop-trash").status)
+        assertEquals(403, request("DELETE", "fs/item?path=.loxisdrop-trash/$id").status)
+        assertEquals(0, request("GET", "fs/search?q=report").json().getJSONArray("items").length())
+        close()
+        startServer()
+        val list = request("GET", "fs/trash").json().getJSONArray("items")
+        assertEquals(id, list.getJSONObject(0).getString("id"))
+        assertEquals(200, drive("restore", "id" to id).status)
+        assertEquals("payload", File(tree, "report.bin").readText())
+        val second = drive("trash", "path" to "tree").json().getString("id")
+        assertEquals(200, drive("purge", "id" to second).status)
+        assertEquals(404, drive("restore", "id" to second).status)
+        assertFalse(tree.exists())
+    }
+
+    @Test
+    fun recursiveInfoAndSearchReflectBothRootsAndExcludeInternalFiles() {
+        File(external, "docs/deep").mkdirs()
+        File(external, "docs/deep/Report.txt").writeText("123")
+        File(external, "docs/readme").writeText("4567")
+        assertEquals(200, transfer("copy", "docs", "@loxisdrop").status)
+        assertEquals(400, transfer("copy", "docs", "docs/deep").status)
+        File(received, "docs/.loxisdrop-report").writeText("excluded")
+        val found = request("GET", "fs/search?q=report").json().getJSONArray("items")
+        assertEquals(setOf("docs/deep/Report.txt", "@loxisdrop/docs/deep/Report.txt"),
+            (0 until found.length()).map { found.getJSONObject(it).getString("path") }.toSet())
+        val info = request("GET", "fs/info?path=@loxisdrop/docs").json()
+        assertEquals(7L, info.getLong("size"))
+        assertEquals(2, info.getInt("fileCount"))
+        assertEquals(1, info.getInt("directoryCount"))
     }
 
     private fun pair(pin: String) = jsonRequest("POST", "watch/pair",

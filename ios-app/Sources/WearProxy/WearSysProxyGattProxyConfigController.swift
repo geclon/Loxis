@@ -15,6 +15,7 @@ internal final class WearSysProxyGattProxyConfigController {
     static let l2capRetryDelaysSeconds: [TimeInterval] = [6.0, 7.0, 7.0]
     var configCharacteristic: CBCharacteristic? {
         didSet {
+            if configCharacteristic != nil { manager.keepAlive.resetProxyFallback() }
             if oldValue !== configCharacteristic {
                 lastSentProxyConfig = nil
                 lastProxyConfigWriteAt = 0
@@ -35,6 +36,10 @@ internal final class WearSysProxyGattProxyConfigController {
     var l2capRetryAttempt: Int = 0
     private var l2capRetryDeadline: TimeInterval?
     private var l2capRetryExhausted = false
+    private var finalLegacyProbePeerID: UUID?
+    var needsFinalLegacyProbe: Bool {
+        l2capRetryExhausted && manager.keepAlive.needsFinalLegacyProbe
+    }
     var l2capRetryDelaysForTesting: [TimeInterval]?
     var proxyConfigWriteForTesting: ((CBL2CAPPSM, Int) -> Void)?
     var peripheralReconnectForTesting: (() -> Void)?
@@ -42,6 +47,14 @@ internal final class WearSysProxyGattProxyConfigController {
     var watchPeripheralIDForTesting: UUID?
     var serviceUnavailableRetryTickCountForTesting: Int = 0
     var serviceUnavailableRetryIntervalForTesting: TimeInterval?
+    private enum InvalidHandleRecovery {
+        case ready, rediscovering, blocked
+    }
+    private var invalidHandleRecovery: InvalidHandleRecovery = .ready
+
+    var allowsKeepAliveProxyFallback: Bool {
+        manager.proxyInternetEnabled && configCharacteristic == nil && proxyConfigWriteForTesting == nil && invalidHandleRecovery == .ready
+    }
 
     var isWatchPeripheralConnected: Bool {
         watchPeripheralConnectedForTesting ?? (manager.connector.watchPeripheral?.state == .connected)
@@ -54,7 +67,14 @@ internal final class WearSysProxyGattProxyConfigController {
     func retryProxyConfigOnBleQueue() {
         guard !manager.l2cap.isL2capSessionActiveOrStarting,
               manager.shouldRun, !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress,
-              manager.l2cap.publishedPSM > 0, isWatchPeripheralConnected, activeWatchPeripheralID != nil,
+              manager.l2cap.publishedPSM > 0 else { return }
+        if manager.keepAlive.canRetryProxyFallback {
+            guard canWriteDuringL2capRecovery() else { return }
+            manager.incrementChangeId()
+            manager.keepAlive.sendProxyFallback()
+            return
+        }
+        guard isWatchPeripheralConnected, activeWatchPeripheralID != nil,
               configCharacteristic != nil || proxyConfigWriteForTesting != nil,
               canWriteDuringL2capRecovery() else { return }
         manager.incrementChangeId()
@@ -100,13 +120,16 @@ internal final class WearSysProxyGattProxyConfigController {
         discoveredServices: [String],
         onMessage: ((String) -> Void)? = nil
     ) -> Bool {
-        guard !manager.l2cap.isL2capSessionActiveOrStarting && manager.l2cap.v1Session?.isChannelOpen != true else {
+        guard manager.proxyInternetEnabled, !manager.l2cap.isL2capSessionActiveOrStarting && manager.l2cap.v1Session?.isChannelOpen != true else {
             return false
         }
         manager.shouldRun = true
         manager.connector.reconnectAttempt = 0
         lastDiscoveredServiceUUIDs = discoveredServices
+        if manager.keepAlive.canRetryProxyFallback { return true }
         manager.setConnectionState(.serviceUnavailable)
+        manager.keepAlive.considerProxyFallback()
+        if manager.keepAlive.canRetryProxyFallback { return true }
         manager.setDiagnostic(BridgeDiagnosticMapper.diagnostic(for: .sysProxyServiceUnavailable))
         let servicesDesc = discoveredServices.isEmpty ? "none" : discoveredServices.joined(separator: ", ")
         let psmDesc = manager.l2cap.publishedPSM > 0 ? "L2CAP PSM \(manager.l2cap.publishedPSM) open" : "L2CAP publishing active"
@@ -142,6 +165,7 @@ internal final class WearSysProxyGattProxyConfigController {
 
     func startServiceUnavailableRetryTimer(for peripheral: CBPeripheral?) {
         stopServiceUnavailableRetryTimer()
+        guard manager.proxyInternetEnabled, !manager.keepAlive.canRetryProxyFallback else { return }
         scheduleServiceUnavailableRetry(for: peripheral, attempt: 0)
     }
 
@@ -174,7 +198,8 @@ internal final class WearSysProxyGattProxyConfigController {
               !manager.isStoppedByUser,
               !manager.acl.isAclResetTeardownInProgress,
               manager.sessionGeneration == generation,
-              manager.connectionState == .serviceUnavailable else {
+              manager.connectionState == .serviceUnavailable,
+              !manager.keepAlive.canRetryProxyFallback else {
             stopServiceUnavailableRetryTimer()
             return
         }
@@ -208,6 +233,11 @@ internal final class WearSysProxyGattProxyConfigController {
     }
 
     func handleDiscoveryFailure(on peripheral: CBPeripheral, reason: String) {
+        guard manager.proxyInternetEnabled else { return }
+        if invalidHandleRecovery == .rediscovering {
+            stopForInvalidProxyConfigHandle()
+            return
+        }
         guard peripheral.state == .connected else {
             reconnectWatchPeripheral(peripheral, reason: reason)
             return
@@ -224,7 +254,7 @@ internal final class WearSysProxyGattProxyConfigController {
 
     func startDiscoveryTimeoutTimer(for peripheral: CBPeripheral?) {
         stopDiscoveryTimeoutTimer()
-        guard manager.shouldRun, !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress,
+        guard manager.proxyInternetEnabled, manager.shouldRun, !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress,
               !manager.l2cap.isL2capSessionActiveOrStarting, manager.l2cap.v1Session?.isChannelOpen != true else { return }
         let generation = manager.sessionGeneration
         let timer = DispatchSource.makeTimerSource(queue: bleQueue)
@@ -271,15 +301,25 @@ internal final class WearSysProxyGattProxyConfigController {
     // MARK: - CBPeripheralDelegate
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard manager.shouldRun, !manager.acl.isAclResetTeardownInProgress else { return }
+        guard manager.shouldRun, !manager.acl.isAclResetTeardownInProgress,
+              invalidHandleRecovery != .blocked else { return }
         guard manager.connector.watchPeripheral?.identifier == peripheral.identifier else { return }
         stopDiscoveryTimeoutTimer()
 
         let isL2capOpen = manager.l2cap.isL2capSessionActiveOrStarting || (manager.l2cap.v1Session?.isChannelOpen == true)
+        if finalLegacyProbePeerID == peripheral.identifier, !isL2capOpen {
+            guard error == nil,
+                  let proxy = peripheral.services?.first(where: { $0.uuid == WearSysProxyManager.serviceUUID }) else {
+                finalLegacyProbePeerID = nil
+                return
+            }
+            peripheral.discoverCharacteristics([WearSysProxyManager.configCharUUID, WearSysProxyManager.pingCharUUID], for: proxy)
+            return
+        }
         let isWaitingServiceUnavailable = (manager.connectionState == .serviceUnavailable)
         if let error = error {
             manager.logMessage("⚠️ Service discovery failed: \(error.localizedDescription)")
-            if isL2capOpen || isWaitingServiceUnavailable {
+            if isL2capOpen || isWaitingServiceUnavailable || manager.keepAlive.canRetryProxyFallback {
                 return
             }
             handleDiscoveryFailure(on: peripheral, reason: "GATT service discovery failed")
@@ -287,6 +327,13 @@ internal final class WearSysProxyGattProxyConfigController {
         }
 
         let services = peripheral.services ?? []
+        // The scan may contain only 180A; check the full service list once available.
+        if !isL2capOpen, !manager.connector.canReuse(peripheral) {
+            manager.logMessage("Ignoring Apple Bluetooth peripheral without a Wear proxy")
+            manager.connector.releaseUnverifiedWatch(peripheral)
+            manager.connector.beginSearch()
+            return
+        }
         let serviceUUIDStrings = services.map { $0.uuid.uuidString }
         let uuidList = serviceUUIDStrings.isEmpty ? "none" : serviceUUIDStrings.joined(separator: ", ")
         if !isWaitingServiceUnavailable {
@@ -303,9 +350,17 @@ internal final class WearSysProxyGattProxyConfigController {
                 manager.logMessage("🎯 Found ProxyGattServer (\(svc.uuid.uuidString)) during active L2CAP. Discovering characteristics...")
                 peripheral.discoverCharacteristics([WearSysProxyManager.configCharUUID, WearSysProxyManager.pingCharUUID], for: svc)
             } else {
-                manager.logMessage("ℹ️ L2CAP V1 session already active; ignoring missing 3675C0FF")
+                manager.logMessage("L2CAP is active. No proxy GATT service needed.")
             }
             return
+        }
+
+        if !services.contains(where: { $0.uuid == WearSysProxyManager.serviceUUID }) {
+            if manager.keepAlive.canRetryProxyFallback { return }
+            if invalidHandleRecovery == .rediscovering {
+                stopForInvalidProxyConfigHandle()
+                return
+            }
         }
 
         if isWaitingServiceUnavailable {
@@ -324,6 +379,7 @@ internal final class WearSysProxyGattProxyConfigController {
             return
         }
 
+        if !manager.proxyInternetEnabled, !services.contains(where: { $0.uuid == WearSysProxyManager.serviceUUID }) { return }
         let currentAttempt = discoverAttempts
         switch evaluateDiscoveryAttempt(serviceUUIDStrings: serviceUUIDStrings, isL2capChannelOpen: isL2capOpen) {
         case .foundTargetService:
@@ -359,10 +415,14 @@ internal final class WearSysProxyGattProxyConfigController {
             return
         }
 
+        let invalidatedProxy = invalidatedServices.contains { $0.uuid == WearSysProxyManager.serviceUUID }
+        if !invalidatedProxy && (manager.keepAlive.canRetryProxyFallback || invalidHandleRecovery == .blocked) { return }
+
         let invalidatedList = invalidatedServices.map { $0.uuid.uuidString }.joined(separator: ", ")
         manager.logMessage("🔄 Watch GATT services changed (\(invalidatedList.isEmpty ? "service list" : invalidatedList)); checking for 3675C0FF...")
 
-        if invalidatedServices.contains(where: { $0.uuid == WearSysProxyManager.serviceUUID }) {
+        if invalidatedProxy {
+            if invalidHandleRecovery == .blocked { resetInvalidHandleRecovery() }
             configCharacteristic = nil
             pingCharacteristic = nil
             hasLoggedPingNotify = false
@@ -388,10 +448,18 @@ internal final class WearSysProxyGattProxyConfigController {
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard manager.shouldRun, !manager.acl.isAclResetTeardownInProgress,
+              invalidHandleRecovery != .blocked,
               manager.connector.watchPeripheral?.identifier == peripheral.identifier,
               service.uuid == WearSysProxyManager.serviceUUID else { return }
         stopDiscoveryTimeoutTimer()
         guard manager.connectionState != .serviceUnavailable else { return }
+        if finalLegacyProbePeerID == peripheral.identifier {
+            finalLegacyProbePeerID = nil
+            guard error == nil,
+                  service.characteristics?.contains(where: { $0.uuid == WearSysProxyManager.configCharUUID }) == true else { return }
+            resetL2capRetryBudget()
+            if manager.currentDiagnostic?.code == .l2capOpenFailed { manager.setDiagnostic(nil) }
+        }
 
         let isL2capOpen = manager.l2cap.isL2capSessionActiveOrStarting || (manager.l2cap.v1Session?.isChannelOpen == true)
         if let error = error {
@@ -416,8 +484,10 @@ internal final class WearSysProxyGattProxyConfigController {
         for ch in characteristics {
             if ch.uuid == WearSysProxyManager.configCharUUID {
                 foundConfig = true
+                manager.saveWatchPeripheralUUID(peripheral.identifier)
                 discoverAttempts = 0
                 manager.logMessage("🎯 Found ProxyConfig characteristic (\(ch.uuid.uuidString))!")
+                if manager.keepAlive.canRetryProxyFallback { resetL2capRetryBudget() }
                 configCharacteristic = ch
                 manager.connector.reconnectAttempt = 0
                 manager.setConnectionState(.active)
@@ -474,7 +544,7 @@ internal final class WearSysProxyGattProxyConfigController {
     // MARK: - Sending ProxyConfig Protobuf
 
     func sendProxyConfigIfReady() {
-        guard manager.shouldRun, !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress else { return }
+        guard manager.proxyInternetEnabled, manager.shouldRun, !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress else { return }
         guard !manager.l2cap.isL2capSessionActiveOrStarting else { return }
         guard configCharacteristic != nil || proxyConfigWriteForTesting != nil,
               let peerId = activeWatchPeripheralID else { return }
@@ -497,7 +567,8 @@ internal final class WearSysProxyGattProxyConfigController {
     }
 
     func sendProxyConfig() {
-        guard let peerId = activeWatchPeripheralID, canWriteDuringL2capRecovery() else { return }
+        guard let peerId = activeWatchPeripheralID, invalidHandleRecovery != .blocked,
+              canWriteDuringL2capRecovery() else { return }
         if let write = proxyConfigWriteForTesting {
             recordProxyConfigWrite(for: peerId)
             write(manager.l2cap.publishedPSM, manager.changeId)
@@ -526,9 +597,13 @@ internal final class WearSysProxyGattProxyConfigController {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard peripheral === manager.connector.watchPeripheral, characteristic === configCharacteristic else { return }
+        guard manager.proxyInternetEnabled, peripheral === manager.connector.watchPeripheral, characteristic === configCharacteristic else { return }
         if let error = error {
             manager.logMessage("⚠️ Failed to write ProxyConfig: \(error.localizedDescription)")
+            if recoverInvalidProxyConfigHandle(error, rediscover: {
+                self.startDiscoveryTimeoutTimer(for: peripheral)
+                peripheral.discoverServices([WearSysProxyManager.serviceUUID])
+            }) { return }
             // Fallback to withoutResponse if needed
             if characteristic.uuid == WearSysProxyManager.configCharUUID,
                manager.shouldRun,
@@ -545,8 +620,70 @@ internal final class WearSysProxyGattProxyConfigController {
                 lastProxyConfigWriteAt = 0
             }
         } else {
+            resetInvalidHandleRecovery()
             manager.logMessage("✅ ProxyConfig written to Watch. Waiting for Watch to open L2CAP...")
         }
+    }
+
+    @discardableResult
+    func recoverInvalidProxyConfigHandle(_ error: Error, rediscover: () -> Void) -> Bool {
+        let failure = error as NSError
+        guard failure.domain == CBATTErrorDomain, failure.code == CBATTError.Code.invalidHandle.rawValue
+        else { return false }
+        guard manager.shouldRun, !manager.acl.isAclResetTeardownInProgress,
+              !manager.l2cap.isL2capSessionActiveOrStarting else { return true }
+        if invalidHandleRecovery == .ready {
+            invalidHandleRecovery = .rediscovering
+            stopL2capRetryTimer()
+            resetL2capRetryBudget()
+            configCharacteristic = nil
+            pingCharacteristic = nil
+            hasLoggedPingNotify = false
+            discoverAttempts = 1
+            manager.logMessage("ProxyConfig ATT handle is invalid. Rediscovering the Watch GATT service and characteristics.")
+            manager.setConnectionState(.discovering)
+            manager.onStateChange(false, true, "Refreshing Watch GATT services...")
+            rediscover()
+        } else {
+            stopForInvalidProxyConfigHandle()
+        }
+        return true
+    }
+
+    func resetInvalidHandleRecovery() {
+        invalidHandleRecovery = .ready
+        finalLegacyProbePeerID = nil
+        if manager.currentDiagnostic?.code == .sysProxyInvalidHandle {
+            manager.setDiagnostic(nil)
+        }
+    }
+
+    private func stopForInvalidProxyConfigHandle() {
+        invalidHandleRecovery = .blocked
+        stopDiscoveryTimeoutTimer()
+        stopServiceUnavailableRetryTimer()
+        stopL2capRetryTimer()
+        configCharacteristic = nil
+        pingCharacteristic = nil
+        let diagnostic = BridgeDiagnosticMapper.diagnostic(for: .sysProxyInvalidHandle)
+        manager.setConnectionState(.error(diagnostic.title))
+        manager.setDiagnostic(diagnostic)
+        manager.logMessage(diagnostic.hint)
+        manager.onStateChange(false, false, diagnostic.title)
+    }
+
+    func didConfigureProxyOverKeepAlive() {
+        stopServiceUnavailableRetryTimer()
+        stopDiscoveryTimeoutTimer()
+        manager.connector.stopScanning()
+        manager.connector.stopReconnectTimer()
+        manager.connector.stopWatchCentralGraceTimer()
+        manager.acl.clearWatchCentralOnlyWindow()
+        if manager.currentDiagnostic?.code == .sysProxyServiceUnavailable {
+            manager.setDiagnostic(nil)
+        }
+        manager.setConnectionState(.active)
+        manager.onStateChange(false, true, "Waiting for Watch to open L2CAP over KeepAlive…")
     }
 
     // MARK: - Progressive L2CAP Retry Watchdog
@@ -555,9 +692,11 @@ internal final class WearSysProxyGattProxyConfigController {
         l2capRetryAttempt = 0
         l2capRetryDeadline = nil
         l2capRetryExhausted = false
+        finalLegacyProbePeerID = nil
     }
 
     private func canWriteDuringL2capRecovery() -> Bool {
+        guard manager.proxyInternetEnabled else { return false }
         if manager.l2cap.isL2capSessionActiveOrStarting { return true }
         if l2capRetryExhausted { return false }
         let now = ProcessInfo.processInfo.systemUptime
@@ -573,6 +712,26 @@ internal final class WearSysProxyGattProxyConfigController {
         stopL2capRetryTimer()
         manager.setDiagnostic(BridgeDiagnosticMapper.diagnostic(for: .l2capOpenFailed))
         manager.logMessage("L2CAP did not open on PSM \(manager.l2cap.publishedPSM) after ProxyConfig retries")
+        if let watch = manager.connector.watchPeripheral {
+            probeLegacyProxyAfterKeepAliveRetries(on: watch)
+        } else if needsFinalLegacyProbe {
+            manager.connector.reattachForFinalLegacyProbe()
+        }
+    }
+
+    func probeLegacyProxyAfterKeepAliveRetries(on peripheral: CBPeripheral) {
+        guard peripheral.state == .connected else { return }
+        probeLegacyProxyAfterKeepAliveRetries(for: peripheral.identifier) {
+            peripheral.discoverServices([WearSysProxyManager.serviceUUID])
+        }
+    }
+
+    func probeLegacyProxyAfterKeepAliveRetries(for peerID: UUID, discover: () -> Void) {
+        guard needsFinalLegacyProbe, manager.keepAlive.isSelectedFallbackPeer(peerID) else { return }
+        manager.keepAlive.finishLegacyProbeBudget()
+        finalLegacyProbePeerID = peerID
+        manager.logMessage("Checking once for 3675C0FF after the KeepAlive PSM retries")
+        discover()
     }
 
     func startL2capRetryTimer() {
@@ -610,7 +769,8 @@ internal final class WearSysProxyGattProxyConfigController {
     }
 
     private func handleL2capRetryTick() {
-        if !isWatchPeripheralConnected {
+        guard manager.proxyInternetEnabled else { return }
+        if !isWatchPeripheralConnected && !manager.keepAlive.canRetryProxyFallback {
             manager.logMessage("⚠️ Watch BLE disconnected while waiting for L2CAP")
             configCharacteristic = nil
             pingCharacteristic = nil

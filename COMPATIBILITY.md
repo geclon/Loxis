@@ -1,6 +1,22 @@
 # Devices tested with Loxis
 
-The initial setup was tested on a Galaxy Watch7 with Wear OS 6 and One UI Watch 8. The iPhone build targets iOS 16 or later. Other watch models and OS combinations still need reports. Complete the watch’s initial setup before installing Loxis.
+[Loxis v1.0.0-beta.3](https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.3) requires iOS 16 or later. Complete initial watch setup before installing Loxis.
+
+## Tested devices
+
+| Watch | OS | Result | Tested by |
+| --- | --- | --- | --- |
+| Galaxy Watch7 (`SM-L300`) | Wear OS 6 / One UI Watch 8 | Tested by the maintainer and confirmed by the community | Maintainer and [@roizoulou](https://github.com/roizoulou) |
+| Galaxy Watch Ultra 2 (`SM-L715F`) | Android 17 | Community-confirmed in Beta 3 for Bluetooth internet, notifications, contacts, L Drop and two-way Find | [@Sdaro7575](https://github.com/Sdaro7575) |
+| Google Pixel Watch 2 | Wear OS | *Diagnostic logs shared / companion fix pending confirmation* | [@Thebeastoftechnology](https://github.com/Thebeastoftechnology) |
+
+Beta 3 includes Android 17 Bluetooth and SysProxy fixes and a fix for using a Wear OS watch alongside Apple Watch. The Pixel Watch 2 results are still pending.
+
+## Bluetooth internet in Beta 3
+
+Loxis keeps `paired_device_os_type = 1` for native Gemini support. The iPhone detects the wire protocol on every L2CAP connection. A version 5 greeting selects SysProxy V1.5. Legacy native frames select V1. The method used to deliver the port is independent of that choice.
+
+On Android 16 and earlier, the watch normally exposes GATT service `3675C0FF`. On Android 17, the service may be stopped while the proxy works. In this case Loxis can receive the port over KeepAlive and write `cw_proxy_l2cap_psm` with the watch’s secure settings permission.
 
 ## Check your setup
 
@@ -9,5 +25,6 @@ The initial setup was tested on a Galaxy Watch7 with Wear OS 6 and One UI Watch 
 3. Turn off Wi-Fi and mobile data on the watch. Keep your phone online. Turn Bluetooth off in iPhone Settings for five seconds, then back on.
 4. Time three things separately from Bluetooth ON. Load a fresh web page on the watch, ring the iPhone from the watch and ring the watch from the iPhone. Record how long you waited if a feature did not recover. Internet access may return first.
 5. Restore your network settings. Repeat with the iPhone locked if possible. Note whether you needed to reopen Loxis or restart anything.
+6. If you also use an Apple Watch, leave it connected. Reboot the Wear OS watch, unlock it and try a call, notification, Find and L Drop again. Play music for ten minutes, pause and resume it, then close the player and check the watch face. Include both app build numbers in your report.
 
 [Send a compatibility report](https://github.com/geclon/Loxis/issues/new?template=compatibility.md). Reports of successful setups are useful too. Leave out personal information, screenshots of conversations and raw logs.

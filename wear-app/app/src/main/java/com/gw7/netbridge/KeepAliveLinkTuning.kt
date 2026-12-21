@@ -6,6 +6,9 @@ import android.bluetooth.le.ScanSettings
  * Pure, JVM-testable helpers for KeepAlive scan, service discovery, and PBAP timing.
  */
 internal object KeepAliveLinkTuning {
+    fun isIphoneFallback(target: CompanionTarget, candidate: CompanionTargetResolver.Candidate): Boolean =
+        !candidate.audio && (target.source == CompanionMacSource.COMPANION_ADDRESS || candidate.phoneScore >= 2)
+
     fun shouldRefreshGattCache(
         hasKeepAliveChar: Boolean,
         hasIntervalChar: Boolean,

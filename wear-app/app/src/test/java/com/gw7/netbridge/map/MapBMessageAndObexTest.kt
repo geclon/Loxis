@@ -195,17 +195,65 @@ class MapBMessageAndObexTest {
     fun usesInboxSenderAddressWithoutLookingUpVcardOrRequiringCachedRecipient() {
         val listing = """
             <MAP-msg-listing version="1.0">
-              <msg handle="11" subject="New message: Tea &amp; cake" sender_addressing="Mama &lt;MAILTO:mama@example.com&gt;"/>
+              <msg handle="11" subject="New message: Tea &amp; cake" sender_name="Mama" sender_addressing="Mama &lt;MAILTO:mama@example.com&gt;"/>
             </MAP-msg-listing>
         """.trimIndent()
         val output = ByteArrayOutputStream()
         val responses = connectResponse() + paths(3) + responseBody(listing) + paths(4) + packet(0xA0)
         val client = ObexClient(ByteArrayInputStream(responses), output)
         client.connect(ByteArray(16))
-        MapMasClient.pushInSession(client, null, "Hi", "MAMA@EXAMPLE.COM", null)
+        MapMasClient.pushInSession(client, null, "Hi", "Mama", null)
         val wire = output.toByteArray().decodeToString()
         assertTrue(wire.contains("\r\nEMAIL:mama@example.com\r\n"))
         assertFalse(wire.contains("TEL:"))
+    }
+
+    @Test
+    fun sendsToExplicitEmailWithoutConsultingInbox() {
+        val output = ByteArrayOutputStream()
+        val responses = connectResponse() + paths(4) + packet(0xA0)
+        val client = ObexClient(ByteArrayInputStream(responses), output)
+        client.connect(ByteArray(16))
+        MapMasClient.pushInSession(
+            client, RecipientHandle.Email("test@example.invalid"), "Hello", "abtest@example.invalid", "Same subject"
+        )
+        val wire = output.toByteArray().decodeToString()
+        assertTrue(wire.contains("\r\nEMAIL:abtest@example.invalid\r\n"))
+        assertTrue(wire.contains("\r\nHello\r\n"))
+        assertFalse(wire.contains("x-bt/MAP-msg-listing"))
+    }
+
+    @Test
+    fun ignoresNewerSubjectMatchWhenSenderDiffers() {
+        val listing = """
+            <MAP-msg-listing version="1.0">
+              <msg handle="11" datetime="20261020T120000" sender_name="Mama" sender_addressing="abtest@example.invalid"/>
+              <msg handle="12" datetime="20261020T130000" sender_name="Mamamia" subject="Same subject" sender_addressing="test@example.invalid"/>
+            </MAP-msg-listing>
+        """.trimIndent()
+        val output = ByteArrayOutputStream()
+        val responses = connectResponse() + paths(3) + responseBody(listing) + paths(4) + packet(0xA0)
+        val client = ObexClient(ByteArrayInputStream(responses), output)
+        client.connect(ByteArray(16))
+        MapMasClient.pushInSession(client, null, "Hello", "Mama", "Same subject")
+        assertTrue(output.toByteArray().decodeToString().contains("\r\nEMAIL:abtest@example.invalid\r\n"))
+    }
+
+    @Test
+    fun rejectsEqualMatchesWithTheSameNameAndDifferentAddresses() {
+        val listing = """
+            <MAP-msg-listing version="1.0">
+              <msg handle="11" datetime="20261020T120000" sender_name="Mama" sender_addressing="abtest@example.invalid"/>
+              <msg handle="12" datetime="20261020T130000" sender_name="Mama" sender_addressing="test@example.invalid"/>
+            </MAP-msg-listing>
+        """.trimIndent()
+        val responses = connectResponse() + paths(3) + responseBody(listing)
+        val client = ObexClient(ByteArrayInputStream(responses), ByteArrayOutputStream())
+        client.connect(ByteArray(16))
+        val failure = runCatching {
+            MapMasClient.pushInSession(client, RecipientHandle.Email("abtest@example.invalid"), "Hello", "Mama", null)
+        }.exceptionOrNull()
+        assertEquals("Ambiguous MAP sender", failure?.message)
     }
 
     @Test

@@ -17,10 +17,14 @@ public struct FeatureMask: OptionSet, Equatable, Sendable {
     public static let workMode = Self(rawValue: 0x40)
     public static let sleepPowerSaving = Self(rawValue: 0x80)
     public static let clipboardParts = Self(rawValue: 0x100)
-    public static let all: Self = [.battery, .findWatch, .findPhone, .notifications, .clipboard, .quietMode, .workMode, .sleepPowerSaving, .clipboardParts]
+    public static let phoneBattery = Self(rawValue: 0x200)
+    public static let notificationFilters = Self(rawValue: 0x400)
+    public static let phoneBatteryState = Self(rawValue: 0x2000)
+    public static let fastWatchBattery = Self(rawValue: 0x8000)
+    public static let all: Self = [.battery, .findWatch, .findPhone, .notifications, .clipboard, .quietMode, .workMode, .sleepPowerSaving, .clipboardParts, .phoneBattery, .notificationFilters, .phoneBatteryState, .fastWatchBattery]
 }
 
-public enum FeatureStatus: UInt8, Equatable {
+public enum FeatureStatus: UInt8, Equatable, Sendable {
     case ok = 0, invalid, busy, denied, unavailable, notFound, failed
 }
 
@@ -29,6 +33,8 @@ public enum FeatureFrameType: UInt8, CaseIterable {
     case find = 0x20, findResult = 0x21, findStop = 0x22
     case notification = 0x30, notificationAck = 0x31, dismiss = 0x32, dismissAck = 0x33
     case clipboardPush = 0x40, clipboardAck = 0x41, quietState = 0x50, quietAck = 0x51
+    case filterRequest = 0x34, filterReply = 0x35
+    case phoneBattery = 0x11
 
     public var isHandshake: Bool { self == .hello || self == .ready }
 
@@ -42,7 +48,7 @@ public enum FeatureFrameType: UInt8, CaseIterable {
 
     public var flags: UInt8 {
         switch self {
-        case .ready, .findResult, .notificationAck, .dismissAck, .clipboardAck, .quietAck: return 2
+        case .ready, .findResult, .notificationAck, .dismissAck, .clipboardAck, .quietAck, .filterReply: return 2
         default: return 0
         }
     }
@@ -52,7 +58,10 @@ public enum FeatureFrameType: UInt8, CaseIterable {
         case .hello: return 6...6
         case .ready: return 5...5
         case .battery: return 3...3
+        case .phoneBattery: return 1...2
         case .find, .quietAck: return 2...2
+        case .filterRequest: return 7...8
+        case .filterReply: return 1...128
         case .findStop: return 0...0
         case .notification: return 8...128
         case .dismiss, .quietState: return 4...4
@@ -63,7 +72,7 @@ public enum FeatureFrameType: UInt8, CaseIterable {
 
     var requestIds: ClosedRange<UInt16> {
         switch self {
-        case .hello, .ready, .battery, .findStop: return 0...0
+        case .hello, .ready, .battery, .phoneBattery, .findStop: return 0...0
         case .quietState: return 0...UInt16.max
         default: return 1...UInt16.max
         }
@@ -75,6 +84,7 @@ public enum FeatureFrameType: UInt8, CaseIterable {
         case .notification: return .notificationAck
         case .dismiss: return .dismissAck
         case .clipboardPush: return .clipboardAck
+        case .filterRequest: return .filterReply
         case .quietState: return .quietAck
         default: return nil
         }
@@ -85,8 +95,11 @@ public enum FeatureFrameType: UInt8, CaseIterable {
         case .hello: return fromWatch
         case .ready: return !fromWatch
         case .battery: return fromWatch && mask.contains(.battery)
+        case .phoneBattery: return !fromWatch && mask.contains(.phoneBattery)
         case .find, .findStop: return mask.contains(fromWatch ? .findPhone : .findWatch)
         case .findResult: return mask.contains(fromWatch ? .findWatch : .findPhone)
+        case .filterRequest: return !fromWatch && mask.contains(.notificationFilters)
+        case .filterReply: return fromWatch && mask.contains(.notificationFilters)
         case .notification, .dismissAck: return fromWatch && mask.contains(.notifications)
         case .dismiss, .notificationAck: return !fromWatch && mask.contains(.notifications)
         case .clipboardPush, .clipboardAck: return mask.contains(.clipboard)
@@ -324,6 +337,9 @@ public enum FeaturePayload: Equatable {
     case hello(versionsMask: UInt16, watchFeatures: FeatureMask)
     case ready(agreedFeatures: FeatureMask)
     case battery(FeatureBattery)
+    case filterRequest(FeatureFilterRequest)
+    case filterReply(FeatureStatus, FeatureFilterPage?)
+    case phoneBattery(Int?, Bool?)
     case find(FeatureFind)
     case findStop
     case notification(FeatureNotification)
@@ -369,11 +385,20 @@ public struct FeatureFrame: Equatable {
         case .battery:
             guard let value = FeatureBattery(Data(b)) else { throw FeatureChannelError.invalid }
             return .battery(value)
+        case .phoneBattery:
+            guard b[0] <= 100 || b[0] == 255 else { throw FeatureChannelError.invalid }
+            let level = b[0] == 255 ? nil : Int(b[0])
+            if b.count == 1 { return .phoneBattery(level, nil) }
+            guard b[1] <= 2 || b[1] == 255 else { throw FeatureChannelError.invalid }
+            let charging: Bool? = b[1] == 255 ? nil : (b[1] == 1 || b[1] == 2)
+            return .phoneBattery(level, charging)
         case .find:
             let value = FeatureFind(mode: b[0], durationSec: b[1])
             guard incoming || value.isValid else { throw FeatureChannelError.invalid }
             return .find(value)
         case .findStop: return .findStop
+        case .filterRequest: return .filterRequest(try FeatureFilterRequest(b))
+        case .filterReply: return try FeatureFilterPage.decode(b)
         case .notification: return .notification(try FeatureNotification(b))
         case .dismiss:
             let id = FeatureHeader.readLE(b)
@@ -576,9 +601,10 @@ public struct FeatureLimits {
 
     public init() {}
 
-    public mutating func resetBattery() {
-        batteryFrames = FeatureBucket(1, 1.0 / 30)
-        batteryBytes = FeatureBucket(15, 15.0 / 30)
+    public mutating func resetBattery(fast: Bool = false) {
+        let interval: Double = fast ? 3 : 30
+        batteryFrames = FeatureBucket(1, 1.0 / interval)
+        batteryBytes = FeatureBucket(15, 15.0 / interval)
     }
 
     public mutating func frame(_ header: FeatureHeader, now: TimeInterval) -> Bool {

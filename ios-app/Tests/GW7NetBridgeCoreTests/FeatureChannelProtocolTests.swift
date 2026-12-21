@@ -7,7 +7,7 @@ import XCTest
 
 final class FeatureChannelProtocolTests: XCTestCase {
     private let golden = [
-        "0101000000000000000006000100ff010000",
+        "0101000000000000000006000100ffa70000",
         "0102020000000000000005000125000000",
         "0110000001000000000003005a0201",
         "012000000201000034120200030a",
@@ -21,6 +21,9 @@ final class FeatureChannelProtocolTests: XCTestCase {
         "014102000a0000003712010003",
         "015000000b0000000000040001020001",
         "015102000c000000381202000601",
+        "013400000e0000003912070000000000000000",
+        "013502000f000000391209000001000000ff7fffff",
+        "011100000d0000000000010056",
     ]
 
     private func hex(_ value: String) -> Data {
@@ -32,6 +35,55 @@ final class FeatureChannelProtocolTests: XCTestCase {
             index = end
         }
         return result
+    }
+
+    func testPhoneBatteryIsOneByteAndRequiresBothPeers() throws {
+        let type = FeatureFrameType.phoneBattery
+        let legacy = FeatureMask(rawValue: 0x1ff)
+        XCTAssertEqual(try FeatureFrame(hex(golden[16])).payload, .phoneBattery(86, nil))
+        XCTAssertTrue(type.allows(fromWatch: false, mask: .all))
+        XCTAssertFalse(type.allows(fromWatch: true, mask: .all))
+        for (watch, phone) in [(legacy, FeatureMask.all), (FeatureMask.all, legacy)] {
+            let ready = try FeatureNegotiation.ready(for: FeatureNegotiation.hello(supported: watch), supported: phone)
+            let agreed = try FeatureNegotiation.agreed(from: ready, offered: watch)
+            XCTAssertEqual(agreed, legacy)
+            XCTAssertFalse(type.allows(fromWatch: false, mask: agreed))
+        }
+        let header = try FeatureHeader(type: type, sequence: 1, requestId: 0, payloadLength: 1)
+        for percent: UInt8 in [0, 100, 255] {
+            let value = try FeatureFrame(header: header, payload: Data([percent]))
+            XCTAssertEqual(value.payload, .phoneBattery(percent == 255 ? nil : Int(percent), nil))
+        }
+        let twoByteHeader = try FeatureHeader(type: type, sequence: 2, requestId: 0, payloadLength: 2)
+        XCTAssertEqual(try FeatureFrame(header: twoByteHeader, payload: Data([72, 1])).payload, .phoneBattery(72, true))
+        XCTAssertEqual(try FeatureFrame(header: twoByteHeader, payload: Data([100, 2])).payload, .phoneBattery(100, true))
+        XCTAssertEqual(try FeatureFrame(header: twoByteHeader, payload: Data([55, 0])).payload, .phoneBattery(55, false))
+        XCTAssertEqual(try FeatureFrame(header: twoByteHeader, payload: Data([55, 255])).payload, .phoneBattery(55, nil))
+        XCTAssertThrowsError(try FeatureFrame(header: twoByteHeader, payload: Data([55, 3])))
+        for bad in ["", "65", "fe", "0103", "010000"] {
+            XCTAssertThrowsError(try FeatureFrame(header: header, payload: hex(bad)))
+        }
+        XCTAssertThrowsError(try FeatureHeader(type: type, sequence: 1, requestId: 1, payloadLength: 1))
+    }
+
+    func testBatteryPayloadVectorsAndDirection() throws {
+        let vectors: [(String, Int?, UInt8, Bool?)] = [
+            ("000000", 0, 0, false), ("550101", 85, 1, true),
+            ("640201", 100, 2, true), ("550301", 85, 3, true), ("ffffff", nil, 255, nil)
+        ]
+        for (bytes, level, charging, power) in vectors {
+            let packet = try FeatureFrame(hex("011000000100000000000300" + bytes))
+            guard case .battery(let value) = packet.payload else { return XCTFail("Expected battery") }
+            XCTAssertEqual(value.level, level)
+            XCTAssertEqual(value.charging, charging)
+            XCTAssertEqual(value.externalPower, power)
+        }
+        for invalid in ["650101", "550401", "550102", "5501", "55010100"] {
+            XCTAssertNil(FeatureBattery(hex(invalid)))
+        }
+        XCTAssertTrue(FeatureFrameType.battery.allows(fromWatch: true, mask: .battery))
+        XCTAssertFalse(FeatureFrameType.battery.allows(fromWatch: false, mask: .all))
+        XCTAssertFalse(FeatureFrameType.battery.allows(fromWatch: true, mask: []))
     }
 
     func testGoldenVectors() throws {
@@ -189,6 +241,10 @@ final class FeatureChannelProtocolTests: XCTestCase {
         XCTAssertTrue(limits.frame(battery, now: 1))
         XCTAssertFalse(limits.frame(battery, now: 30.999))
         XCTAssertTrue(limits.frame(battery, now: 31))
+        limits.resetBattery(fast: true)
+        XCTAssertTrue(limits.frame(battery, now: 32))
+        XCTAssertFalse(limits.frame(battery, now: 34.999))
+        XCTAssertTrue(limits.frame(battery, now: 35))
         let watch = UUID()
         let other = UUID()
         XCTAssertTrue(FeaturePeerGuard.matchesWatch(watch, activeWatch: watch, keepAliveSubscribers: [other]))

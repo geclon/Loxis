@@ -1,0 +1,73 @@
+include: project.yml
+settings:
+  base:
+    CODE_SIGNING_ALLOWED: YES
+    CODE_SIGNING_REQUIRED: YES
+    CODE_SIGN_STYLE: Automatic
+    AD_HOC_CODE_SIGNING_ALLOWED: NO
+    DRIVE_APP_ID: com.loxis.app
+    CURRENT_PROJECT_VERSION: "46472"
+
+targetTemplates:
+  DriveExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - DriveExtensions/DriveExtensionSession.swift
+      - DriveExtensions/DriveAppGroup.swift
+      - Sources/WearProxy/WiFiDrop/WatchFileManagerClient.swift
+      - Sources/WearProxy/WiFiDrop/WatchDriveClient.swift
+      - Sources/WearProxy/WiFiDrop/WiFiDropProtocol.swift
+      - Sources/WearProxy/ReminderSync/ReminderSyncModels.swift
+      - Sources/WearProxy/LoxisL10n.swift
+      - Sources/WearProxy/Resources
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_ENTITLEMENTS: DriveExtensions/Extension.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+
+targets:
+  Loxis:
+    sources:
+      - DriveExtensions/DriveExtensionSession.swift
+      - DriveExtensions/DriveBluetoothFiles.swift
+      - DriveExtensions/DriveBluetoothOutbox.swift
+      - DriveExtensions/DriveAppGroup.swift
+    dependencies:
+      - target: DriveFiles
+        embed: true
+        link: false
+      - target: DriveShare
+        embed: true
+        link: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(DRIVE_APP_ID)
+        CODE_SIGN_ENTITLEMENTS: DriveExtensions/App.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) DRIVE_EXTENSIONS DRIVE_HOST
+  WatchBatteryWidgets:
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(DRIVE_APP_ID).WatchBatteryWidgets
+  DriveFiles:
+    templates: [DriveExtension]
+    sources:
+      - DriveExtensions/DriveBluetoothFiles.swift
+      - DriveExtensions/DriveProvider.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(DRIVE_APP_ID).DriveFiles
+        INFOPLIST_FILE: DriveExtensions/Files.plist
+  DriveShare:
+    templates: [DriveExtension]
+    sources:
+      - DriveExtensions/DriveShareController.swift
+      - Sources/WearProxy/WiFiDrop/DriveShareAttachment.swift
+      - DriveExtensions/DriveBluetoothOutbox.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(DRIVE_APP_ID).DriveShare
+        INFOPLIST_FILE: DriveExtensions/Share.plist

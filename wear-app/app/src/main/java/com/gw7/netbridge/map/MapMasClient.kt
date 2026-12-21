@@ -328,7 +328,9 @@ internal object MapMasClient {
         onBeforePut: () -> Unit = {}
     ) {
         val cached = recipient.validated(countryIso, allowLocalFallback = true)
-        val resolved = try {
+        // A notification with an explicit address already identifies the reply target.
+        val direct = senderName?.let { PbapContactStore.resolveDirectHandle(it, countryIso) }
+        val resolved = direct ?: try {
             resolveFromInbox(client, senderName, messageSnippet, countryIso)
         } catch (e: ObexResponseException) {
             cached ?: throw e
@@ -362,10 +364,10 @@ internal object MapMasClient {
     ): RecipientHandle? {
         val sender = PbapContactStore.normalizeName(senderName.orEmpty())
         val snippet = PbapContactStore.normalizeName(messageSnippet.orEmpty())
-        if (sender.isEmpty() && snippet.isEmpty()) return null
+        if (sender.isEmpty()) return null
         client.openMessageFolder()
         val listing = client.get("x-bt/MAP-msg-listing", "inbox", listingParams)
-        val message = matchingMessage(listing, sender, snippet) ?: return null
+        val message = matchingMessage(listing, sender, snippet, countryIso) ?: return null
         val address = message.address.orEmpty()
         val strictAddress = validEmail(address) ?: validPhone(address, countryIso, allowLocalFallback = false)
         if (strictAddress != null) return strictAddress
@@ -388,8 +390,9 @@ internal object MapMasClient {
             senderPhone.takeLast(9) == listedPhone.takeLast(9)
     }
 
-    private fun matchingMessage(listing: ByteArray, sender: String, snippet: String): InboxMessage? {
+    private fun matchingMessage(listing: ByteArray, sender: String, snippet: String, countryIso: String?): InboxMessage? {
         var newest: InboxMessage? = null
+        val addresses = mutableSetOf<RecipientHandle>()
         val parser = SAXParserFactory.newInstance().newSAXParser()
         parser.parse(listing.inputStream(), object : DefaultHandler() {
             private var inListing = false
@@ -402,22 +405,24 @@ internal object MapMasClient {
                 val rawName = attrs.getValue("sender_name").orEmpty()
                 val nameKey = PbapContactStore.normalizeName(rawName)
                 val address = attrs.getValue("sender_addressing")
-                val senderMatches = sender.isNotEmpty() && (
-                    nameKey == sender || (sender.length >= 3 && nameKey.contains(sender)) ||
-                        addressMatches(sender, address.orEmpty())
-                    )
+                val senderMatches = nameKey == sender ||
+                    (sender.length >= 3 && " $nameKey ".contains(" $sender ")) ||
+                    addressMatches(sender, address.orEmpty())
+                if (!senderMatches) return
                 val subject = PbapContactStore.normalizeName(attrs.getValue("subject").orEmpty())
                 val subjectMatches = subject.isNotEmpty() && snippet.isNotEmpty() && (
                     subject.contains(snippet) || snippet.contains(subject) ||
                         (snippet.length >= 10 && subject.contains(snippet.take(10)))
                     )
-                if (!senderMatches && !subjectMatches) return
-                if (!senderMatches && sender.isNotEmpty() && rawName.isNotBlank() &&
-                    minOf(subject.length, snippet.length) < 6
-                ) return
                 val datetime = attrs.getValue("datetime").orEmpty()
-                val matchCount = if (senderMatches && subjectMatches) 2 else 1
+                val matchCount = if (subjectMatches) 2 else 1
                 val previous = newest
+                if (previous != null && matchCount < previous.matchCount) return
+                if (previous == null || matchCount > previous.matchCount) addresses.clear()
+                val listed = address.orEmpty()
+                val handle = validEmail(listed.lowercase(Locale.ROOT))
+                    ?: validPhone(listed, countryIso, allowLocalFallback = true)
+                if (handle != null) addresses.add(handle)
                 if (previous == null || matchCount > previous.matchCount ||
                     (matchCount == previous.matchCount && datetime > previous.datetime)
                 ) {
@@ -429,6 +434,7 @@ internal object MapMasClient {
                 if (name == "MAP-msg-listing") inListing = false
             }
         })
+        require(addresses.size <= 1) { "Ambiguous MAP sender" }
         return newest
     }
 

@@ -60,7 +60,7 @@ internal final class WearSysProxyL2capSessionController {
     }
 
     func resumeSuspendedListener() {
-        guard suspendedPSM != 0, publishedPSM == 0, !isPublishingL2CAP,
+        guard manager.proxyInternetEnabled, suspendedPSM != 0, publishedPSM == 0, !isPublishingL2CAP,
               !discardPendingL2capPublication, manager.shouldRun, !manager.isStoppedByUser,
               !manager.acl.isAclResetTeardownInProgress else {
             discardSuspendedListener()
@@ -75,6 +75,7 @@ internal final class WearSysProxyL2capSessionController {
             handleL2capOpen(channel, error: nil)
         } else {
             manager.gatt.sendProxyConfigIfReady()
+            manager.keepAlive.considerProxyFallback()
         }
     }
 
@@ -125,7 +126,7 @@ internal final class WearSysProxyL2capSessionController {
     }
 
     func publishL2CAP() {
-        guard manager.shouldRun,
+        guard manager.proxyInternetEnabled, manager.shouldRun,
               !manager.isStoppedByUser,
               !manager.acl.isAclResetTeardownInProgress,
               publishedPSM == 0,
@@ -187,14 +188,15 @@ internal final class WearSysProxyL2capSessionController {
             return
         }
         stopL2capPublishTimers()
-        let canPublish = manager.shouldRun && !manager.isStoppedByUser && !manager.acl.isAclResetTeardownInProgress
+        let canPublish = manager.proxyInternetEnabled && manager.shouldRun && !manager.isStoppedByUser && !manager.acl.isAclResetTeardownInProgress
         let accept = isPublishingL2CAP && canPublish
         isPublishingL2CAP = false
         discardPendingL2capPublication = false
         guard error == nil, psm != 0 else {
+            guard canPublish else { return }
             manager.logMessage("❌ Failed to publish L2CAP channel: \(error?.localizedDescription ?? "invalid PSM")")
             manager.setDiagnostic(BridgeDiagnosticMapper.diagnostic(for: .l2capPublishFailed))
-            if canPublish { scheduleL2capPublishRetry(reason: "L2CAP publication failed") }
+            scheduleL2capPublishRetry(reason: "L2CAP publication failed")
             return
         }
         guard accept else {
@@ -209,12 +211,13 @@ internal final class WearSysProxyL2capSessionController {
         manager.incrementChangeId()
         manager.logMessage("🎉 L2CAP channel published. PSM: \(psm) (changeId: \(manager.changeId))")
         manager.gatt.sendProxyConfigIfReady()
+        manager.keepAlive.considerProxyFallback()
     }
 
     enum IncomingChannel: Equatable { case hold, accept, reject }
 
     func disposition(for psm: CBL2CAPPSM) -> IncomingChannel {
-        guard psm != 0, manager.shouldRun, !manager.isStoppedByUser,
+        guard manager.proxyInternetEnabled, psm != 0, manager.shouldRun, !manager.isStoppedByUser,
               !manager.acl.isAclResetTeardownInProgress else { return .reject }
         if psm == publishedPSM { return .accept }
         if psm == suspendedPSM, publishedPSM == 0, !isPublishingL2CAP { return .hold }
@@ -222,7 +225,7 @@ internal final class WearSysProxyL2capSessionController {
     }
 
     func handleL2capOpen(_ channel: CBL2CAPChannel?, error: Error?) {
-        guard manager.shouldRun, !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress else {
+        guard manager.proxyInternetEnabled, manager.shouldRun, !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress else {
             channel?.inputStream?.close()
             channel?.outputStream?.close()
             return
@@ -260,11 +263,15 @@ internal final class WearSysProxyL2capSessionController {
         manager.connector.stopReconnectTimer()
         manager.gatt.stopL2capRetryTimer()
         manager.gatt.resetL2capRetryBudget()
+        if manager.keepAlive.canRetryProxyFallback { manager.keepAlive.finishLegacyProbeBudget() }
         manager.connector.stopConnectTimeoutTimer()
         manager.gatt.stopServiceUnavailableRetryTimer()
         manager.connector.stopWatchCentralGraceTimer()
         manager.acl.clearWatchCentralOnlyWindow()
         manager.connector.reconnectAttempt = 0
+        // .active tracks the BLE transport lifecycle; protocol readiness is
+        // separate. Clear the previous session's ready state immediately.
+        manager.onStateChange(false, true, "Connected to watch; waiting for SysProxy")
         manager.setConnectionState(.active)
         manager.setDiagnostic(nil)
         manager.logMessage("🔗 Watch connected to L2CAP channel (PSM \(channel.psm))")
@@ -282,7 +289,7 @@ internal final class WearSysProxyL2capSessionController {
         v1Session?.stop()
         v1Session = nil
 
-        manager.logMessage("🚀 Starting WearSysProxyV1Session (V1 direct socket multiplexer)...")
+        manager.logMessage("🚀 Opening the native SysProxy session...")
 
         weak var weakSession: WearSysProxyV1Session?
         let session = WearSysProxyV1Session(
@@ -293,11 +300,17 @@ internal final class WearSysProxyL2capSessionController {
             dnsFastPathEnabled: manager.dnsFastPathEnabled,
             verboseStreamLogging: manager.verboseStreamLogging,
             internalLoopbackHandler: manager.internalLoopbackHandler,
-            onStateChange: { [weak manager] conn, auth, text in
-                manager?.onStateChange(conn, auth, text)
+            onStateChange: { [weak manager] first, second, text in
+                manager?.bleQueue.async { [weak manager] in
+                    guard let manager, let session = weakSession, manager.l2cap.v1Session === session else { return }
+                    manager.onStateChange(first, second, text)
+                }
             },
             onMetrics: { [weak manager] active, down, up, rtt in
-                manager?.onMetrics(active, down, up, rtt)
+                manager?.bleQueue.async { [weak manager] in
+                    guard let manager, let session = weakSession, manager.l2cap.v1Session === session else { return }
+                    manager.onMetrics(active, down, up, rtt)
+                }
             },
             onLog: { [weak manager] msg in
                 manager?.logMessage(msg)
@@ -314,7 +327,7 @@ internal final class WearSysProxyL2capSessionController {
                           let session = weakSession,
                           manager.l2cap.v1Session === session else { return }
                     manager.onLinkLoss?(.channelClosed)
-                    manager.logMessage("🔌 Watch closed the Companion SysProxy V1 session")
+                    manager.logMessage("🔌 Watch closed the Companion SysProxy session")
                     manager.l2cap.v1Session = nil
                     #if os(iOS)
                     manager.feature.setPeer(nil)
@@ -332,9 +345,10 @@ internal final class WearSysProxyL2capSessionController {
 
     private func scheduleRecoveryAfterL2capClose() {
         let generation = manager.sessionGeneration
+        let internetGeneration = manager.proxyInternetGeneration
         // A radio power-off can close the streams before the CoreBluetooth state callbacks.
         bleQueue.asyncAfter(deadline: .now() + .milliseconds(300)) { [weak manager] in
-            guard let manager, manager.sessionGeneration == generation,
+            guard let manager, manager.sessionGeneration == generation, manager.proxyInternetGeneration == internetGeneration,
                   manager.connector.effectiveCentralState == .poweredOn,
                   manager.keepAlive.effectivePeripheralState == .poweredOn,
                   !manager.l2cap.isL2capSessionActiveOrStarting else { return }
@@ -348,10 +362,21 @@ internal final class WearSysProxyL2capSessionController {
             manager.onStateChange(false, false, WearSysProxyManager.stoppedStatusSentinel)
             return
         }
-        guard !manager.acl.isAclResetTeardownInProgress else { return }
+        guard manager.proxyInternetEnabled, !manager.acl.isAclResetTeardownInProgress else { return }
 
         manager.setDiagnostic(BridgeDiagnosticMapper.diagnostic(for: .l2capChannelClosed))
         manager.keepAlive.ensureKeepAliveServiceAndAdvertising()
+        manager.keepAlive.considerProxyFallback()
+        if manager.keepAlive.canRetryProxyFallback {
+            manager.connector.stopReconnectTimer()
+            manager.onStateChange(false, true, "Waiting for SysProxy to reopen over KeepAlive…")
+            if publishedPSM == 0 {
+                publishL2CAP()
+            } else {
+                manager.gatt.retryProxyConfigOnBleQueue()
+            }
+            return
+        }
         if aclConnected {
             manager.connector.stopReconnectTimer()
             if publishedPSM > 0, manager.gatt.configCharacteristic != nil {
@@ -375,7 +400,7 @@ internal final class WearSysProxyL2capSessionController {
     }
 
     func startPathMonitorIfNeeded() {
-        if pathMonitor == nil {
+        if manager.proxyInternetEnabled && pathMonitor == nil {
             let monitor = NWPathMonitor()
             monitor.pathUpdateHandler = { [weak manager, weak monitor] path in
                 guard let manager, let monitor = monitor, manager.shouldRun, manager.l2cap.pathMonitor === monitor else { return }

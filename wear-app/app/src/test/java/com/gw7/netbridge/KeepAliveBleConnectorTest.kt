@@ -129,6 +129,19 @@ class KeepAliveBleConnectorTest {
     }
 
     @Test
+    fun userPresentChecksForAnAbsentLinkWithoutWaitingForARetry() {
+        assertNull(connector.pendingRetryRunnable)
+        assertNull(connector.activeScanCallback)
+
+        service.screenPowerReceiver.onReceive(service, Intent(Intent.ACTION_USER_PRESENT))
+        val scan = checkNotNull(connector.activeScanCallback)
+        service.screenPowerReceiver.onReceive(service, Intent(Intent.ACTION_SCREEN_ON))
+
+        assertSame(scan, connector.activeScanCallback)
+        assertEquals(1, scanner.scanCallbacks.size)
+    }
+
+    @Test
     fun screenOffStopsScanCancelsWakeupAlarmAndSchedulesFallbackRetry() {
         assertScanTimeoutScheduled(SCAN_TIMEOUT_MS)
         val timeout = checkNotNull(connector.scanTimeoutRunnable)
@@ -327,6 +340,79 @@ class KeepAliveBleConnectorTest {
         aclConnected(phone)
         assertSame(scan, connector.activeScanCallback)
         assertNull(connector.activeGatt)
+    }
+
+    private fun connectWithOnlyAppleServices(): Pair<BluetoothGatt, RecordingFeatureGatt> {
+        shadowOf(phone).setBondState(BluetoothDevice.BOND_BONDED)
+        com.gw7.netbridge.ancs.AncsClient.preferences(context).edit()
+            .putBoolean(com.gw7.netbridge.ancs.AncsClient.ENABLED_KEY, false).commit()
+        AmsClient.preferences(context).edit().putBoolean(AmsClient.ENABLED_KEY, false).commit()
+        connector.connectToDiscoveredDevice(phone, isFallback = false)
+        val gatt = checkNotNull(connector.activeGatt)
+        val recording = Shadow.extract<RecordingFeatureGatt>(gatt)
+        recording.addDiscoverableService(BluetoothGattService(
+            AmsProtocol.SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY
+        ))
+        // Enter at initial service discovery: Robolectric cannot negotiate a real radio PHY.
+        service.stateMachine.onConnectionStateChange(phone.address, BluetoothGatt.GATT_SUCCESS,
+            BluetoothProfile.STATE_CONNECTED, isFallback = false)
+        service.gattSession.beginInitialServiceDiscoveryIfNeeded(gatt)
+        advance(0)
+        assertTrue(service.gattSession.systemServicesOnly)
+        assertFalse(service.gattSession.keepAliveSubscribedViaCccdForGatt)
+        return gatt to recording
+    }
+
+    private fun publishControls(recording: RecordingFeatureGatt) {
+        val characteristic = keepAliveCharacteristic()
+        val keepAlive = checkNotNull(characteristic.service)
+        keepAlive.characteristic(BleCentralKeepAliveService.KEEPALIVE_INTERVAL_CHAR_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE)
+        recording.addDiscoverableService(keepAlive)
+        recording.allowCharacteristicNotification(characteristic)
+    }
+
+    @Test
+    @Config(shadows = [RecordingFeatureGatt::class])
+    fun normalGattFindsLateKeepAliveWithoutServiceChangedOrInternet() {
+        val (gatt, recording) = connectWithOnlyAppleServices()
+        publishControls(recording)
+        advance(2_000)
+        assertTrue(service.gattSession.keepAliveSubscribedViaCccdForGatt)
+        assertSame(gatt, connector.activeGatt)
+        assertFalse(service.gattSession.systemServicesOnly)
+        assertEquals(0, recording.refreshCount)
+    }
+
+    @Test
+    @Config(shadows = [RecordingFeatureGatt::class])
+    fun absentAppParksSameGattThenWakeFindsControlsWithoutAnotherScan() {
+        val (gatt, recording) = connectWithOnlyAppleServices()
+        advance(60_000)
+        assertEquals(BleCentralKeepAliveService.MAX_DISCOVER_RETRIES, service.gattSession.discoverRetryCount)
+        assertNull(service.gattSession.discoverRetryRunnable)
+        assertNull(connector.pendingRetryRunnable)
+        assertSame(gatt, connector.activeGatt)
+        assertFalse(shadowOf(gatt).isClosed)
+        publishControls(recording)
+        connector.handleScreenOn()
+        advance(0)
+        assertTrue(service.gattSession.keepAliveSubscribedViaCccdForGatt)
+        assertSame(gatt, connector.activeGatt)
+        assertNull(connector.activeScanCallback)
+    }
+
+    @Test
+    @Config(shadows = [RecordingFeatureGatt::class])
+    fun missingServiceRetryDoesNotSubscribeAfterBondLoss() {
+        val (gatt, recording) = connectWithOnlyAppleServices()
+        shadowOf(phone).setBondState(BluetoothDevice.BOND_NONE)
+        publishControls(recording)
+        advance(60_000)
+        connector.handleScreenOn()
+        advance(0)
+        assertSame(gatt, connector.activeGatt)
+        assertFalse(service.gattSession.keepAliveSubscribedViaCccdForGatt)
     }
 
     private fun keepAliveCharacteristic() = BluetoothGattService(

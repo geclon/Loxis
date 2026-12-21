@@ -16,6 +16,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.Intent
 import android.os.PowerManager
 import android.provider.Settings
+import com.gw7.netbridge.CompanionTargetResolver.Candidate
 import android.os.Process
 import android.service.notification.StatusBarNotification
 import com.gw7.netbridge.ancs.TelegramNotificationListenerService
@@ -69,6 +70,17 @@ class BleCentralKeepAliveTest {
         }
         assertNull(parseHfpCallToString("BluetoothHeadsetClientCall{mState: DIALING}"))
         assertNull(parseHfpCallToString("BluetoothHeadsetClientCall{mId: -1}"))
+    }
+
+    @Test
+    fun directBondFallbackRequiresIphoneEvidenceAndRejectsAudio() {
+        val address = "AA:BB:CC:DD:EE:FF"
+        val target = CompanionTarget(address, CompanionMacSource.BONDED_DEVICE)
+        val configured = target.copy(source = CompanionMacSource.COMPANION_ADDRESS)
+        assertFalse(KeepAliveLinkTuning.isIphoneFallback(target, Candidate(address, 0x020C)))
+        assertTrue(KeepAliveLinkTuning.isIphoneFallback(target, Candidate(address, name = "iPhone")))
+        assertTrue(KeepAliveLinkTuning.isIphoneFallback(configured, Candidate(address)))
+        assertFalse(KeepAliveLinkTuning.isIphoneFallback(configured, Candidate(address, 0x0404)))
     }
 
     @Test
@@ -214,7 +226,7 @@ class BleCentralKeepAliveTest {
         val target = CompanionTargetResolver.resolveTarget(
             companionAddressRaw = "aa:bb:cc:dd:ee:01",
             pairedDeviceOsType = WearSysProxySettingsEnforcer.PAIRED_OS_TYPE_IOS,
-            bondedMacs = listOf("11:22:33:44:55:66")
+            candidates = listOf(Candidate("11:22:33:44:55:66"))
         )
         assertEquals(
             CompanionTarget("AA:BB:CC:DD:EE:01", CompanionMacSource.COMPANION_ADDRESS),
@@ -227,30 +239,59 @@ class BleCentralKeepAliveTest {
         val matchingBonded = CompanionTargetResolver.resolveTarget(
             companionAddressRaw = "aa:bb:cc:dd:ee:02",
             pairedDeviceOsType = 1,
-            bondedMacs = listOf("11:22:33:44:55:66", "AA:BB:CC:DD:EE:02")
+            candidates = listOf(Candidate("11:22:33:44:55:66"), Candidate("AA:BB:CC:DD:EE:02"))
         )
         assertEquals(
             CompanionTarget("AA:BB:CC:DD:EE:02", CompanionMacSource.BONDED_DEVICE),
             matchingBonded
         )
 
-        val firstBonded = CompanionTargetResolver.resolveTarget(
+        val singleBonded = CompanionTargetResolver.resolveTarget(
             companionAddressRaw = "invalid-mac",
             pairedDeviceOsType = null,
-            bondedMacs = listOf("00:00:00:00:00:00", "22:33:44:55:66:77", "88:99:AA:BB:CC:DD")
+            candidates = listOf(Candidate("00:00:00:00:00:00"), Candidate("22:33:44:55:66:77"))
         )
         assertEquals(
             CompanionTarget("22:33:44:55:66:77", CompanionMacSource.BONDED_DEVICE),
-            firstBonded
+            singleBonded
         )
 
         assertNull(
             CompanionTargetResolver.resolveTarget(
                 companionAddressRaw = null,
                 pairedDeviceOsType = null,
-                bondedMacs = emptyList()
+                candidates = emptyList()
             )
         )
+    }
+
+    @Test
+    fun selectsPhoneByClassOrAppleServicesAndRejectsAudioOrAmbiguity() {
+        val buds = Candidate("AA:BB:CC:DD:EE:01", 0x244404, name = "Galaxy Buds4 Pro")
+        val phone = Candidate("AA:BB:CC:DD:EE:02", 0x7A020C)
+        val unknown = Candidate("AA:BB:CC:DD:EE:03")
+        val apple = Candidate("AA:BB:CC:DD:EE:04", services = listOf(com.gw7.netbridge.ams.AmsProtocol.SERVICE_UUID))
+        fun select(address: String?, vararg peers: Candidate) =
+            CompanionTargetResolver.resolveTarget(address, 1, peers.toList())?.mac
+        assertEquals(phone.address, select(null, buds, unknown, phone))
+        assertEquals(phone.address, select(buds.address, buds, phone))
+        assertEquals(apple.address, select("AA:BB:CC:DD:EE:05", buds, phone, apple))
+        assertEquals(apple.address, select(null, apple, phone, buds))
+        assertNull(select(null, buds))
+        assertNull(select(null, unknown, unknown.copy(address = phone.address)))
+    }
+
+    @Test
+    fun forcedAndroidOsModePrefersAppleEvidenceAndUsesActiveBleForEqualPhones() {
+        val oldAndroid = Candidate("AA:BB:CC:DD:EE:01", 0x020c)
+        val iPhone = Candidate("AA:BB:CC:DD:EE:02", 0x020c, name = "iPhone")
+        val activeBuds = Candidate("AA:BB:CC:DD:EE:03", 0x244404, activeBleLink = true)
+        assertEquals(iPhone.address, CompanionTargetResolver.resolveTarget(
+            oldAndroid.address, 1, listOf(oldAndroid.copy(activeBleLink = true), activeBuds, iPhone)
+        )?.mac)
+        assertEquals(iPhone.address, CompanionTargetResolver.resolveTarget(
+            oldAndroid.address, 1, listOf(oldAndroid, activeBuds, iPhone.copy(name = null, activeBleLink = true))
+        )?.mac)
     }
 
     @Test
@@ -810,6 +851,23 @@ class BleCentralKeepAlivePowerTest {
     private val gatt = ShadowBluetoothGatt.newInstance(FeatureGattTestDevice(keepAlive).device)
     private val recording = Shadow.extract<RecordingFeatureGatt>(gatt)
     private val governor = service.powerLink.powerGovernor
+
+    @Test
+    fun unbondedNativeIphoneServicesKeepLinkOpenWithoutRetry() {
+        shadowOf(gatt.device).setBondState(BluetoothDevice.BOND_NONE)
+        recording.gattCallback = callback
+        recording.addDiscoverableService(BluetoothGattService(
+            com.gw7.netbridge.ancs.AncsProtocol.SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY
+        ))
+        service.bleConnector.activeGatt = gatt
+        service.gattSession.beginInitialServiceDiscoveryIfNeeded(gatt)
+        advance(0)
+        assertTrue(service.featureClients.isStartedForGatt)
+        assertFalse(service.gattSession.keepAliveSubscribedForGatt)
+        assertFalse(service.gattSession.gattCacheRefreshedForGatt)
+        assertNull(service.gattSession.discoverRetryRunnable)
+        assertEquals(gatt, service.bleConnector.activeGatt)
+    }
 
     private fun startLink(adaptive: Boolean, interactive: Boolean = true): LinkPowerFrame {
         recording.gattCallback = callback

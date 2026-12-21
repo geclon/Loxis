@@ -43,6 +43,74 @@ internal final class WearSysProxyCentralConnector {
         return .scheduleCentralReconnect
     }
 
+    func canReuse(_ peripheral: CBPeripheral) -> Bool {
+        WearSysProxyManager.canReuseWatch(
+            name: peripheral.name ?? "", serviceUUIDs: peripheral.services?.map(\.uuid) ?? []
+        )
+    }
+
+    // A CBCentral may subscribe before CoreBluetooth can provide its CBPeripheral.
+    // Keep the subscription authoritative across scans and delayed retries.
+    var selectedSubscriberID: UUID?
+
+    var subscribedWatchID: UUID? {
+        guard let id = selectedSubscriberID,
+              manager.keepAlive.keepAliveCharacteristic?.subscribedCentrals?.contains(where: { $0.identifier == id }) == true
+        else { return nil }
+        return id
+    }
+
+    func releaseUnverifiedWatch(_ old: CBPeripheral) {
+        guard old.identifier == watchPeripheral?.identifier else { return }
+        stopConnectTimeoutTimer()
+        manager.gatt.stopDiscoveryTimeoutTimer()
+        manager.gatt.stopServiceUnavailableRetryTimer()
+        manager.gatt.stopL2capRetryTimer()
+        manager.keepAlive.resetProxyFallback()
+        manager.gatt.lastDiscoveredServiceUUIDs = []
+        disconnectPeripheral(old, expectDisconnect: true)
+        manager.setConnectionState(.searching)
+    }
+
+    func selectKeepAliveSubscriber(_ subscriber: CBCentral) -> Bool {
+        guard manager.shouldRun, !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress else { return false }
+        let id = subscriber.identifier
+        let candidate: CBPeripheral?
+        if let central = manager.centralManager, central.state == .poweredOn {
+            candidate = central.retrievePeripherals(withIdentifiers: [id]).first
+        } else {
+            candidate = nil
+        }
+        if let candidate, !canReuse(candidate) { return false }
+        let live = manager.l2cap.isL2capSessionActiveOrStarting || manager.l2cap.v1Session?.isChannelOpen == true
+        if let old = watchPeripheral, old.identifier != id {
+            let hasProxy = manager.gatt.configCharacteristic != nil ||
+                old.services?.contains(where: { $0.uuid == WearSysProxyManager.serviceUUID }) == true
+            guard WearSysProxyManager.shouldReplaceWatch(current: old.identifier, subscriber: id,
+                                                        hasProxy: hasProxy, liveChannel: live) else { return false }
+            manager.logMessage("Switching from unverified BLE candidate to KeepAlive subscriber")
+            releaseUnverifiedWatch(old)
+        }
+        if let previous = selectedSubscriberID ?? manager.adaptive.activeAdaptiveCentralID ?? manager.adaptive.keepAliveCentral?.identifier,
+           previous != id {
+            guard !live else { return false }
+            manager.adaptive.clearAdaptiveConnection()
+            manager.keepAlive.resetProxyFallback()
+        }
+        selectedSubscriberID = id
+        manager.adaptive.keepAliveCentral = subscriber
+        clearConnectTimedOut(id)
+        // Never fall back to a different device when this peer isn't visible as a peripheral yet.
+        if watchPeripheral == nil, !live {
+            if let candidate {
+                connectToWatch(candidate)
+            } else {
+                prepareForWatchConnection()
+            }
+        }
+        return true
+    }
+
     func reattachWatchOnActiveAclIfNeeded(for watchCentral: CBCentral, reason: String) {
         guard manager.shouldRun,
               !manager.acl.isAclResetTeardownInProgress,
@@ -52,8 +120,9 @@ internal final class WearSysProxyCentralConnector {
               central.state == .poweredOn else {
             return
         }
+        if let selected = subscribedWatchID, selected != watchCentral.identifier { return }
         if let directPeripheral = central.retrievePeripherals(withIdentifiers: [watchCentral.identifier]).first,
-           !isConnectTimedOutRecently(directPeripheral.identifier) {
+           canReuse(directPeripheral), !isConnectTimedOutRecently(directPeripheral.identifier) {
             manager.acl.clearWatchCentralOnlyWindow()
             stopWatchCentralGraceTimer()
             stopReconnectTimer()
@@ -73,28 +142,46 @@ internal final class WearSysProxyCentralConnector {
         }
     }
 
+    func reattachForFinalLegacyProbe() {
+        guard let id = subscribedWatchID,
+              let central = manager.centralManager, central.state == .poweredOn,
+              let peripheral = central.retrievePeripherals(withIdentifiers: [id]).first,
+              canReuse(peripheral) else { return }
+        connectToWatch(peripheral)
+    }
+
     // MARK: - GATT Client (CBCentralManagerDelegate)
 
     func findAlreadyConnectedWatch(in central: CBCentralManager) -> (peripheral: CBPeripheral, logMessage: String)? {
-        // 1. Reattach immediately to an already-connected saved Watch peripheral (e.g. LE ACL opened by Watch Central keep-alive)
-        if let savedUUID = manager.savedWatchPeripheralUUID() {
-            let known = central.retrievePeripherals(withIdentifiers: [savedUUID])
-            if let savedPeripheral = known.first(where: { $0.state == .connected && !isConnectTimedOutRecently($0.identifier) }) {
-                let name = savedPeripheral.name ?? ""
-                return (savedPeripheral, "⌚️ Reusing existing BLE ACL for saved Watch (\(name.isEmpty ? savedUUID.uuidString : name))")
-            }
+        if let id = subscribedWatchID {
+            guard let peer = central.retrievePeripherals(withIdentifiers: [id]).first,
+                  canReuse(peer), !isConnectTimedOutRecently(id) else { return nil }
+            return (peer, "Reattaching to KeepAlive subscriber")
         }
-
-        // 2. Direct match on target ProxyGattServer service UUID (no name filter gating!).
+        // Prioritize a connected ProxyGattServer over a cached or name-only match.
+        let savedUUID = manager.savedWatchPeripheralUUID()
         let directConnected = central.retrieveConnectedPeripherals(withServices: [WearSysProxyManager.serviceUUID])
-        if let p = directConnected.first(where: { !isConnectTimedOutRecently($0.identifier) }) {
+            .filter { !WearSysProxyManager.isAppleWatchName($0.name ?? "") && !isConnectTimedOutRecently($0.identifier) }
+        if let p = directConnected.first(where: { $0.identifier == savedUUID }) ?? directConnected.first {
             let name = p.name ?? ""
             return (p, "⌚️ Found a connected Watch with the target service: \(name.isEmpty ? "Wear OS Watch (Proxy Service)" : name)")
         }
 
-        // 3. Fallback check for system-connected peripherals via standard & Wear OS watch services
+        if let savedUUID,
+           let known = central.retrievePeripherals(withIdentifiers: [savedUUID]).first,
+           known.state == .connected, canReuse(known), !isConnectTimedOutRecently(savedUUID) {
+            return (known, "⌚️ Reusing verified Watch BLE connection")
+        }
+
+        // Fallback for watches with no advertised ProxyGattServer.
+        let wearConnected = central.retrieveConnectedPeripherals(withServices: WearSysProxyManager.wearSpecificServices)
+        let wearIDs = Set(wearConnected.map(\.identifier))
+        let appleIDs = Set(central.retrieveConnectedPeripherals(withServices: Array(WearSysProxyManager.appleWatchServices))
+            .map(\.identifier))
         let otherConnected = central.retrieveConnectedPeripherals(withServices: WearSysProxyManager.standardWatchServiceUUIDs)
         for p in otherConnected where !isConnectTimedOutRecently(p.identifier) {
+            // System-connected peripherals can be returned before their service objects exist.
+            guard !appleIDs.contains(p.identifier) || wearIDs.contains(p.identifier) else { continue }
             let name = p.name ?? ""
             if manager.isTargetWatch(name: name, peripheral: p) {
                 return (p, "⌚️ Found a connected Watch: \(name.isEmpty ? "Wear OS Watch" : name)")
@@ -108,6 +195,7 @@ internal final class WearSysProxyCentralConnector {
         guard manager.shouldRun,
               !manager.acl.isAclResetTeardownInProgress,
               manager.connectionState != .serviceUnavailable,
+              !manager.keepAlive.canRetryProxyFallback,
               let central = manager.centralManager,
               central.state == .poweredOn else { return }
         guard watchPeripheral == nil else { return }
@@ -115,6 +203,7 @@ internal final class WearSysProxyCentralConnector {
         stopReconnectTimer()
         manager.setConnectionState(.searching)
         manager.keepAlive.ensureKeepAliveServiceAndAdvertising()
+        guard watchPeripheral == nil, !manager.keepAlive.canRetryProxyFallback else { return }
 
         let remainingWatchCentral = manager.acl.remainingWatchCentralOnlySeconds()
         if remainingWatchCentral > 0 {
@@ -261,6 +350,7 @@ internal final class WearSysProxyCentralConnector {
         manager.feature.endSession()
         #endif
         watchPeripheral = nil
+        manager.gatt.resetInvalidHandleRecovery()
         manager.gatt.configCharacteristic = nil
         manager.gatt.pingCharacteristic = nil
         manager.gatt.hasLoggedPingNotify = false
@@ -283,10 +373,13 @@ internal final class WearSysProxyCentralConnector {
     #if os(iOS)
     func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
         guard central === manager.centralManager, manager.shouldRun, !manager.isStoppedByUser else { return }
-        if let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
-           let restored = peripherals.first {
+        if let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] {
             let savedUUID = manager.savedWatchPeripheralUUID()
-            let target = peripherals.first(where: { $0.identifier == savedUUID }) ?? restored
+            let selected = subscribedWatchID
+            let eligible = peripherals.filter { canReuse($0) && (selected == nil || $0.identifier == selected) }
+            guard let target = eligible.first(where: { $0.identifier == savedUUID })
+                ?? eligible.first(where: { manager.isTargetWatch(name: $0.name ?? "", peripheral: $0) })
+            else { return }
             watchPeripheral = target
             target.delegate = manager
             manager.logMessage("♻️ Restored Watch BLE central state (\(target.name ?? target.identifier.uuidString), state=\(target.state.rawValue))")
@@ -357,15 +450,16 @@ internal final class WearSysProxyCentralConnector {
               watchPeripheral == nil,
               !manager.acl.shouldBypassCentralSearchForWatchCentral() else { return }
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? ""
+        if let selected = subscribedWatchID, peripheral.identifier != selected { return }
+        guard !WearSysProxyManager.isAppleWatchName(peripheral.name ?? "") else { return }
         var advertisedServices = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
+        advertisedServices.append(contentsOf: advertisementData[CBAdvertisementDataOverflowServiceUUIDsKey] as? [CBUUID] ?? [])
         if let periphServices = peripheral.services {
             advertisedServices.append(contentsOf: periphServices.map { $0.uuid })
         }
-        let isMatch = WearSysProxyManager.shouldAcceptDiscoveredPeripheral(
-            name: name,
-            serviceUUIDs: advertisedServices,
-            rssi: RSSI.intValue
-        )
+        let isMatch = subscribedWatchID == peripheral.identifier
+            ? WearSysProxyManager.canReuseWatch(name: name, serviceUUIDs: advertisedServices)
+            : WearSysProxyManager.shouldAcceptDiscoveredPeripheral(name: name, serviceUUIDs: advertisedServices, rssi: RSSI.intValue)
 
         if isMatch {
             if advertisedServices.contains(WearSysProxyManager.serviceUUID) {
@@ -388,6 +482,7 @@ internal final class WearSysProxyCentralConnector {
         prepareForWatchConnection()
         manager.gatt.stopL2capRetryTimer()
         manager.gatt.stopDiscoveryTimeoutTimer()
+        manager.gatt.resetInvalidHandleRecovery()
         watchPeripheral = peripheral
         manager.gatt.configCharacteristic = nil
         manager.gatt.pingCharacteristic = nil
@@ -407,6 +502,7 @@ internal final class WearSysProxyCentralConnector {
         manager.centralManager?.cancelPeripheralConnection(peripheral)
         if watchPeripheral?.identifier == peripheral.identifier {
             watchPeripheral = nil
+            manager.gatt.resetInvalidHandleRecovery()
             manager.gatt.configCharacteristic = nil
             manager.gatt.pingCharacteristic = nil
             manager.gatt.hasLoggedPingNotify = false
@@ -427,10 +523,14 @@ internal final class WearSysProxyCentralConnector {
         stopConnectTimeoutTimer()
         expectedDisconnectIDs.remove(peripheral.identifier)
         clearConnectTimedOut(peripheral.identifier)
+        if manager.keepAlive.canRetryProxyFallback {
+            manager.setConnectionState(.active)
+            manager.gatt.probeLegacyProxyAfterKeepAliveRetries(on: peripheral)
+            return
+        }
         guard manager.connectionState != .serviceUnavailable else {
             return
         }
-        manager.saveWatchPeripheralUUID(peripheral.identifier)
         manager.gatt.discoverAttempts = 1
         if !manager.l2cap.isL2capSessionActiveOrStarting {
             manager.setConnectionState(.discovering)
@@ -452,6 +552,10 @@ internal final class WearSysProxyCentralConnector {
         manager.gatt.configCharacteristic = nil
         manager.gatt.pingCharacteristic = nil
         manager.gatt.hasLoggedPingNotify = false
+        if manager.keepAlive.canRetryProxyFallback {
+            manager.setConnectionState(.active)
+            return
+        }
         if manager.shouldRun && manager.connectionState != .serviceUnavailable && !manager.l2cap.isL2capSessionActiveOrStarting {
             scheduleReconnect(reason: "BLE connection failed")
         }
@@ -476,10 +580,18 @@ internal final class WearSysProxyCentralConnector {
             return
         }
         let subscribedIDs = manager.keepAlive.keepAliveCharacteristic?.subscribedCentrals?.map(\.identifier) ?? []
+        applyCentralDisconnectCleanup(subscribedCentralIDs: subscribedIDs)
+        if manager.keepAlive.canRetryProxyFallback {
+            // CoreBluetooth can detach the central-side GATT connection while KeepAlive remains subscribed.
+            manager.keepAlive.ensureKeepAliveServiceAndAdvertising()
+            if !manager.l2cap.isL2capSessionActiveOrStarting {
+                manager.gatt.startL2capRetryTimer()
+            }
+            return
+        }
         #if os(iOS)
         manager.featureChannel.recordLinkLoss(.watchDisconnected, peerID: peripheral.identifier)
         #endif
-        applyCentralDisconnectCleanup(subscribedCentralIDs: subscribedIDs)
         let failure = error.map { $0 as NSError }
         manager.onLinkLoss?(.disconnected(failure?.code))
         if let failure {
@@ -540,6 +652,18 @@ internal final class WearSysProxyCentralConnector {
         reconnectTimer = timer
     }
 
+    func recoverCentralSearchAfterKeepAliveLoss() {
+        if let watch = watchPeripheral, watch.state == .connected {
+            manager.gatt.discoverAttempts = 1
+            manager.setConnectionState(.discovering)
+            manager.gatt.startDiscoveryTimeoutTimer(for: watch)
+            watch.discoverServices(nil)
+        } else if watchPeripheral == nil {
+            manager.setConnectionState(.searching)
+            beginSearch()
+        }
+    }
+
     func stopReconnectTimer() {
         reconnectTimer?.cancel()
         reconnectTimer = nil
@@ -596,7 +720,7 @@ internal final class WearSysProxyCentralConnector {
               !manager.isStoppedByUser,
               !manager.acl.isAclResetTeardownInProgress,
               manager.sessionGeneration == generation,
-              manager.connectionState == .connecting,
+              manager.connectionState == .connecting || manager.keepAlive.canRetryProxyFallback,
               pendingConnectPeripheralID == peripheralID else {
             return
         }
@@ -606,6 +730,10 @@ internal final class WearSysProxyCentralConnector {
             disconnectPeripheral(peripheral, expectDisconnect: true)
         }
         if manager.l2cap.isL2capSessionActiveOrStarting || manager.l2cap.v1Session?.isChannelOpen == true {
+            manager.setConnectionState(.active)
+            return
+        }
+        if manager.keepAlive.canRetryProxyFallback {
             manager.setConnectionState(.active)
             return
         }
@@ -624,6 +752,7 @@ internal final class WearSysProxyCentralConnector {
         manager.gatt.stopL2capRetryTimer()
         manager.gatt.stopDiscoveryTimeoutTimer()
         watchPeripheral = nil
+        manager.gatt.resetInvalidHandleRecovery()
         manager.gatt.configCharacteristic = nil
         manager.gatt.pingCharacteristic = nil
         manager.gatt.hasLoggedPingNotify = false

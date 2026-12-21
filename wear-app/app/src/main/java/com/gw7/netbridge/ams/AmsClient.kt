@@ -14,6 +14,7 @@ import android.os.Build
 import com.gw7.netbridge.ancs.AncsAppIconStore
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.gw7.netbridge.BleCentralKeepAliveService
@@ -86,7 +87,8 @@ class AmsClient private constructor(private val context: Context) {
     private sealed interface GattOp {
         data class RemoteCommand(val commandId: Int, val remaining: Int) : GattOp
         data class FetchEntityAttribute(
-            val entityId: Int, val attributeId: Int, val startupTitle: Boolean = false
+            val entityId: Int, val attributeId: Int, val startupTitle: Boolean = false,
+            val healthCheck: Boolean = false
         ) : GattOp {
             val isUrgent: Boolean
                 get() = (entityId == AmsEntityId.TRACK && attributeId == AmsTrackAttributeId.TITLE) ||
@@ -97,6 +99,7 @@ class AmsClient private constructor(private val context: Context) {
 
     private class OpFlight(val op: GattOp) {
         var waitingForRead = false
+        var obsolete = false
     }
 
     private val lock = Any()
@@ -120,6 +123,9 @@ class AmsClient private constructor(private val context: Context) {
     val trackState: StateFlow<AmsTrackState> = _trackState.asStateFlow()
 
     private var linkDevice: BluetoothDevice? = null
+    private var subscribedOnLink = false
+    private var lastAmsActivityMs = 0L
+    private val healthCheck = Runnable { synchronized(lock) { checkActiveSession() } }
     private var gatt: BluetoothGatt? = null
     private var phase: Phase? = null
         set(value) {
@@ -200,7 +206,7 @@ class AmsClient private constructor(private val context: Context) {
             entityUpdate = update
             entityAttribute = attribute
             phase = Phase.REMOTE_COMMAND_CCCD
-            setupWrite { subscribe(connection, remote) }
+            subscribeWithRetry(connection, remote)
         }
 
         override fun onDescriptorWrite(
@@ -217,12 +223,13 @@ class AmsClient private constructor(private val context: Context) {
             if (descriptor.characteristic?.uuid != expectedChar) return@dispatch
             Log.i(TAG, "descriptor write status=$status phase=$phase")
             if (status != BluetoothGatt.GATT_SUCCESS) {
+                retries.onCccdFailure(connection, status)
                 close(AmsState.ERROR, AmsDiagnosticReason.SUBSCRIPTION_FAILED)
                 return@dispatch
             }
             if (phase == Phase.REMOTE_COMMAND_CCCD) {
                 phase = Phase.ENTITY_UPDATE_CCCD
-                setupWrite { subscribe(connection, checkNotNull(entityUpdate)) }
+                subscribeWithRetry(connection, checkNotNull(entityUpdate))
             } else {
                 phase = Phase.SUBSCRIBE_PLAYER
                 val payload = buildPlayerAttributesSubscription()
@@ -268,6 +275,8 @@ class AmsClient private constructor(private val context: Context) {
                     } else {
                         cancelSetupTimeout()
                         phase = Phase.READY
+                        subscribedOnLink = true
+                        lastAmsActivityMs = SystemClock.elapsedRealtime()
                         retries.resetRecovery()
                         setState(AmsState.SUBSCRIBED)
                         scheduleInitialTitleRead(connection)
@@ -284,23 +293,30 @@ class AmsClient private constructor(private val context: Context) {
                             if (characteristic !== remoteCommand) return@dispatch
                             val op = flight.op
                             clearOpFlight()
-                            if (status == BluetoothGatt.GATT_SUCCESS && op.remaining > 1) {
+                            retries.recoverInvalidHandle(connection, status)
+                            if (status != BluetoothGatt.GATT_SUCCESS) {
+                                close(AmsState.ERROR)
+                                return@dispatch
+                            }
+                            if (op.remaining > 1) {
                                 pendingOps.addFirst(op.copy(remaining = op.remaining - 1))
                             }
                             drainNextOp()
                         }
                         is GattOp.FetchEntityAttribute -> {
                             if (characteristic !== entityAttribute || flight.waitingForRead) return@dispatch
+                            if (retries.recoverInvalidHandle(connection, status)) {
+                                close(AmsState.ERROR)
+                                return@dispatch
+                            }
                             if (status != BluetoothGatt.GATT_SUCCESS) {
-                                clearOpFlight()
-                                drainNextOp()
+                                failOperation(flight)
                                 return@dispatch
                             }
                             flight.waitingForRead = true
                             val readStarted = connection.readCharacteristic(characteristic)
                             if (!readStarted) {
-                                clearOpFlight()
-                                drainNextOp()
+                                failOperation(flight)
                             } else {
                                 armOpTimeout(flight)
                             }
@@ -370,10 +386,44 @@ class AmsClient private constructor(private val context: Context) {
             return@synchronized
         }
         if (linkDevice == device) return@synchronized
+        subscribedOnLink = false
         retries.resetRecovery()
         close(AmsState.IDLE)
         linkDevice = device
         connect(device)
+    }
+
+    internal fun resumeAfterWake(device: BluetoothDevice) = synchronized(lock) {
+        if (linkDevice != device || !isEnabled(context)) return@synchronized
+        mediaSessionBridge.onScreenAwake()
+        if (phase == Phase.READY) {
+            checkActiveSession()
+            return@synchronized
+        }
+        if (retries.hasPendingRecovery) return@synchronized
+        if (_state.value != AmsState.ERROR && _state.value != AmsState.UNAVAILABLE) return@synchronized
+        retries.resetRecovery()
+        close(AmsState.IDLE)
+        connect(device)
+    }
+
+    private fun checkActiveSession() {
+        handler.removeCallbacks(healthCheck)
+        val track = _trackState.value
+        if (phase != Phase.READY || !(track.hasTrack || track.isPlaying) ||
+            context.getSystemService(PowerManager::class.java)?.isInteractive != true
+        ) return
+        val now = SystemClock.elapsedRealtime()
+        val idleMs = now - lastAmsActivityMs
+        if (idleMs >= AMS_HEALTH_CHECK_IDLE_MS) {
+            lastAmsActivityMs = now
+            enqueueAttributeFetch(
+                AmsEntityId.PLAYER, AmsPlayerAttributeId.PLAYBACK_INFO,
+                prioritize = true, healthCheck = true
+            )
+        }
+        // Handler callbacks do not wake a sleeping watch. A screen wake checks again.
+        handler.postDelayed(healthCheck, AMS_HEALTH_CHECK_IDLE_MS - (now - lastAmsActivityMs))
     }
 
     private fun connect(device: BluetoothDevice) {
@@ -400,6 +450,7 @@ class AmsClient private constructor(private val context: Context) {
     }
 
     fun stop() = synchronized(lock) {
+        subscribedOnLink = false
         linkDevice = null
         retries.resetRecovery()
         close(inactiveState())
@@ -643,6 +694,16 @@ class AmsClient private constructor(private val context: Context) {
     private fun setupWrite(attempt: () -> Boolean) =
         retries.write(attempt, onStarted = {}, onRejected = { close(AmsState.ERROR) })
 
+    private fun subscribeWithRetry(connection: BluetoothGatt, source: BluetoothGattCharacteristic) =
+        retries.write(
+            attempt = { subscribe(connection, source) },
+            onStarted = {},
+            onRejected = {
+                retries.onCccdFailure(connection)
+                close(AmsState.ERROR, AmsDiagnosticReason.SUBSCRIPTION_FAILED)
+            }
+        )
+
     private fun subscribeTrack(connection: BluetoothGatt) {
         phase = Phase.SUBSCRIBE_TRACK
         val payload = buildTrackAttributesSubscription()
@@ -696,6 +757,27 @@ class AmsClient private constructor(private val context: Context) {
                 }
                 characteristic === entityUpdate -> {
                     val update = AmsEntityUpdateNotification.parse(bytes) ?: return@dispatch
+                    lastAmsActivityMs = SystemClock.elapsedRealtime()
+                    if (!update.isTruncated && update.entityId == AmsEntityId.PLAYER &&
+                        (update.attributeId == AmsPlayerAttributeId.NAME ||
+                            update.attributeId == AmsPlayerAttributeId.PLAYBACK_INFO)
+                    ) {
+                        if (update.value.isEmpty()) {
+                            clearPlayer()
+                            return@dispatch
+                        }
+                    }
+                    if (!update.isTruncated && update.value.isNotEmpty() &&
+                        (update.entityId == AmsEntityId.TRACK ||
+                            update.entityId == AmsEntityId.PLAYER &&
+                            update.attributeId == AmsPlayerAttributeId.PLAYBACK_INFO)
+                    ) {
+                        pendingOps.removeAll { it is GattOp.FetchEntityAttribute && it.healthCheck }
+                        val flight = inFlight
+                        if (flight != null && (flight.op as? GattOp.FetchEntityAttribute)?.healthCheck == true) {
+                            flight.obsolete = true
+                        }
+                    }
                     val needsFullTitle = update.isTruncated &&
                         update.entityId == AmsEntityId.TRACK && update.attributeId == AmsTrackAttributeId.TITLE
                     // Applying the title can also request PLAYER/NAME. Queue the title read first.
@@ -719,9 +801,19 @@ class AmsClient private constructor(private val context: Context) {
         val op = flight.op as? GattOp.FetchEntityAttribute ?: return@dispatch
         if (!flight.waitingForRead) return@dispatch
         clearOpFlight()
-        if (status == BluetoothGatt.GATT_SUCCESS && (!op.startupTitle || _trackState.value.title.isBlank())) {
+        if (retries.recoverInvalidHandle(connection, status)) {
+            close(AmsState.ERROR)
+            return@dispatch
+        }
+        if (status != BluetoothGatt.GATT_SUCCESS) {
+            failOperation(flight)
+            return@dispatch
+        }
+        if (!flight.obsolete && (!op.startupTitle || _trackState.value.title.isBlank())) {
             val value = bytes.decodeToString()
-            if (!op.startupTitle || value.isNotBlank()) {
+            if (op.healthCheck && value.isEmpty()) {
+                clearPlayer()
+            } else if (!op.startupTitle || value.isNotBlank()) {
                 applyAttributeValue(op.entityId, op.attributeId, value)
                 if (op.startupTitle && _trackState.value.playbackInfoUpdatedAtRealtimeMs == 0L) {
                     enqueueAttributeFetch(AmsEntityId.PLAYER, AmsPlayerAttributeId.PLAYBACK_INFO)
@@ -729,6 +821,17 @@ class AmsClient private constructor(private val context: Context) {
             }
         }
         drainNextOp()
+    }
+
+    private fun clearPlayer() {
+        handler.removeCallbacks(healthCheck)
+        cancelInitialTitleRead()
+        cancelAttributeDrain()
+        pendingOps.removeAll { it is GattOp.FetchEntityAttribute }
+        if (inFlight?.op is GattOp.FetchEntityAttribute) inFlight?.obsolete = true
+        lastPlayerNameFetchAtMs = 0L
+        lastQueueMetadataFetchAtMs = null
+        updateTrackState { AmsTrackState(volumeFraction = it.volumeFraction, supportedCommands = it.supportedCommands) }
     }
 
     private fun applyAttributeValue(entityId: Int, attributeId: Int, value: String) {
@@ -864,6 +967,10 @@ class AmsClient private constructor(private val context: Context) {
 
     private fun updateTrackState(coalesce: Boolean = false, transform: (AmsTrackState) -> AmsTrackState) {
         _trackState.value = transform(_trackState.value)
+        if (phase == Phase.READY && !handler.hasCallbacks(healthCheck)) {
+            val track = _trackState.value
+            if (track.hasTrack || track.isPlaying) handler.postDelayed(healthCheck, AMS_HEALTH_CHECK_IDLE_MS)
+        }
         if (debugPlayback == null) publishDisplayedTrack(coalesce)
     }
 
@@ -908,9 +1015,10 @@ class AmsClient private constructor(private val context: Context) {
         pendingOps.indexOfFirst { it is GattOp.FetchEntityAttribute }.takeIf { it >= 0 } ?: pendingOps.size
 
     private fun enqueueAttributeFetch(
-        entityId: Int, attributeId: Int, prioritize: Boolean = false, startupTitle: Boolean = false
+        entityId: Int, attributeId: Int, prioritize: Boolean = false, startupTitle: Boolean = false,
+        healthCheck: Boolean = false
     ) {
-        val fetch = GattOp.FetchEntityAttribute(entityId, attributeId, startupTitle)
+        val fetch = GattOp.FetchEntityAttribute(entityId, attributeId, startupTitle, healthCheck)
         if (pendingOps.any { it == fetch }) return
         val limit = if (inFlight?.op is GattOp.RemoteCommand) MAX_PENDING_OPS - 1 else MAX_PENDING_OPS
         if (pendingOps.size >= limit) return
@@ -974,11 +1082,19 @@ class AmsClient private constructor(private val context: Context) {
                 }
             },
             onStarted = { armOpTimeout(flight) },
-            onRejected = {
-                clearOpFlight()
-                drainNextOp()
-            }
+            onRejected = { failOperation(flight) }
         )
+    }
+
+    private fun failOperation(flight: OpFlight) {
+        if (flight.op is GattOp.RemoteCommand ||
+            (flight.op is GattOp.FetchEntityAttribute && flight.op.healthCheck && !flight.obsolete)
+        ) {
+            close(AmsState.ERROR)
+        } else {
+            clearOpFlight()
+            drainNextOp()
+        }
     }
 
     private fun armSetupTimeout(connection: BluetoothGatt) {
@@ -1008,12 +1124,10 @@ class AmsClient private constructor(private val context: Context) {
                 if (inFlight === flight) {
                     if (attributeFetch != null) {
                         Log.i(TAG, "attribute read timeout for ${attributeFetch.entityId}/${attributeFetch.attributeId}")
-                        clearOpFlight()
-                        drainNextOp()
                     } else {
                         Log.i(TAG, "remote command timeout")
-                        close(AmsState.ERROR)
                     }
+                    failOperation(flight)
                 }
             }
         }
@@ -1029,6 +1143,7 @@ class AmsClient private constructor(private val context: Context) {
     }
 
     private fun clearSession() {
+        handler.removeCallbacks(healthCheck)
         cancelPendingTrackPublish()
         cancelInitialTitleRead()
         cancelAttributeDrain()
@@ -1048,6 +1163,7 @@ class AmsClient private constructor(private val context: Context) {
         val connection = gatt
         gatt = null
         phase = null
+        handler.removeCallbacks(healthCheck)
         cancelPendingTrackPublish()
         cancelInitialTitleRead()
         cancelAttributeDrain()
@@ -1072,7 +1188,9 @@ class AmsClient private constructor(private val context: Context) {
     }
 
     private fun scheduleGattRecovery() {
-        retries.recover {
+        // Allow a previously working iPhone time to republish AMS without
+        // disturbing the separate KeepAlive, ANCS or proxy connections.
+        retries.recover(extended = subscribedOnLink) {
             val device = linkDevice
             if (device == null || !isEnabled(context)) {
                 stop()
@@ -1089,6 +1207,7 @@ class AmsClient private constructor(private val context: Context) {
         private const val TAG = "AmsClient"
         const val ENABLED_KEY = "ams_enabled"
         private const val MAX_PENDING_OPS = 16
+        private const val AMS_HEALTH_CHECK_IDLE_MS = 60_000L
         private const val OP_TIMEOUT_MS = 3_000L
         private const val ATTRIBUTE_OP_TIMEOUT_MS = 1_200L
         private const val SETUP_TIMEOUT_MS = 10_000L

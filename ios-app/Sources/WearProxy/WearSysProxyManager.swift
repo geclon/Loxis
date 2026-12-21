@@ -4,6 +4,20 @@ import CoreBluetooth
 #endif
 import os
 
+/// Identity of a currently authenticated file-control link; not an internet-ready flag.
+public struct FileControlRoute: Equatable, Sendable {
+    let peer: UUID
+    let epoch: UUID
+    let generation: Int
+
+    static func select(subscriber: UUID?, feature: Self?, proxy: Self?) -> Self? {
+        guard let subscriber else { return nil }
+        if let feature, feature.peer != subscriber { return nil }
+        if let proxy, proxy.peer != subscriber { return nil }
+        return feature ?? proxy
+    }
+}
+
 /// Manages the BLE GATT Client connection to the watch’s `ProxyGattServer` (`3675C0FF-...`)
 /// and the L2CAP Server (`CBPeripheralManager`) publishing the dynamic PSM and pushing `ProxyConfig`.
 public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, CBPeripheralManagerDelegate {
@@ -104,12 +118,18 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
         }
     }
 
+    public static let proxyInternetEnabledKey = "LoxisProxyInternetEnabled"
+    private(set) var proxyInternetGeneration = 0
+    private(set) var proxyInternetEnabled: Bool
     public static let changeIdDefaultsKey = "wear_sysproxy_change_id"
-    public static let lastWatchPeripheralUUIDDefaultsKey = "GW7LastKnownWatchPeripheralUUID"
-    public static let standardWatchServiceUUIDs: [CBUUID] = [
+    // Older builds saved any name match before checking the ProxyConfig characteristic.
+    public static let lastWatchPeripheralUUIDDefaultsKey = "LoxisVerifiedProxyWatchUUID"
+    static let wearSpecificServices: [CBUUID] = [
         CBUUID(string: "E73E0001-EF1B-4E74-8291-2E4F3164F3B5"),
         CBUUID(string: "EED6D5CC-C3B2-4D7B-8C6B-7ACBF7965BB6"),
-        CBUUID(string: "FD69"),
+        CBUUID(string: "FD69")
+    ]
+    public static let standardWatchServiceUUIDs: [CBUUID] = wearSpecificServices + [
         CBUUID(string: "180A"),
         CBUUID(string: "1800"),
         CBUUID(string: "FE2C"),
@@ -124,8 +144,8 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
     public internal(set) var shouldRun = false
     var isStoppedByUser = false
     public var onBleIntervalChange: ((Int?) -> Void)?
-    public var onWiFiDropWakeRequest: (() -> Void)?
-    public var onBleDropWakeRequest: (() -> Void)?
+    public var onWiFiDropWakeRequest: ((FileControlRoute) -> Void)?
+    public var onBleDropWakeRequest: ((FileControlRoute) -> Void)?
     public weak var internalLoopbackHandler: (any WearSysProxyLoopbackHandler)?
     public var isL2capSessionActive: Bool { onBleQueue { l2cap.v1Session?.isChannelOpen == true } }
 
@@ -162,6 +182,7 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
         self.mediaRouteCompanion = IosMediaRouteCompanion(queue: queue)
         self.callStateMonitor = IosCallStateMonitor(queue: queue)
         self.userDefaults = userDefaults
+        self.proxyInternetEnabled = userDefaults.object(forKey: Self.proxyInternetEnabledKey) as? Bool ?? true
         self.onStateChange = onStateChange
         self.onMetrics = onMetrics
         self.onLog = onLog
@@ -234,7 +255,7 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
     }
 
     func setDiagnostic(_ diagnostic: BridgeDiagnostic?) {
-        guard currentDiagnostic != diagnostic else { return }
+        guard proxyInternetEnabled || diagnostic?.code.isInternetProxyOnly != true, currentDiagnostic != diagnostic else { return }
         currentDiagnostic = diagnostic
         onDiagnosticChange?(diagnostic)
     }
@@ -244,6 +265,49 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
         changeId += 1
         userDefaults.set(changeId, forKey: Self.changeIdDefaultsKey)
         return changeId
+    }
+
+    /// The master Stop still owns the entire bridge; this switch owns only Internet forwarding.
+    public func setProxyInternetEnabled(_ enabled: Bool) {
+        bleQueue.async { self.applyProxyInternetEnabled(enabled) }
+    }
+
+    func applyProxyInternetEnabled(_ enabled: Bool) {
+        guard proxyInternetEnabled != enabled else { return }
+        proxyInternetEnabled = enabled
+        proxyInternetGeneration &+= 1
+        userDefaults.set(enabled, forKey: Self.proxyInternetEnabledKey)
+        guard shouldRun, !isStoppedByUser else { return }
+        if enabled {
+            l2cap.startPathMonitorIfNeeded()
+            l2cap.publishL2CAP()
+            guard !acl.isAclResetTeardownInProgress else { return }
+            if let watch = connector.watchPeripheral, watch.state == .connected, gatt.configCharacteristic == nil {
+                setConnectionState(.discovering)
+                gatt.discoverAttempts = 1
+                gatt.startDiscoveryTimeoutTimer(for: watch)
+                watch.discoverServices(nil)
+            } else if connector.watchPeripheral == nil && (connectionState == .serviceUnavailable || connectionState == .active) {
+                setConnectionState(.searching)
+                connector.beginSearch()
+            }
+        } else {
+            gatt.stopDiscoveryTimeoutTimer()
+            gatt.stopServiceUnavailableRetryTimer()
+            gatt.stopL2capRetryTimer()
+            gatt.resetL2capRetryBudget()
+            keepAlive.resetProxyFallback()
+            let previous = l2cap.v1Session
+            l2cap.v1Session = nil // Old close/metrics callbacks must not start another Internet session.
+            previous?.stop()
+            l2cap.unpublishL2capChannelIfNeeded()
+            l2cap.stopPathMonitor()
+            l2cap.sharedDnsCache.removeAll()
+            #if os(iOS)
+            feature.setPeer(nil) // Revalidate using the remaining BLE evidence, never a departed L2CAP peer.
+            #endif
+            if currentDiagnostic?.code.isInternetProxyOnly == true { setDiagnostic(nil) }
+        }
     }
 
     public func start() {
@@ -273,6 +337,7 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
     func refreshPeripheralManagerAfterPowerCycle(_ previous: CBPeripheralManager) {
         guard previous === peripheralManager else { return }
         logMessage("Recreating the peripheral manager after Bluetooth power cycle")
+        keepAlive.resetKeepAliveGattState()
         #if os(iOS)
         // Removing a live encrypted service here causes another Service Changed
         // indication while the Watch is still rebuilding ATT. Let willRestoreState
@@ -324,6 +389,7 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
         }
         connector.reconnectAttempt = 0
         gatt.discoverAttempts = 0
+        gatt.resetInvalidHandleRecovery()
         gatt.resetL2capRetryBudget()
         l2cap.l2capPublishRetryAttempt = 0
         gatt.lastDiscoveredServiceUUIDs = []
@@ -338,7 +404,7 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
 
         let preservedConnectedWatch: CBPeripheral?
         if let existing = connector.watchPeripheral {
-            if existing.state == .connected {
+            if existing.state == .connected && connector.canReuse(existing) {
                 preservedConnectedWatch = existing
             } else {
                 connector.disconnectPeripheral(existing, expectDisconnect: true)
@@ -350,14 +416,15 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
         gatt.configCharacteristic = nil
         gatt.pingCharacteristic = nil
         gatt.hasLoggedPingNotify = false
+        keepAlive.resetProxyFallback()
         keepAlive.pendingKeepAliveProbeNotify = false
         keepAlive.pendingAdaptiveReprobeNotify = false
         keepAlive.stopBleIntervalProbeTimer()
 
         if isManualRetry {
-            logMessage("🔄 Manually retrying Wear OS Native SysProxy V1 connection...")
+            logMessage("🔄 Retrying Wear OS SysProxy (automatic V1 / V1.5)...")
         } else {
-            logMessage("🔍 Starting Wear OS Native SysProxy V1...")
+            logMessage("🔍 Starting Wear OS SysProxy (automatic V1 / V1.5)...")
         }
 
         createPeripheralManagerIfNeeded()
@@ -367,8 +434,10 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
             keepAlive.scheduleBleIntervalProbeWithRetryIfNeeded()
         }
 
-        if let existing = preservedConnectedWatch {
-            connector.watchPeripheral = existing
+        if keepAlive.canRetryProxyFallback { return }
+        if let selected = connector.watchPeripheral, selected !== preservedConnectedWatch { return }
+
+        if let existing = preservedConnectedWatch, connector.watchPeripheral === existing {
             existing.delegate = self
             gatt.discoverAttempts = 1
             setConnectionState(.discovering)
@@ -430,6 +499,7 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
             self.acl.clearWatchCentralOnlyWindow()
             self.connector.reconnectAttempt = 0
             self.gatt.discoverAttempts = 0
+            self.gatt.resetInvalidHandleRecovery()
             self.l2cap.v1Session?.stop()
             self.l2cap.v1Session = nil
 
@@ -478,8 +548,11 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
         }
     }
 
-    public func sendWiFiDropControlPayload(_ payload: Data) {
-        bleQueue.async { self.keepAlive.sendWiFiDropNotification(payload, peripheral: self.peripheralManager) }
+    public var fileControlRoute: FileControlRoute? { onBleQueue { keepAlive.fileControlRoute } }
+
+    @discardableResult
+    public func sendWiFiDropControlPayload(_ payload: Data, to route: FileControlRoute) -> Bool {
+        onBleQueue { keepAlive.sendWiFiDropNotification(payload, to: route, peripheral: peripheralManager) }
     }
 
     public func notifyV1Activity(

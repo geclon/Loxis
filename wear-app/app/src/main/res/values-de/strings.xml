@@ -4,6 +4,7 @@
     <string name="volume_mute_desc">Medienlautstärke stummschalten</string>
     <string name="volume_unmute_desc">Medienlautstärke aktivieren</string>
     <string name="wifi_drop_title">L Drop</string>
+    <string name="drive_update_confirm">Tippen, um das Loxis-Update zu prüfen.</string>
     <string name="l_drop_bluetooth_mode">Bluetooth &#183; Energiesparen</string>
     <string name="l_drop_wifi_mode">Wi-Fi &#183; Schnell</string>
     <string name="l_drop_bluetooth_connected">Bluetooth verbunden</string>
@@ -361,4 +362,18 @@
     <string name="watchfs_container_movies">Videos</string>
     <string name="wear_last_controls">Letzte Steuerverbindung</string>
     <string name="wear_last_disconnect">Letzter Abbruch</string>
+    <string name="media_player_play">Wiedergabe</string>
+    <string name="media_player_pause">Pause</string>
+    <string name="media_player_seek_back">Zurückspringen</string>
+    <string name="media_player_seek_forward">Vorwärtsspringen</string>
+    <string name="media_player_previous">Vorheriger Titel</string>
+    <string name="media_player_next">Nächster Titel</string>
+    <string name="media_player_skip_back_10">10 Sekunden zurück</string>
+    <string name="media_player_skip_forward_10">10 Sekunden vor</string>
+    <string name="media_player_volume">Lautstärke</string>
+    <string name="media_player_up_next">Als Nächstes</string>
+    <string name="media_player_nothing_playing">Keine Wiedergabe</string>
+    <string name="media_player_phone_source">iPhone-Medien</string>
+    <string name="media_player_close_queue">Warteschlange schließen</string>
+    <string name="media_player_audio_output">Audioausgabe</string>
 </resources>

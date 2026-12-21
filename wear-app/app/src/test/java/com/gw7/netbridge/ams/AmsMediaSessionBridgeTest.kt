@@ -3,7 +3,10 @@ package com.gw7.netbridge.ams
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
@@ -14,20 +17,25 @@ import android.media.VolumeProvider
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Looper
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.net.Uri
 import android.widget.RemoteViews
 import androidx.core.content.FileProvider
 import com.gw7.netbridge.ancs.AncsAppIconStore
+import com.gw7.netbridge.media.LoxisMediaPlayerActivity
+import com.gw7.netbridge.media.MediaControlsRouter
 import com.gw7.netbridge.R
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.lang.reflect.Proxy
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Duration
 import java.util.concurrent.Executor
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -35,6 +43,7 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -46,6 +55,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
 import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowBuild
 import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter
 
@@ -54,6 +64,27 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter
 class AmsMediaSessionBridgeTest {
     private val app = RuntimeEnvironment.getApplication()
     private val manager = checkNotNull(app.getSystemService(NotificationManager::class.java))
+    private val originalManufacturer = Build.MANUFACTURER
+
+    @Before
+    fun registerSamsungMediaController() {
+        ShadowBuild.setManufacturer("Samsung")
+        val component = ComponentName(
+            MediaControlsRouter.SAMSUNG_MEDIA_CONTROLLER_PACKAGE,
+            "${MediaControlsRouter.SAMSUNG_MEDIA_CONTROLLER_PACKAGE}.view.launcher.LauncherActivity"
+        )
+        val filter = IntentFilter(MediaControlsRouter.ACTION_MEDIA_CONTROLS).apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+        }
+        val pm = shadowOf(app.packageManager)
+        pm.addActivityIfNotPresent(component)
+        pm.addIntentFilterForActivity(component, filter)
+    }
+
+    @After
+    fun restoreWatchManufacturer() {
+        ShadowBuild.setManufacturer(originalManufacturer)
+    }
 
     @Test
     @Suppress("DEPRECATION")
@@ -684,6 +715,88 @@ class AmsMediaSessionBridgeTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun wakeRetriesCurrentArtworkOnceAndPublishesTheResult() {
+        val track = AmsTrackState(title = "Wake recovery", artist = "Test artist", album = "Wake album")
+        val tasks = ArrayDeque<Runnable>()
+        val png = coverPng(Color.MAGENTA)
+        var offline = true
+        val engine = CoverArtEngine(app, Executor(tasks::addLast)) { url ->
+            if (offline) throw IOException("Connection unavailable")
+            artworkResponse(url) {
+                when (url.host) {
+                    "itunes.apple.com" -> """{"results":[{"trackName":"${track.title}",
+                        "artistName":"${track.artist}","collectionName":"${track.album}",
+                        "artworkUrl100":"https://example.com/100x100.jpg"}]}""".encodeToByteArray()
+                    "example.com" -> png
+                    else -> error("Unexpected request $url")
+                }
+            }
+        }
+        val bridge = AmsMediaSessionBridge(app, engine) {}
+        try {
+            bridge.update(track)
+            advanceMain(15)
+            tasks.removeFirst().run()
+            advanceMain(0)
+            assertTrue(engine.hadTransientFailure(CoverArtEngine.keyFor(track.artist, track.album, track.title)))
+            val fallback = albumArtworkOf(bridge)
+            offline = false
+
+            bridge.onScreenAwake()
+            bridge.onScreenAwake()
+            advanceMain(15)
+            assertEquals(1, tasks.size)
+            bridge.onScreenAwake()
+            tasks.removeFirst().run()
+            advanceMain(0)
+
+            assertNotSame(fallback, albumArtworkOf(bridge))
+            assertEquals(Color.MAGENTA, albumArtworkOf(bridge).getPixel(0, 0))
+            advanceMain(15_100)
+            assertTrue(tasks.isEmpty())
+        } finally {
+            bridge.release()
+        }
+    }
+
+    @Test
+    fun replacingTheTrackCancelsItsQueuedWakeRetryAndDelayedRetry() {
+        val track = AmsTrackState(title = "Cancelled wake recovery", artist = "Test artist")
+        val tasks = ArrayDeque<Runnable>()
+        var networkRequests = 0
+        val engine = CoverArtEngine(app, Executor(tasks::addLast)) {
+            networkRequests++
+            throw IOException("Connection unavailable")
+        }
+        val bridge = AmsMediaSessionBridge(app, engine) {}
+        try {
+            bridge.update(track)
+            advanceMain(15)
+            tasks.removeFirst().run()
+            advanceMain(0)
+            val initialRequests = networkRequests
+            assertTrue(initialRequests > 0)
+
+            bridge.onScreenAwake()
+            advanceMain(15)
+            val cancelledRetry = tasks.removeFirst()
+            val replacement = AmsTrackState(title = "Replacement track")
+            bridge.update(replacement, fetchCoverArt = false)
+            cancelledRetry.run()
+            advanceMain(15)
+            tasks.removeFirst().run()
+            advanceMain(15_100)
+
+            assertEquals(initialRequests, networkRequests)
+            assertEquals(replacement.title, recordingOf(bridge).recordedMetadata?.getString(MediaMetadata.METADATA_KEY_TITLE))
+            assertTrue(tasks.isEmpty())
+        } finally {
+            bridge.release()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun keepsArtworkDownloadRunningThroughAlbumAndTruncatedTitleUpdates() {
         val truncated = AmsTrackState(title = "Suffocation (Slowed...", artist = "Test artist", album = "Short album")
         val albumUpdated = truncated.copy(album = "Full album title")
@@ -725,6 +838,23 @@ class AmsMediaSessionBridgeTest {
             assertEquals(expanded.title, recordingOf(bridge).recordedMetadata?.getString(MediaMetadata.METADATA_KEY_TITLE))
             assertSame(artwork, engine.cachedArtwork(artworkKey))
             assertSame(artwork, engine.cachedArtwork(artistTitleKey))
+        } finally {
+            bridge.release()
+        }
+    }
+
+    @Test
+    fun commandsAndQueueAloneDoNotReviveClosedPlayer() {
+        val bridge = testBridge()
+        try {
+            bridge.update(AmsTrackState(title = "Song", playerName = "Spotify"), fetchCoverArt = false)
+            val session = sessionOf(bridge)
+            val stale = AmsTrackState(supportedCommands = setOf(0, 1, 3), queueCount = 5)
+            bridge.update(stale, fetchCoverArt = false)
+            advanceMain(3_001)
+            bridge.update(stale, fetchCoverArt = false)
+            assertFalse(session.isActive)
+            assertNull(nowBarNotification())
         } finally {
             bridge.release()
         }
@@ -957,6 +1087,109 @@ class AmsMediaSessionBridgeTest {
             bridge.update(track)
             assertNotSame(regenerated, albumArtworkOf(bridge))
             assertTrue(regenerated.sameAs(albumArtworkOf(bridge)))
+        } finally {
+            bridge.release()
+        }
+    }
+
+    @Test
+    fun routesNowBarToBuiltInPlayerOnOneUi9AndOnNonSamsungWatches() {
+        val ultra2Bridge = AmsMediaSessionBridge(
+            app,
+            CoverArtEngine(app, Executor { it.run() }) { error("No artwork network in tests") },
+            buildMediaControlsIntent = {
+                MediaControlsRouter.buildLaunchIntent(app, "samsung", oneUiVersion = 90000, hasSamsungMediaController = true)
+            }
+        ) {}
+        try {
+            ultra2Bridge.update(AmsTrackState(title = "Song", artist = "Artist"), fetchCoverArt = false)
+            val launch = shadowOf(checkNotNull(nowBarNotification()?.contentIntent)).savedIntent
+            assertEquals(LoxisMediaPlayerActivity::class.java.name, launch.component?.className)
+        } finally {
+            ultra2Bridge.release()
+        }
+
+        val pixelBridge = AmsMediaSessionBridge(
+            app,
+            CoverArtEngine(app, Executor { it.run() }) { error("No artwork network in tests") },
+            buildMediaControlsIntent = {
+                MediaControlsRouter.buildLaunchIntent(app, "Google", oneUiVersion = 80000, hasSamsungMediaController = true)
+            }
+        ) {}
+        try {
+            pixelBridge.update(AmsTrackState(title = "Song", artist = "Artist"), fetchCoverArt = false)
+            val launch = shadowOf(checkNotNull(nowBarNotification()?.contentIntent)).savedIntent
+            assertEquals(LoxisMediaPlayerActivity::class.java.name, launch.component?.className)
+        } finally {
+            pixelBridge.release()
+        }
+    }
+
+    @Test
+    fun publishesArtworkPaletteQueueToRegistryAndDispatchesDirectCommands() {
+        val commands = mutableListOf<Int>()
+        val bridge = testBridge { commands.add(it) }
+        val queueItems = listOf(
+            AmsClient.DebugQueueEntry(10L, "First", "Artist", "Album"),
+            AmsClient.DebugQueueEntry(11L, "Second", "Artist", "Album")
+        )
+        val track = AmsTrackState(
+            title = "First",
+            artist = "Artist",
+            album = "Album",
+            playerName = "Spotify",
+            queueIndex = 0,
+            queueCount = 2,
+            supportedCommands = setOf(
+                AmsRemoteCommandId.TOGGLE_PLAY_PAUSE,
+                AmsRemoteCommandId.NEXT_TRACK,
+                AmsRemoteCommandId.PREVIOUS_TRACK,
+                AmsRemoteCommandId.SKIP_FORWARD,
+                AmsRemoteCommandId.SKIP_BACKWARD,
+                AmsRemoteCommandId.LIKE_TRACK,
+                AmsRemoteCommandId.ADVANCE_SHUFFLE_MODE,
+                AmsRemoteCommandId.ADVANCE_REPEAT_MODE
+            )
+        )
+        try {
+            bridge.update(track, queueItems = queueItems, fetchCoverArt = false)
+            val state = LivePhoneBridgeRegistry.observeState.value
+            assertNotNull(state.artwork)
+            assertEquals("Spotify", state.branding?.displayLabel)
+            assertNotNull(state.paletteStart)
+            assertNotNull(state.paletteEnd)
+            assertEquals(listOf(10L, 11L), state.queue.map { it.id })
+            assertEquals(10L, state.activeQueueItemId)
+
+            LivePhoneBridgeRegistry.togglePlayPause()
+            LivePhoneBridgeRegistry.skipNext()
+            LivePhoneBridgeRegistry.skipPrevious()
+            LivePhoneBridgeRegistry.seekRelative(10)
+            LivePhoneBridgeRegistry.seekRelative(-10)
+            LivePhoneBridgeRegistry.toggleLike()
+            LivePhoneBridgeRegistry.toggleShuffle()
+            LivePhoneBridgeRegistry.toggleRepeat()
+            LivePhoneBridgeRegistry.skipToQueueItem(11L)
+            advanceMain(0)
+
+            assertEquals(
+                listOf(
+                    AmsRemoteCommandId.TOGGLE_PLAY_PAUSE,
+                    AmsRemoteCommandId.NEXT_TRACK,
+                    AmsRemoteCommandId.PREVIOUS_TRACK,
+                    AmsRemoteCommandId.SKIP_FORWARD,
+                    AmsRemoteCommandId.SKIP_BACKWARD,
+                    AmsRemoteCommandId.LIKE_TRACK,
+                    AmsRemoteCommandId.ADVANCE_SHUFFLE_MODE,
+                    AmsRemoteCommandId.ADVANCE_REPEAT_MODE,
+                    AmsRemoteCommandId.NEXT_TRACK
+                ),
+                commands
+            )
+            val updated = checkNotNull(LivePhoneBridgeRegistry.observeState.value.track)
+            assertTrue(updated.liked)
+            assertEquals(AmsShuffleMode.ONE, updated.shuffleMode)
+            assertEquals(AmsRepeatMode.ONE, updated.repeatMode)
         } finally {
             bridge.release()
         }

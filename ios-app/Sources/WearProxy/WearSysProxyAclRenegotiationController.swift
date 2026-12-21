@@ -151,14 +151,14 @@ internal final class WearSysProxyAclRenegotiationController {
     }
 
     func performAclResetTeardownStep() {
+        manager.keepAlive.resetProxyFallback()
+        manager.connector.selectedSubscriberID = nil
         manager.adaptive.clearAdaptiveConnection()
         manager.keepAlive.pendingWiFiDropNotify = nil
         manager.keepAlive.pendingKeepAliveResetNotify = false
         manager.keepAlive.resetTargetCentralIDs.removeAll()
         manager.l2cap.unpublishL2capChannelIfNeeded()
-        if let pm = manager.peripheralManager, pm.state == .poweredOn, pm.isAdvertising {
-            pm.stopAdvertising()
-        }
+        manager.keepAlive.stopKeepAliveAdvertising()
         if let p = manager.connector.watchPeripheral {
             manager.connector.disconnectPeripheral(p, expectDisconnect: true)
         }
@@ -166,7 +166,8 @@ internal final class WearSysProxyAclRenegotiationController {
             for p in cm.retrieveConnectedPeripherals(withServices: [WearSysProxyManager.serviceUUID]) {
                 manager.connector.disconnectPeripheral(p, expectDisconnect: true)
             }
-            for p in cm.retrieveConnectedPeripherals(withServices: WearSysProxyManager.standardWatchServiceUUIDs) {
+            for p in cm.retrieveConnectedPeripherals(withServices: WearSysProxyManager.standardWatchServiceUUIDs)
+                where manager.connector.canReuse(p) {
                 manager.connector.disconnectPeripheral(p, expectDisconnect: true)
             }
         }
@@ -201,7 +202,14 @@ internal final class WearSysProxyAclRenegotiationController {
             duration: WearSysProxyManager.forceWatchCentralGraceSeconds,
             skipAlreadyConnectedCheck: true
         )
-        if let pendingCentral = pendingCentral {
+        if let pendingCentral, manager.keepAlive.keepAliveCharacteristic?.subscribedCentrals?.contains(
+            where: { $0.identifier == pendingCentral.identifier }
+        ) == true {
+            if manager.connector.selectKeepAliveSubscriber(pendingCentral) {
+                manager.adaptive.applyDesiredConnectionLatency(for: pendingCentral)
+                manager.keepAlive.considerProxyFallback()
+            }
+        } else if let pendingCentral {
             manager.adaptive.keepAliveCentral = pendingCentral
             manager.adaptive.applyDesiredConnectionLatency(for: pendingCentral)
             manager.connector.reattachWatchOnActiveAclIfNeeded(for: pendingCentral, reason: "KeepAlive 7A1F0011")

@@ -74,7 +74,19 @@ class WifiWatchFileServer(
     @Volatile private var closed = false
     private val pairLock = Any()
     private var failures = 0
-    private val mutationLock = Any()
+    private val mutationLock = DriveOperations.lock
+    private val drive by lazy { DriveOperations(externalRoot, receivedDir, context) }
+    private val driveDeviceId by lazy {
+        context?.let { app ->
+            synchronized(DriveOperations.lock) {
+                val preferences = app.getSharedPreferences("loxis_drive", Context.MODE_PRIVATE)
+                preferences.getString("device_id", null) ?: java.util.UUID.randomUUID().toString().also { id ->
+                    preferences.edit().putString("device_id", id).apply()
+                }
+            }
+        }
+    }
+    private val mediaSync = WatchMediaSync(context, externalRoot)
     private data class DeltaUpload(val id: String, val total: Long, val hash: String)
     private val contactsDelta = DeltaReceiver("contacts", onContactsDelta)
     private val remindersDelta = DeltaReceiver("reminders", onRemindersDelta)
@@ -207,6 +219,8 @@ class WifiWatchFileServer(
 
     private fun respond(request: Request): Response = try {
         route(request)
+    } catch (failure: DriveFailure) {
+        error(failure.status, failure.message.orEmpty())
     } catch (failure: HttpFailure) {
         error(failure.status, failure.message.orEmpty())
     } catch (_: IllegalArgumentException) {
@@ -225,6 +239,7 @@ class WifiWatchFileServer(
         val path = "/api/v1"
         when (req.method to req.path) {
             "GET" to "$path/watch/info" -> return json(storageInfo().put("protocol", "loxis-watchfs-v1")
+                .put("driveDeviceId", driveDeviceId)
                 .put("deviceName", deviceName).put("chunkSize", req.effectiveChunkSize).put("requiresAuth", true))
             "POST" to "$path/watch/pair" -> if (req.extraValidToken == null) return pair(req.json())
         }
@@ -258,10 +273,34 @@ class WifiWatchFileServer(
             "GET" to "$path/fs/thumbnail" -> thumbnail(req.requireQuery("path"))
             "GET" to "$path/fs/meta" -> meta(req.requireQuery("path"), req.effectiveChunkSize)
             "GET" to "$path/fs/download" -> download(req)
+            "PUT" to "$path/fs/text" -> synchronized(mutationLock) { replaceText(req) }
+            "POST" to "$path/fs/loxis-update" -> synchronized(mutationLock) { requestUpdate(req.json().getString("path")) }
             "POST" to "$path/fs/upload/init" -> synchronized(mutationLock) { initUpload(req.json(), req.effectiveChunkSize) }
             "PUT" to "$path/fs/upload/chunk" -> synchronized(mutationLock) { uploadChunk(req) }
             "POST" to "$path/fs/mkdir" -> synchronized(mutationLock) { mkdir(req.json()) }
             "POST" to "$path/fs/rename" -> synchronized(mutationLock) { rename(req.json()) }
+            "POST" to "$path/fs/move", "POST" to "$path/fs/copy", "POST" to "$path/fs/create",
+            "POST" to "$path/fs/zip", "POST" to "$path/fs/extract", "POST" to "$path/fs/trash",
+            "POST" to "$path/fs/restore", "POST" to "$path/fs/purge" ->
+                synchronized(mutationLock) { driveRequest(req.path.substringAfterLast('/'), req.json()) }
+            "GET" to "$path/fs/trash" -> json(drive.execute("trash-list", JSONObject()))
+            "GET" to "$path/fs/search" -> json(drive.execute("search", JSONObject().put("q", req.requireQuery("q"))))
+            "GET" to "$path/fs/zip", "GET" to "$path/fs/info" -> driveRequest(
+                if (req.path.endsWith("/zip")) "zip-list" else "info", JSONObject().put("path", req.requireQuery("path"))
+            )
+            "GET" to "$path/fs/analysis" -> json(DriveStorageAnalysis(context, externalRoot, receivedDir,
+                hasAllFilesAccess()).report(req.query("duplicates") == "1"))
+            "POST" to "$path/fs/reconcile-gallery" -> synchronized(mutationLock) {
+                json(DriveStorageAnalysis(context, externalRoot, receivedDir, hasAllFilesAccess()).reconcileGallery())
+            }
+            "GET" to "$path/fs/apps" -> json(DriveApps.list(checkNotNull(context),
+                req.query("offset")?.toInt() ?: 0, req.query("limit")?.toInt() ?: 16))
+            "GET" to "$path/fs/apk-info" -> apk(req.requireQuery("path"), install = false)
+            "POST" to "$path/fs/install-apk" -> synchronized(mutationLock) {
+                apk(req.json().getString("path"), install = true)
+            }
+            "POST" to "$path/fs/uninstall-app" ->
+                json(DriveApps.uninstall(checkNotNull(context), req.json().getString("packageName")))
             "DELETE" to "$path/fs/item" -> synchronized(mutationLock) { delete(req.requireQuery("path")) }
             "POST" to "$path/fs/open" -> open(req.json().getString("path"))
             else -> error(404, "not_found")
@@ -670,7 +709,9 @@ class WifiWatchFileServer(
         var saved = CompletedUpload(upload, savedPath, destination.name)
         context?.let { app ->
             val mime = MediaStoreExporter.resolveEffectiveMimeType(destination.name, upload.mime)
-            if (upload.dir == RECEIVED) {
+            if (upload.dir == RECEIVED && !DriveTextFile.supports(destination.name, mime) &&
+                !destination.name.endsWith(".apk", ignoreCase = true)
+            ) {
                 val exported = MediaStoreExporter.exportAndPrunePrivateCopy(app, destination, mime)
                 if (exported is MediaStoreExportResult.Success) {
                     val collection = exported.route.collection
@@ -681,7 +722,7 @@ class WifiWatchFileServer(
                         ?: "$OWNED_MEDIA${collection.id}/$mediaId/${WifiDropFileSanitizer.sanitizeFileName(name)}"
                     saved = CompletedUpload(upload, path, name)
                 }
-            } else if (!upload.dir.startsWith("$RECEIVED/")) {
+            } else if (upload.dir != RECEIVED && !upload.dir.startsWith("$RECEIVED/")) {
                 scanPaths(arrayOf(destination.path), arrayOf(mime))
             }
         }
@@ -754,6 +795,55 @@ class WifiWatchFileServer(
         if (path == "$RECEIVED/ms" || path.startsWith(OWNED_MEDIA)) throw HttpFailure(403, "forbidden")
     }
 
+    private fun apk(path: String, install: Boolean): Response {
+        val app = checkNotNull(context)
+        val uri = mediaItem(path)?.uri
+        return json(when {
+            uri != null && install -> DriveApps.install(app, uri)
+            uri != null -> DriveApps.info(app, uri)
+            install -> DriveApps.install(app, regularFile(path))
+            else -> DriveApps.info(app, regularFile(path))
+        })
+    }
+
+    private fun physicalPath(path: String): String {
+        if (!path.startsWith(OWNED_MEDIA)) return path
+        if (!hasAllFilesAccess()) throw HttpFailure(403, "forbidden")
+        val entry = mediaItem(path) ?: throw HttpFailure(404, "not_found")
+        verifyMedia(entry, owned = true)
+        val relative = entry.relativePath.trimEnd('/')
+        if (relative.isEmpty() || '/' in entry.displayName) throw HttpFailure(403, "forbidden")
+        val actual = childPath(relative, entry.displayName)
+        val file = resolve(actual)
+        if (!file.isFile || file.length() != entry.size) throw HttpFailure(409, "file_changed")
+        return actual
+    }
+
+    private fun driveRequest(operation: String, body: JSONObject): Response {
+        val original = body.opt("path") as? String
+        if (operation == "zip") {
+            val paths = body.getJSONArray("paths")
+            for (i in 0 until paths.length()) paths.put(i, physicalPath(paths.get(i) as? String
+                ?: throw HttpFailure(400, "bad_request")))
+        } else if (original != null && operation != "create") {
+            body.put("path", physicalPath(original))
+        }
+        val result = drive.execute(operation, body)
+        if (!result.optBoolean("skipped")) {
+            when (operation) {
+                "zip-list", "info" -> Unit
+                "move" -> {
+                    filesChanged(result.getString("path"))
+                    filesChanged(checkNotNull(original), result.getString("path"), result.getString("name"))
+                }
+                "trash" -> filesChanged(checkNotNull(original))
+                "purge" -> onFilesChanged()
+                else -> filesChanged(result.getString("path"))
+            }
+        }
+        return json(result)
+    }
+
     private fun rename(body: JSONObject): Response {
         val path = body.getString("path")
         if (isReadOnly(path)) throw HttpFailure(403, "read_only")
@@ -790,7 +880,7 @@ class WifiWatchFileServer(
                 } catch (_: FileAlreadyExistsException) {
                     throw HttpFailure(409, "rename_conflict")
                 }
-                scanPaths(arrayOf(source.path, target.path))
+                mediaSync.moved(source, target)
             }
             targetPath to name
         }
@@ -833,11 +923,18 @@ class WifiWatchFileServer(
         }
         val file = resolve(path)
         if (!file.exists()) throw HttpFailure(404, "not_found")
+        val removedFiles = mutableListOf<File>()
+        fun reconcileRemovedFiles() {
+            mediaSync.removed(removedFiles)
+            removedFiles.clear()
+        }
         try {
             Files.walkFileTree(file.toPath(), object : SimpleFileVisitor<Path>() {
                 override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
                     if (Thread.currentThread().isInterrupted) throw IOException("Server stopped")
                     Files.delete(file)
+                    removedFiles.add(file.toFile())
+                    if (removedFiles.size >= 128) reconcileRemovedFiles()
                     return FileVisitResult.CONTINUE
                 }
 
@@ -848,13 +945,57 @@ class WifiWatchFileServer(
                 }
             })
         } finally {
+            reconcileRemovedFiles()
             filesChanged(path)
         }
         return json(JSONObject().put("deleted", true).put("path", path))
     }
 
-    private fun open(path: String): Response {
+    private fun replaceText(req: Request): Response {
+        val path = req.requireQuery("path")
+        if (isReadOnly(path)) return error(403, "read_only")
+        val expected = req.headers.getValueOrBadRequest("x-loxis-original-sha256")
+        val incoming = req.headers.getValueOrBadRequest("x-transfer-file-sha256")
+        require(DELTA_HASH.matches(expected) && DELTA_HASH.matches(incoming))
         val entry = mediaItem(path)
+        val name = entry?.displayName ?: path.substringAfterLast('/')
+        val file = if (entry == null) regularFile(path) else {
+            if (entry.collection != MediaStoreCollection.DOWNLOADS ||
+                entry.relativePath.trimEnd('/') != "Download/LoxisDrop" || '/' in entry.displayName
+            ) return error(403, "read_only")
+            verifyMedia(entry, owned = true)
+            regularFile("Download/LoxisDrop/" + entry.displayName)
+        }
+        if (!DriveTextFile.supports(name, entry?.mimeType ?: mimeType(file))) return error(422, "invalid_text")
+        when (DriveTextFile.replace(file, expected, incoming, req.body)) {
+            DriveTextFile.Result.TOO_LARGE -> return error(413, "text_too_large")
+            DriveTextFile.Result.INVALID -> return error(422, "invalid_text")
+            DriveTextFile.Result.CONFLICT -> return error(409, "file_changed")
+            DriveTextFile.Result.SAVED -> {
+                filesChanged(path)
+                if (entry != null || !path.startsWith("$RECEIVED/")) scanPaths(arrayOf(file.path))
+            }
+        }
+        return json(JSONObject().put("sha256", incoming))
+    }
+
+    private fun requestUpdate(path: String): Response {
+        if (!path.endsWith(".apk", ignoreCase = true)) return error(422, "invalid_apk")
+        if (isReadOnly(path)) return error(403, "read_only")
+        val app = context ?: return error(503, "installer_unavailable")
+        val entry = mediaItem(path)
+        val input = if (entry == null) regularFile(path).inputStream() else mediaStream(entry)
+        return when (input.use { LoxisUpdate.request(app, it) }) {
+            LoxisUpdate.Result.INVALID -> error(422, "invalid_apk")
+            LoxisUpdate.Result.UNAVAILABLE -> error(503, "installer_unavailable")
+            LoxisUpdate.Result.PENDING -> json(JSONObject().put("pendingConfirmation", true))
+        }
+    }
+
+    private fun open(path: String): Response {
+        if (path.endsWith(".apk", ignoreCase = true)) return error(403, "use_loxis_update")
+        val entry = mediaItem(path)
+        if (entry?.mimeType == LoxisUpdate.APK_TYPE) return error(403, "use_loxis_update")
         val file = if (entry == null) regularFile(path) else null
         val opened = context?.let { app ->
             runCatching {
@@ -906,27 +1047,7 @@ class WifiWatchFileServer(
         '\u0000' !in path && '\\' !in path &&
             (path.isEmpty() || path.split('/').none { it.isEmpty() || it == "." || it == ".." })
 
-    private fun resolve(path: String): File {
-        require(validPath(path)) { "Invalid watch file path" }
-        if (isReadOnly(path) || path == "$RECEIVED/ms" || path.startsWith(OWNED_MEDIA)) {
-            throw HttpFailure(403, "forbidden")
-        }
-        val virtual = path == RECEIVED || path.startsWith("$RECEIVED/")
-        val root = (if (virtual) receivedDir else externalRoot).canonicalFile
-        val relative = if (virtual) path.removePrefix(RECEIVED).removePrefix("/") else path
-        if (relative.isEmpty()) return root
-        val candidate = File(root, relative)
-        val canonical = candidate.canonicalFile
-        if (!canonical.toPath().startsWith(root.toPath()) || canonical != candidate) {
-            throw HttpFailure(403, "forbidden")
-        }
-        var segment = candidate
-        while (segment != root) {
-            if (Files.isSymbolicLink(segment.toPath())) throw HttpFailure(403, "forbidden")
-            segment = checkNotNull(segment.parentFile)
-        }
-        return canonical
-    }
+    private fun resolve(path: String): File = drive.resolve(path)
 
     private fun ensureDirectory(directory: File) {
         if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
@@ -1015,6 +1136,7 @@ class WifiWatchFileServer(
                 422 -> "Unprocessable Entity"
                 429 -> "Too Many Requests"
                 431 -> "Request Header Fields Too Large"
+                503 -> "Service Unavailable"
                 else -> "Internal Server Error"
             }
             val connection = if (keepAlive) "keep-alive" else "close"
