@@ -1,6 +1,6 @@
 """Offline regression checks for Drive's Apple extension integration.
 
-Run: python tools/test-drive-extensions.py [--ipa BUILD.ipa] [--build 46464]
+Run: python tools/test-drive-extensions.py [--ipa Loxis.ipa] [--build 46473]
 Source checks are guardrails, not proof of device signing, transport or UI layout.
 The optional IPA check validates the packaged executables and extension declarations.
 """

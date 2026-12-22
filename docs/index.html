@@ -49,7 +49,7 @@
   <main id="main">
     <section class="hero wrap" aria-labelledby="title">
       <div class="copy">
-        <a class="release" href="https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.3">Free &amp; open source &nbsp;·&nbsp; Beta 3</a>
+        <a class="release" href="https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.3">Free &amp; open source &nbsp;·&nbsp; Beta 3 hotfix</a>
         <h1 id="title">Galaxy Watch<br>with iPhone</h1>
         <p>Take calls, reply to supported iMessages and use your iPhone’s internet connection on your Samsung Galaxy Watch.</p>
         <div class="actions">
@@ -115,26 +115,27 @@
     <section class="paper" id="setup" aria-labelledby="setupheading">
       <div class="wrap columns">
         <div>
-          <div class="kicker">Setup &nbsp; / &nbsp; Beta 3</div>
+          <div class="kicker">Setup &nbsp; / &nbsp; Beta 3 hotfix</div>
           <h2 id="setupheading">Get Loxis</h2>
-          <p>Three steps: add Loxis to SideStore, run the watch installer, and turn on <strong>Share System Notifications</strong> + <strong>Sync Contacts</strong> under iPhone <strong>Settings → Bluetooth → ⓘ</strong>.</p>
+          <p><strong>Fixed in Beta 3</strong> — controls now reconnect after Stop → Start while Bluetooth stays connected, even during downloads.</p>
+          <p>Already using Beta 3? <a href="https://github.com/geclon/Loxis/blob/main/INSTALL.md#update-loxis">Update both apps</a> to iPhone build <strong>46473</strong> and Wear OS build <strong>60</strong>. The app may still show “up to date”.</p>
+          <p>For first setup, install Loxis on both devices and turn on <strong>Share System Notifications</strong> and <strong>Sync Contacts</strong> under iPhone <strong>Settings → Bluetooth → ⓘ</strong>.</p>
           <a class="guide" href="https://github.com/geclon/Loxis/blob/main/INSTALL.md">Step-by-step guide <svg aria-hidden="true"><use href="#up"/></svg></a>
         </div>
         <div class="downloads">
           <article>
             <h3>01 &nbsp; iPhone</h3>
-            <p>On iOS 16 or later, download standard <code>Loxis.ipa</code> (1 extension, 2 App IDs) or add the SideStore Source for automatic in-app updates.</p>
+            <p>On iOS 16 or later, install <code>Loxis.ipa</code> with SideStore. Keep all three extensions for the battery widget, L Drive in Files and Send to L Drop in the Share Sheet.</p>
             <div class="actions" style="margin-top:0;gap:1.1rem">
               <a class="file" href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa"><svg aria-hidden="true"><use href="#down"/></svg>Loxis.ipa</a>
               <a id="copy-source" class="guide" style="margin-top:0" href="https://geclon.github.io/Loxis/sidestore.json">Copy SideStore Source <svg aria-hidden="true"><use href="#up"/></svg></a>
             </div>
             <p class="small">Paste in <strong>SideStore → Sources → +</strong> &nbsp; · &nbsp; <a href="https://geclon.github.io/Loxis/sidestore.json">View JSON</a></p>
             <p id="sidestore-note" class="small" role="status" aria-live="polite" hidden></p>
-            <p class="small"><strong>SideStore 0.7.0 note:</strong> use <strong>Sources → +</strong> (with the Source URL) or download <code>Loxis.ipa</code> and pick <strong>Choose from Files</strong>. Avoid <em>Install from URL</em> and in-app <em>Update in SideStore</em> (fails with a bundle ID mismatch).</p>
-            <p class="small">Only use LiveContainer if all 3 active slots on your free Apple ID are full. Optional: <a href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Drive-SideStore.ipa">Loxis-Drive-SideStore.ipa</a> adds L Drive in Files and Share Sheet (3 extensions, 4 App IDs).</p>
+            <p class="small">On SideStore 0.7.0, use <strong>Sources → +</strong> or download the IPA and select <strong>My Apps → + → Choose from Files</strong>. Installing from a URL can fail with a bundle ID mismatch.</p>
           </article>
           <article>
-            <h3>02 &nbsp; Galaxy Watch</h3>
+            <h3>02 &nbsp; Wear OS watch</h3>
             <p>Extract the ZIP and run <strong>setup-watch.bat</strong> (Windows) or <strong>bash setup-watch.sh</strong> (macOS/Linux, PowerShell 7.4+). Setup downloads ADB, checks your companion before first install (Android 16/17), and on Windows finds the watch over Wi-Fi (mDNS) automatically.</p>
             <a class="file" href="https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Watch.zip"><svg aria-hidden="true"><use href="#down"/></svg>Loxis-Watch.zip</a>
             <p class="small">Confirm removal only for a recognized old Android device. Setup verifies pairings after reboot.</p>

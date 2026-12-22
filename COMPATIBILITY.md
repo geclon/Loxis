@@ -8,9 +8,11 @@
 | --- | --- | --- | --- |
 | Galaxy Watch7 (`SM-L300`) | Wear OS 6 / One UI Watch 8 | Tested by the maintainer and confirmed by the community | Maintainer and [@roizoulou](https://github.com/roizoulou) |
 | Galaxy Watch Ultra 2 (`SM-L715F`) | Android 17 | Community-confirmed in Beta 3 for Bluetooth internet, notifications, contacts, L Drop and two-way Find | [@Sdaro7575](https://github.com/Sdaro7575) |
-| Google Pixel Watch 2 | Wear OS | *Diagnostic logs shared / companion fix pending confirmation* | [@Thebeastoftechnology](https://github.com/Thebeastoftechnology) |
+| Google Pixel Watch 2 | Wear OS 7 | Restart fix included in Beta 3 builds 46473 and 60. On-device confirmation pending. | [@Thebeastoftechnology](https://github.com/Thebeastoftechnology) |
 
-Beta 3 includes Android 17 Bluetooth and SysProxy fixes and a fix for using a Wear OS watch alongside Apple Watch. The Pixel Watch 2 results are still pending.
+Beta 3 includes Android 17 Bluetooth and SysProxy fixes and a fix for using a Wear OS watch alongside Apple Watch.
+
+On Pixel Watch 2, restarting the bridge with Bluetooth still connected could leave the iPhone waiting for controls while internet traffic continued. The [Beta 3 hotfix](INSTALL.md#update-loxis) addresses this in iPhone build 46473 and watch build 60. The separate first-time companion pairing fix still needs confirmation on this device.
 
 ## Bluetooth internet in Beta 3
 

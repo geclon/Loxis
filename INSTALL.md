@@ -2,7 +2,7 @@
 
 Keep this page open on your computer so you can follow along on your phone and watch.
 
-[Before you start](#before-you-start) · [Download](#downloads) · [Install on iPhone](#iphone) · [Install on watch](#watch) · [Connect](#connect) · [Try it](#try-it) · [Get help](#get-help)
+[Before you start](#before-you-start) · [Download](#downloads) · [Install on iPhone](#iphone) · [Update both apps](#update-loxis) · [Install on watch](#watch) · [Connect](#connect) · [Try it](#try-it) · [Get help](#get-help)
 
 ## Before you start
 
@@ -19,14 +19,13 @@ Later, pair your watch with your computer over Wi-Fi so it can install the app u
 
 ## Downloads
 
-**Fastest iPhone setup:** tap **Copy SideStore Source** on [the Loxis website](https://geclon.github.io/Loxis/#setup) (or copy `https://geclon.github.io/Loxis/sidestore.json`) and paste it into **SideStore → Sources → +** to install standard `Loxis.ipa` (2 App IDs) and get future updates directly inside SideStore without downloading IPAs manually.
+**Fastest iPhone setup:** tap **Copy SideStore Source** on [the Loxis website](https://geclon.github.io/Loxis/#setup) (or copy `https://geclon.github.io/Loxis/sidestore.json`) and paste it into **SideStore → Sources → +** to install `Loxis.ipa`.
 
-Or choose **one** iPhone app and the watch installer from [v1.0.0-beta.3](https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.3). Use iOS 16 or later. Save an IPA to Files only if you prefer manual install, and save the ZIP to Downloads on your computer.
+For manual installation, save the IPA to Files on your iPhone (iOS 16 or later) and the watch ZIP to Downloads on your computer. If you already have Beta 3, [update both apps](#update-loxis).
 
 | Download | When to use it |
 | --- | --- |
-| [`Loxis.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa) | Recommended for a free Apple ID (and installed by the SideStore Source). Includes the battery widget, L Drop and in-app L Drive. One extension, 2 App IDs. |
-| [`Loxis-Drive-SideStore.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Drive-SideStore.ipa) | Optional (for experienced users). Adds L Drive in iOS Files and the Share Sheet. Three extensions, 4 App IDs — keep all extensions when signing. |
+| [`Loxis.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa) | iPhone app with the battery widget, L Drive in Files and **Send to L Drop** in the Share Sheet. Keep all three extensions when prompted. |
 | [`Loxis-Watch.zip`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Watch.zip) | First install, update or repair on Windows, macOS or Linux. |
 | [`Loxis-WearOS.apk`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-WearOS.apk) | Standalone update for a watch that already has L Drive. The same signed APK is inside the ZIP. |
 
@@ -34,7 +33,7 @@ Use [`SHA256SUMS.txt`](https://github.com/geclon/Loxis/releases/download/v1.0.0-
 
 ## iPhone
 
-Use standard **[SideStore](https://docs.sidestore.io)** to install **Loxis** directly onto your iPhone’s Home Screen. The standard build (`Loxis.ipa`) uses only **2 App IDs** (1 extension), which fits comfortably within a free Apple ID’s limit.
+Use [SideStore](https://docs.sidestore.io) to install **Loxis** on your iPhone’s Home Screen. Both methods install the same app.
 
 ### Option 1: Install in one tap with SideStore Source (recommended)
 
@@ -45,7 +44,7 @@ Use standard **[SideStore](https://docs.sidestore.io)** to install **Loxis** dir
 
 ### Option 2: Install an IPA manually
 
-1. Download `Loxis.ipa` (recommended, 2 App IDs) or the optional `Loxis-Drive-SideStore.ipa` (4 App IDs, adds Files and Share Sheet) to **Files** on your iPhone.
+1. Download [`Loxis.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa) to **Files** on your iPhone.
 2. Connect your iPhone to Wi-Fi and connect LocalDevVPN.
 3. Open **SideStore → My Apps → + → Choose from Files** and select the downloaded IPA. Keep all extensions when prompted. *(Do not use **Install from URL** on SideStore 0.7.0 — it fails with `The bundle ID "com.loxis.app" does not match the one specified by the source ("Loxis")`.)*
 4. Open **Loxis** from your Home Screen, allow Bluetooth access, and leave it on the **Bridge** tab.
@@ -58,6 +57,14 @@ Use standard **[SideStore](https://docs.sidestore.io)** to install **Loxis** dir
 
 ## Update Loxis
 
+### Beta 3 hotfix
+
+This fixes **“SysProxy open · Waiting for controls…”** after **Stop → Start** while Bluetooth stays connected, even during a download. Update **both devices**. The release tag is still Beta 3, so the in-app update check may say you’re up to date.
+
+1. **iPhone build 46473** — download a fresh copy of [`Loxis.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa) to Files. Connect Wi-Fi and LocalDevVPN. In **SideStore → My Apps → + → Choose from Files**, select the new IPA and keep all extensions. Install over your existing copy, including if you already use L Drive in Files.
+2. **Wear OS build 60** — [update from iPhone with L Drive](#update-the-watch-from-your-iphone) or [use a fresh watch ZIP on your computer](#update-the-watch-from-a-computer) and choose **U**.
+3. Open Loxis on both devices and start the bridge. To check the fix, tap **Stop** and then **Start** without disconnecting Bluetooth. Watch controls should reconnect even while internet traffic continues.
+
 ### SideStore Source
 
 If you haven’t added the source yet, tap **Copy SideStore Source** on [the Loxis website](https://geclon.github.io/Loxis/#setup), or open **SideStore → Sources → +** and paste:
@@ -66,11 +73,9 @@ If you haven’t added the source yet, tap **Copy SideStore Source** on [the Lox
 https://geclon.github.io/Loxis/sidestore.json
 ```
 
-The Source and **Bridge → Update in SideStore** both use standard `Loxis.ipa` without manual downloads. Starting in Beta 3, Loxis checks public releases when it opens. Use **Bridge → Settings** to check manually or turn off automatic checks. Refresh signatures separately before they expire.
+The Source and **Bridge → Update in SideStore** both use `Loxis.ipa` without manual downloads. Starting in Beta 3, Loxis checks public releases when it opens. Use **Bridge → Settings** to check manually or turn off automatic checks. Refresh signatures separately before they expire.
 
 > **SideStore 0.7.0 note:** in-app **Bridge → Update in SideStore** triggers a SideStore 0.7.0 remote-URL bug (`"com.loxis.app"` vs `"Loxis"`). Update through the **SideStore Source** (`Sources → +`) or download `Loxis.ipa` and select **My Apps → + → Choose from Files**.
-
-**Using Drive?** Both variants share an app identifier. To keep Files and Share Sheet support, download `Loxis-Drive-SideStore.ipa` from the new release and choose it in **SideStore → My Apps → +** each time. Installing the standard update replaces the Drive version.
 
 ### Update the watch from a computer
 
@@ -86,9 +91,9 @@ This requires L Drive on both devices, a complete APK signed with the same key a
 
 ### L Drive and L Drop
 
-In either IPA, open **L Drive** to preview, move, rename, share or archive watch files. The wrench menu includes installed apps and storage. Review APK installation or removal on the watch. Automatic transfers use Bluetooth for small files and can switch to Wi-Fi for larger files when available. Find downloads under **Files → On My iPhone → Loxis → LoxisDrop**.
+Open **L Drive** to preview, move, rename, share or archive watch files. The wrench menu includes installed apps and storage. Review APK installation or removal on the watch. Automatic transfers use Bluetooth for small files and can switch to Wi-Fi for larger files when available. Find downloads under **Files → On My iPhone → Loxis → LoxisDrop**.
 
-With the **Drive IPA**, open Loxis and connect to your watch first. In **Files → Browse**, enable **L Drive** under Locations using **… → Edit** if needed. To send a file from another app, open its Share Sheet and choose **Send to L Drop**. Keep the bridge running while queued Bluetooth transfers finish.
+Open Loxis and connect to your watch first. In **Files → Browse**, enable **L Drive** under Locations using **… → Edit** if needed. To send a file from another app, open its Share Sheet and choose **Send to L Drop**. Keep the bridge running while queued Bluetooth transfers finish.
 
 ## Watch
 
@@ -247,7 +252,7 @@ For waking up, choose the action that starts with **Disable**. The [Waking Up tr
 | `The bundle ID "com.loxis.app" does not match... ("Loxis")` | Known SideStore 0.7.0 bug when installing from a remote URL (`Install from URL` or in-app `Update in SideStore`). Add `https://geclon.github.io/Loxis/sidestore.json` under **SideStore → Sources → +** and install/update from there, or download `Loxis.ipa` to Files and pick **My Apps → + → Choose from Files**. |
 | Missing notifications, caller names or replies | Open **Settings → Bluetooth → ⓘ** beside your watch on iPhone and make sure **Share System Notifications** and **Sync Contacts** are both turned on. Check **iPhone notifications** on the watch. For call audio, enable **Bluetooth calls** separately. |
 | SideStore Source link didn’t open | Open **SideStore → Sources → +** manually and paste `https://geclon.github.io/Loxis/sidestore.json`. If you’re using **LiveContainer**, open SideStore from **LiveContainer → Apps** and install Loxis there so it appears on your Home Screen. |
-| Free Apple ID hit the App ID limit | Install standard `Loxis.ipa` (2 App IDs) instead of `Loxis-Drive-SideStore.ipa` (4 App IDs). |
+| The bridge stays on “Waiting for controls…” after a restart | [Update both apps](#update-loxis) to iPhone build 46473 and watch build 60, then start the bridge again. |
 | The watch didn’t reconnect after companion repair | Reboot the watch once after confirming removal of the old Android companion, unlock it, and wait up to a minute for the bridge to reconnect. |
 | Connecting Apple Watch affects the bridge | Update both the iPhone app and the watch app to Beta 3. Keep both watches connected and restart the bridge to use the new selection logic. |
 | The computer can’t connect | Wake the watch. Check the Wi-Fi on both devices. Read **IP address & port** again. The last number can change. |

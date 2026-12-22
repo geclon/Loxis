@@ -40,13 +40,13 @@ xcodegen generate
 xcodebuild -project Loxis.xcodeproj -scheme Loxis -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 ```
 
-The Swift package tests cover the core. Run the `KeepAliveTests` scheme on an installed iPhone simulator for the other test target. Codemagic and GitHub Actions create `Loxis.ipa` (standard) and `Loxis-Drive-SideStore.ipa` (Files and Share Sheet) for re-signing. See [iPhone setup](INSTALL.md#iphone).
+GitHub Actions runs the Swift package tests, the bridge restart tests on an iPhone simulator and the `KeepAliveTests` scheme. Both Codemagic and GitHub Actions package `Loxis.ipa` with the battery widget, File Provider and Share extensions for re-signing. See [iPhone setup](INSTALL.md#iphone).
 
 ## Staging v1.0.0-beta.3
 
-GitHub Actions uploads both IPAs and the unsigned Wear OS release APK. It never publishes a release. **Do not distribute the unsigned preview.** Keep the Android release key offline. Use Python 3.10 or later with the Android SDK build-tools on your PATH.
+GitHub Actions uploads `Loxis.ipa` and the unsigned Wear OS release APK. It never publishes a release. **Do not distribute the unsigned preview.** Keep the Android release key offline. Use Python 3.10 or later with the Android SDK build-tools on your PATH.
 
-1. Check out the exact commit used by CI. Download `Loxis-iOS-standard`, `Loxis-iOS-drive` and `Loxis-WearOS-unsigned` from one successful run into `dist/` with no extra folders.
+1. Check out the exact commit used by CI. Download `Loxis-iOS` and `Loxis-WearOS-unsigned` from one successful run into `dist/` with no extra folders.
 2. Sign `dist/app-release-unsigned.apk` with the existing release key. Keep the original APK. Supply the previous trusted official APK for certificate comparison.
 
 ```sh
@@ -54,8 +54,8 @@ apksigner sign --ks "$LOXIS_KEYSTORE" --out dist/signed.apk dist/app-release-uns
 python3 tools/package-release.py dist --signed-apk dist/signed.apk --previous-apk "$PREVIOUS_LOXIS_APK"
 ```
 
-3. Verify the four digests in `dist/SHA256SUMS.txt`. Publish only the two IPAs, `Loxis-WearOS.apk`, `Loxis-Watch.zip` and `SHA256SUMS.txt`. Include `Wear OS 1.0.0-beta.3 (59)` in the release notes so the installer can identify the update.
-4. **TODO before updating Pages** — replace the placeholder size of 0 and date in `docs/sidestore.json` with the generated `dist/sidestore.json` for the exact standard IPA being published. Verify the download before deploying the feed. Its version follows iOS marketing version `1.0.0`, its buildVersion is `46472` and the URL carries the full beta tag.
+3. Verify all three digests in `dist/SHA256SUMS.txt`. Publish `Loxis.ipa`, `Loxis-WearOS.apk`, `Loxis-Watch.zip` and `SHA256SUMS.txt`. Include `Wear OS 1.0.0-beta.3 (60) · iOS 1.0.0 (46473)` in the release notes so the installer can identify the watch update.
+4. Verify the public downloads. Copy the generated `dist/sidestore.json` to `docs/sidestore.json` before deploying Pages. Check that the date and byte size match the published IPA, the marketing version is `1.0.0`, the build is `46473` and the URL contains the full beta tag.
 
 ## Preparing a distribution
 
@@ -65,4 +65,4 @@ python3 tools/package-release.py dist --signed-apk dist/signed.apk --previous-ap
 - Package one `Loxis-Watch.zip` for Windows, macOS and Linux. Put `Loxis-WearOS.apk`, `tools/setup-watch.bat`, `tools/setup-watch.sh` and `tools/setup-watch-unix.ps1` at the archive root alongside the notices and license texts. Keep the Bash script in LF format. All platforms use the PowerShell logic embedded in the BAT file.
 - Extract the archive and test `setup-watch.bat --check` on Windows and `bash setup-watch.sh --check` on macOS and Linux with PowerShell 7.4+ (`pwsh`).
 - Attach the same signed `Loxis-WearOS.apk` as a separate release asset and include its checksum in `SHA256SUMS.txt`. iPhone users can then import it into L Drive directly from Files.
-- Supply the matching `Loxis.ipa`, `Loxis-Drive-SideStore.ipa`, SHA-256 checksums and a link to the exact source tag with the release. Make the GPLv3-covered source available to recipients. Check [NOTICE.md](NOTICE.md) before redistributing.
+- Supply the matching `Loxis.ipa`, SHA-256 checksums and a link to the exact source commit with the release. Make the GPLv3-covered source available to recipients. Check [NOTICE.md](NOTICE.md) before redistributing.
