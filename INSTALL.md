@@ -25,7 +25,7 @@ For manual installation, save the IPA to Files on your iPhone (iOS 16 or later) 
 
 | Download | When to use it |
 | --- | --- |
-| [`Loxis.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa) | iPhone app with the battery widget, L Drive in Files and **Send to L Drop** in the Share Sheet. Keep all three extensions when prompted. |
+| [`Loxis.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa) | iPhone app with the watch battery Live Activity, L Drive in Files and **Send to L Drop** in the Share Sheet. Keep all three extensions when prompted. |
 | [`Loxis-Watch.zip`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Watch.zip) | First install, update or repair on Windows, macOS or Linux. |
 | [`Loxis-WearOS.apk`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-WearOS.apk) | Standalone update for a watch that already has L Drive. The same signed APK is inside the ZIP. |
 
@@ -209,6 +209,8 @@ Lock your iPhone and ask a friend to send an iMessage. When the alert arrives on
 On iPhone, open **Loxis → Watch → Notification filters** and choose apps or categories. Apps appear after their first notification. ANCS updates to an existing alert are quiet. On the watch, enable **Notification history** to keep app names and times for up to 48 hours. Turn it off to clear saved history.
 
 ### Battery alerts and Live Activity
+
+To see your watch’s charge next to your iPhone’s, add [Apple’s built-in **Batteries** widget](https://support.apple.com/guide/iphone/iph4747a74a9/ios) to your Home Screen. Connect the watch over Bluetooth. On supported devices, the watch appears automatically. This works independently of the Loxis Live Activity.
 
 On iPhone, open **Watch → Battery** for watch alerts. On the watch, open **Integrations → iPhone battery** for phone alerts. Allow notifications on both. On supported iPhones, allow Live Activities in Settings and enable **Battery in Dynamic Island** in Loxis.
 

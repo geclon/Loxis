@@ -8,7 +8,7 @@
       "bundleIdentifier": "com.loxis.app",
       "developerName": "geclon",
       "subtitle": "Keep your Wear OS watch with iPhone",
-      "localizedDescription": "Use your Wear OS watch with iPhone for notifications, calls, music, two-way Find, L Drop and Bluetooth internet. Loxis includes the battery widget, L Drive in Files and Send to L Drop in the Share Sheet. Install the watch app separately with Loxis-Watch.zip.",
+      "localizedDescription": "Use your Wear OS watch with iPhone for notifications, calls, music, two-way Find, L Drop and Bluetooth internet. On supported devices, Apple’s built-in Batteries widget shows your watch’s charge on iPhone. Loxis includes the watch battery Live Activity, L Drive in Files and Send to L Drop in the Share Sheet. Install the watch app separately with Loxis-Watch.zip.",
       "iconURL": "https://geclon.github.io/Loxis/icon.png",
       "versions": [
         {
