@@ -283,6 +283,20 @@ class FeatureChannel internal constructor(
 
     internal fun hasEndpointFor(gatt: BluetoothGatt): Boolean = this.gatt === gatt
 
+    internal fun needsPeerCheck(gatt: BluetoothGatt): Boolean =
+        this.gatt === gatt && subscribed && phase != Phase.WAITING_READY
+
+    internal fun onPeerSessionLost(gatt: BluetoothGatt) {
+        if (!needsPeerCheck(gatt) || !isActiveGatt(gatt)) return
+        // Keep the CCCD and fence an outstanding ATT callback until it drains.
+        // A write may already have failed while the phone was stopped.
+        if (phase == Phase.ACTIVE) resetSession()
+        handshakeRequested = true
+        nextAttempt = 0
+        recoveryStep = 0
+        pump()
+    }
+
     internal fun resumeAfterWake() {
         if (gatt == null || phase != Phase.IDLE || !handshakeRequested ||
             handshakeDeadline != null || pending != null

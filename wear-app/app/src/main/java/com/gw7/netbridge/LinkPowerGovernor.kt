@@ -40,6 +40,7 @@ class LinkPowerGovernor(
     private val epochSource: () -> Long = { Random.nextLong(1, 0x100000000L) },
     private val waitForWriteAttempt: Boolean = false,
     private val onLegacyFallback: () -> Unit = {},
+    private val onPeerSessionLost: () -> Unit = {},
     private val onStateChanged: () -> Unit = {}
 ) {
     private data class Downshift(
@@ -76,8 +77,10 @@ class LinkPowerGovernor(
     private var epochNegotiationRetries = 0
     private var peerSupportedAdaptiveOnLink = false
     private var awaitingCaps = false
+    private var checkingFeatures = false
     private var postRollbackSuppressionUntilMs = 0L
     val isAdaptiveActive: Boolean get() = flags and FLAG_ADAPTIVE_CONTROL_V1 != 0
+    internal val isRenegotiating: Boolean get() = awaitingCaps && (peerSupportedAdaptiveOnLink || checkingFeatures)
     internal val hasPendingPowerTransition: Boolean
         get() = pending != null || awaitingCaps || sleepBounceActive || pendingPriorityGear != null
 
@@ -95,6 +98,7 @@ class LinkPowerGovernor(
     private var pending: Downshift? = null
     private var awaitingDownshiftAck = false
     private var immediateIntent: LinkPowerFrame? = null
+    private var epochCheck: LinkPowerFrame? = null
     private var syncRetries = 0
     private var pendingSyncAfterFallback = false
     private val demandTimer = Any()
@@ -123,11 +127,20 @@ class LinkPowerGovernor(
         if (connected) startEpoch()
     }
 
-    fun onPeerProbe(): Boolean {
-        if (!connected || isAdaptiveActive || awaitingCaps || !peerSupportedAdaptiveOnLink) return false
+    fun onPeerProbe(checkFeatures: Boolean = false): Boolean {
+        if (!connected || isAdaptiveActive || awaitingCaps || (!peerSupportedAdaptiveOnLink && !checkFeatures)) return false
         epochNegotiationRetries = 0
-        startEpoch()
+        startEpoch(checkFeatures)
         return true
+    }
+
+    internal fun verifyPeerEpoch() {
+        if (!isAdaptiveActive) return
+        // Reassert the current gear without replacing a power transition or
+        // treating its ACK as a reason to change connection priority.
+        val check = nextFrame(gear, LinkPowerBody.Intent(LinkPowerReason.INIT)) ?: return
+        epochCheck = check
+        sender.sendLinkPowerFrame(check)
     }
 
     fun onDisconnected() {
@@ -156,7 +169,7 @@ class LinkPowerGovernor(
         onStateChanged()
     }
 
-    private fun startEpoch() {
+    private fun startEpoch(checkFeatures: Boolean = false) {
         val wasAdaptive = isAdaptiveActive
         clearAdaptiveState()
         if (wasAdaptive) restoreLegacyPriority()
@@ -165,8 +178,10 @@ class LinkPowerGovernor(
         epoch = if (candidate == epoch) candidate % 0xffffffffL + 1 else candidate
         seq = 1
         awaitingCaps = true
+        checkingFeatures = checkFeatures
         if (!waitForWriteAttempt) scheduleCapsTimeout()
-        sender.sendLinkPowerFrame(LinkPowerFrame(gear, epoch, seq++, LinkPowerBody.Hello(SUPPORTED_FLAGS)))
+        val offered = if (checkFeatures) SUPPORTED_FLAGS or LinkPowerProtocol.FLAG_FEATURE_REPROBE else SUPPORTED_FLAGS
+        sender.sendLinkPowerFrame(LinkPowerFrame(gear, epoch, seq++, LinkPowerBody.Hello(offered)))
         onStateChanged()
         if (wasAdaptive) onLegacyFallback()
     }
@@ -190,6 +205,7 @@ class LinkPowerGovernor(
         if (pendingPriorityGear == DOZE_SLEEP) clearPendingPriority()
         cancelDownshift()
         immediateIntent = null
+        epochCheck = null
         syncRetries = 0
         pendingSyncAfterFallback = false
         busyUntil = 0L
@@ -227,6 +243,10 @@ class LinkPowerGovernor(
         when (val body = frame.body) {
             is LinkPowerBody.Caps -> {
                 if (!awaitingCaps && !isAdaptiveActive) return
+                // Initial CAPS, policy updates and unsolicited bits cannot reset controls.
+                if (awaitingCaps && checkingFeatures && body.flags and LinkPowerProtocol.FLAG_FEATURE_REPROBE != 0) {
+                    onPeerSessionLost()
+                }
                 val negotiated = body.flags and SUPPORTED_FLAGS
                 if (negotiated and FLAG_ADAPTIVE_CONTROL_V1 == 0) {
                     peerSupportedAdaptiveOnLink = true
@@ -260,6 +280,8 @@ class LinkPowerGovernor(
                 reevaluate()
             }
             is LinkPowerBody.Ack -> {
+                val forCheck = body.ackedType == LinkPowerType.INTENT && frame.seq == epochCheck?.seq
+                if (forCheck) epochCheck = null
                 val pendingDownshift = pending?.takeIf {
                     awaitingDownshiftAck && frame.seq == it.frame.seq && body.ackedType == LinkPowerType.INTENT
                 }
@@ -268,13 +290,16 @@ class LinkPowerGovernor(
                     val forImmediateIntent = body.ackedType == LinkPowerType.INTENT && frame.seq == immediateIntent?.seq
                     val forHello = body.ackedType == LinkPowerType.HELLO && awaitingCaps && frame.seq == 1
                     val forObs = body.ackedType == LinkPowerType.OBS && isAdaptiveActive
-                    if (request == null && !forImmediateIntent && !forHello && !forObs) return
+                    if (request == null && !forCheck && !forImmediateIntent && !forHello && !forObs) return
+                    val lostActiveEpoch = isAdaptiveActive
                     if (epochNegotiationRetries < MAX_EPOCH_NEGOTIATION_RETRIES) {
                         epochNegotiationRetries++
                         startEpoch()
                     } else {
                         exitAdaptiveMode()
                     }
+                    // Notify once on loss, never on HELLO retries or CAPS refreshes.
+                    if (lostActiveEpoch) onPeerSessionLost()
                     return
                 }
                 if (pendingDownshift == null || request == null) {
@@ -583,7 +608,7 @@ class LinkPowerGovernor(
         if (!connected || frame.epoch != epoch) return false
         return when (frame.type) {
             LinkPowerType.HELLO -> awaitingCaps
-            LinkPowerType.INTENT -> frame == pending?.frame ||
+            LinkPowerType.INTENT -> frame == epochCheck || frame == pending?.frame ||
                 (frame == immediateIntent && (!frame.isBurstDemandIntent() || hasBurstDemand()))
             LinkPowerType.OBS -> isAdaptiveActive
             else -> false

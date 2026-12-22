@@ -27,7 +27,7 @@ android {
         // Keep targetSdk at 30 so BluetoothHeadsetClient.connect (hiddenapi max-target-r) remains accessible via reflection.
         targetSdk = 30
         buildConfigField("String", "GIT_SHA", "\"$revision\"")
-        versionCode = 59
+        versionCode = 60
         versionName = "1.0.0-beta.3"
     }
 

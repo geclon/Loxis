@@ -12,7 +12,7 @@ permissions:
 
 env:
   RELEASE_TAG: v1.0.0-beta.3
-  IOS_BUILD: '46472'
+  IOS_BUILD: '46473'
 
 jobs:
   installer:
@@ -32,21 +32,9 @@ jobs:
         shell: pwsh
 
   ios:
-    name: Build ${{ matrix.ipa }}
+    name: Build Loxis.ipa
     runs-on: macos-26-intel
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - variant: standard
-            spec: project.yml
-            ipa: Loxis.ipa
-            extensions: 1
-          - variant: drive
-            spec: project-drive.yml
-            ipa: Loxis-Drive-SideStore.ipa
-            extensions: 3
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,10 +50,20 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
       - name: Run Swift and delivery tests
-        if: matrix.variant == 'standard'
         run: |
           swift test --package-path ios-app
           python3 tools/test-drop-delivery.py
+      - name: Test bridge restart on iOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          simulator=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for devices in json.load(sys.stdin)["devices"].values() for d in devices if d["name"].startswith("iPhone")))')
+          cd ios-app
+          xcodebuild test -scheme LoxisCore \
+            -destination "platform=iOS Simulator,id=$simulator" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
+            -only-testing:LoxisCoreTests/WearSysProxyKeepAlivePeripheralControllerTests \
+            -only-testing:LoxisCoreTests/FeatureChannelProtocolTests \
+            -only-testing:LoxisCoreTests/WearSysProxyAdaptivePowerControllerTests
       - name: Install pinned XcodeGen 2.49.1
         shell: bash
         run: |
@@ -79,59 +77,47 @@ jobs:
           xcodegen="$RUNNER_TEMP/xcodegen/bin/xcodegen"
           "$xcodegen" --version
           printf 'LOXIS_XCODEGEN=%s\n' "$xcodegen" >> "$GITHUB_ENV"
-      - name: Generate ${{ matrix.variant }} Xcode project
+      - name: Generate Xcode project
         working-directory: ios-app
         shell: bash
         run: |
           set -euo pipefail
-          "$LOXIS_XCODEGEN" generate --spec ${{ matrix.spec }}
+          "$LOXIS_XCODEGEN" generate --spec project.yml
           sed -i '' 's/objectVersion = 77;/objectVersion = 56;/g' Loxis.xcodeproj/project.pbxproj
       - name: Test background audio and diagnostics
-        if: matrix.variant == 'standard'
         shell: bash
         run: |
           set -euo pipefail
           simulator=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for devices in json.load(sys.stdin)["devices"].values() for d in devices if d["name"].startswith("iPhone")))')
           xcodebuild test -project ios-app/Loxis.xcodeproj -scheme KeepAliveTests \
             -destination "platform=iOS Simulator,id=$simulator" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
-      - name: Compile ${{ matrix.variant }} app and extensions
+      - name: Compile app and extensions
         shell: bash
         run: |
           set -euo pipefail
           xcodebuild -showBuildTimingSummary -project ios-app/Loxis.xcodeproj -scheme Loxis \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/loxis-${{ matrix.variant }}" LOXIS_GIT_SHA="$GITHUB_SHA" \
+            -derivedDataPath "$RUNNER_TEMP/loxis" LOXIS_GIT_SHA="$GITHUB_SHA" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" AD_HOC_CODE_SIGNING_ALLOWED=YES
-      - name: Verify bundles and package ${{ matrix.ipa }}
+      - name: Verify bundles and package Loxis.ipa
         shell: bash
         run: |
           set -euo pipefail
-          app="$RUNNER_TEMP/loxis-${{ matrix.variant }}/Build/Products/Release-iphoneos/Loxis.app"
+          app="$RUNNER_TEMP/loxis/Build/Products/Release-iphoneos/Loxis.app"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = com.loxis.app
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Info.plist")" = "$IOS_BUILD"
           test "$(/usr/libexec/PlistBuddy -c 'Print LoxisReleaseTag' "$app/Info.plist")" = "$RELEASE_TAG"
           test "$(/usr/libexec/PlistBuddy -c 'Print LoxisGitSHA' "$app/Info.plist")" = "$GITHUB_SHA"
           shopt -s nullglob
           extensions=("$app"/PlugIns/*.appex)
-          test "${#extensions[@]}" -eq ${{ matrix.extensions }}
-          widget="$app/PlugIns/WatchBatteryWidgets.appex"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$widget/Info.plist")" = "$IOS_BUILD"
-          if [[ '${{ matrix.variant }}' == standard ]]; then
-            codesign --force --sign - --timestamp=none "$widget"
-            codesign --force --sign - --timestamp=none --entitlements ios-app/Sources/Loxis.entitlements "$app"
-            codesign --verify --deep --strict "$app"
-            mkdir Payload
-            cp -R "$app" Payload/
-            zip -qry Loxis.ipa Payload
-          else
-            bash ios-app/scripts/package-drive-ipa.sh "$app" Loxis-Drive-SideStore.ipa
-            python3 tools/test-drive-extensions.py --ipa Loxis-Drive-SideStore.ipa --build "$IOS_BUILD"
-          fi
-          unzip -tq ${{ matrix.ipa }}
+          test "${#extensions[@]}" -eq 3
+          bash ios-app/scripts/package-drive-ipa.sh "$app" Loxis.ipa
+          python3 tools/test-drive-extensions.py --ipa Loxis.ipa --build "$IOS_BUILD"
+          unzip -tq Loxis.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: Loxis-iOS-${{ matrix.variant }}
-          path: ${{ matrix.ipa }}
+          name: Loxis-iOS
+          path: Loxis.ipa
           if-no-files-found: error
 
   wear:
@@ -149,7 +135,15 @@ jobs:
           gradle-version: '8.9'
       - name: Test Wear OS and build the release APK for offline signing
         working-directory: wear-app
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
+        run: |
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          suites = [ET.parse(f).getroot() for f in Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")]
+          assert suites, "No Wear OS test reports found"
+          print("Wear OS totals", {k: sum(int(s.get(k, 0)) for s in suites) for k in ("tests", "skipped", "failures", "errors")})
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: Loxis-WearOS-unsigned
@@ -167,7 +161,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Stage both IPAs, generate SideStore metadata and test watch packaging
+      - name: Stage Loxis.ipa, generate SideStore metadata and test watch packaging
         run: |
           set -euo pipefail
           # Repackage with the signed APK locally before publication.
@@ -183,7 +177,6 @@ jobs:
           name: Loxis-unsigned-preview
           path: |
             dist/Loxis.ipa
-            dist/Loxis-Drive-SideStore.ipa
             dist/Loxis-WearOS.apk
             dist/Loxis-Watch.zip
             dist/SHA256SUMS.txt

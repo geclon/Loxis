@@ -688,13 +688,18 @@ internal final class WearSysProxyKeepAlivePeripheralController {
         return peripheral.updateValue(WearSysProxyManager.keepAliveProbePayload, for: characteristic, onSubscribedCentrals: subscribers)
     }
 
-    func triggerAdaptiveReprobeIfNeeded() {
+    func triggerAdaptiveReprobeIfNeeded(afterStop: Bool = false) {
         guard manager.shouldRun, !manager.adaptive.isAdaptiveEpochActive,
               let char = keepAliveCharacteristic else { return }
         let subscribers = char.subscribedCentrals ?? []
         let hasSubscribers = !subscribers.isEmpty || simulatedKeepAliveHasSubscribersForTesting
         guard hasSubscribers else { return }
-        manager.logMessage("♻️ Adaptive BLE enabled; requesting a new HELLO from Watch")
+        if afterStop {
+            bleIntervalProbeAttemptCountForTesting += 1
+            manager.logMessage("Bridge restarted with a retained KeepAlive subscription; sending PROBE")
+        } else {
+            manager.logMessage("♻️ Adaptive BLE enabled; requesting a new HELLO from Watch")
+        }
         guard !manager.acl.isAclResetTeardownInProgress, manager.adaptive.pendingAdaptiveNotifications.isEmpty else {
             pendingAdaptiveReprobeNotify = true
             return
@@ -878,7 +883,7 @@ internal final class WearSysProxyKeepAlivePeripheralController {
     }
 
     func requestBleIntervalProbeIfNeeded() {
-        guard !manager.adaptive.isAdaptiveEpochActive else { return }
+        guard !manager.adaptive.isAdaptiveEpochActive, !pendingAdaptiveReprobeNotify else { return }
         guard manager.shouldRun,
               currentBleIntervalMs == nil,
               manager.connectionState != .connecting,
@@ -912,9 +917,15 @@ internal final class WearSysProxyKeepAlivePeripheralController {
         bleIntervalProbeRetryCount = 0
     }
 
-    func scheduleBleIntervalProbeWithRetryIfNeeded() {
+    func scheduleBleIntervalProbeWithRetryIfNeeded(afterStop: Bool = false) {
         guard !manager.adaptive.isAdaptiveEpochActive else { return }
-        requestBleIntervalProbeIfNeeded()
+        // Stop clears both sessions but leaves the services registered. A retained
+        // subscriber gets no new CCCD callback, even just after a ProxyConfig write.
+        if afterStop {
+            triggerAdaptiveReprobeIfNeeded(afterStop: true)
+        } else {
+            requestBleIntervalProbeIfNeeded()
+        }
         guard currentBleIntervalMs == nil, bleIntervalProbeTimer == nil else { return }
         let gen = manager.sessionGeneration
         bleIntervalProbeRetryCount = 0

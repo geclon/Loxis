@@ -62,7 +62,14 @@ public final class FeatureChannel {
     private var attempt = FeatureAttempt()
     private var rxSequence = FeatureReceiveSequence()
     private var txSequence: UInt64 = 1
-    private var peer: CBCentral?
+    // The indication subscription belongs to the BLE link and can span multiple sessions.
+    struct Subscriber {
+        let identifier: UUID
+        let maximumUpdateValueLength: Int
+        let encryptedSubscribers: () -> [UUID]
+        let indicate: (Data) -> Bool
+    }
+    private var peer: Subscriber?
     private var wake: DispatchWorkItem?
     private weak var manager: CBPeripheralManager?
     private var service: CBMutableService?
@@ -72,6 +79,7 @@ public final class FeatureChannel {
     private var registrationAttempted = false
     private var registrationWaitEnded = false
     var isConnected: Bool { phase == .active }
+    var isWaitingForHello: Bool { enabled && phase == .idle }
     func activeFileControlRoute(generation: Int) -> FileControlRoute? {
         guard phase == .active, let peer, isAllowed(peer) else { return nil }
         return FileControlRoute(peer: peer.identifier, epoch: sessionToken, generation: generation)
@@ -346,16 +354,25 @@ public final class FeatureChannel {
     }
 
     func receive(_ request: CBATTRequest) -> CBATTError.Code {
-        let time = now
+        guard request.characteristic === input, let output, let manager else { return .writeNotPermitted }
         let central = request.central
-        guard enabled, request.characteristic === input,
-              central.maximumUpdateValueLength >= 20, isAllowed(central) else { return .writeNotPermitted }
+        let subscriber = Subscriber(identifier: central.identifier, maximumUpdateValueLength: central.maximumUpdateValueLength,
+            encryptedSubscribers: { output.subscribedCentrals?.map(\.identifier) ?? [] },
+            indicate: { [weak manager] value in
+                manager?.updateValue(value, for: output, onSubscribedCentrals: [central]) ?? false
+            })
+        return receive(request.value, offset: request.offset, from: subscriber)
+    }
+
+    func receive(_ data: Data?, offset: Int, from central: Subscriber) -> CBATTError.Code {
+        let time = now
+        guard enabled, central.maximumUpdateValueLength >= 20, isAllowed(central) else { return .writeNotPermitted }
         cancelUnstartedTransfer(at: time)
         if expired(at: time) { fail(at: time) }
-        guard request.offset == 0, let value = request.value,
+        guard offset == 0, let value = data,
               (2...(agreed.contains(.clipboardParts) ? 141 : 20)).contains(value.count) else {
             if peer != nil { fail(at: time) }
-            return request.offset == 0 ? .invalidAttributeValueLength : .invalidOffset
+            return offset == 0 ? .invalidAttributeValueLength : .invalidOffset
         }
 
         if value.first == 0xFF {
@@ -432,9 +449,9 @@ public final class FeatureChannel {
         }
     }
 
-    private func isAllowed(_ central: CBCentral) -> Bool {
+    private func isAllowed(_ central: Subscriber) -> Bool {
         FeaturePeerGuard.allows(central.identifier,
-                               encryptedSubscribers: output?.subscribedCentrals?.map(\.identifier) ?? [],
+                               encryptedSubscribers: central.encryptedSubscribers(),
                                matchesWatch: matchesWatch(central.identifier), pinned: peer?.identifier)
     }
 
@@ -612,8 +629,7 @@ public final class FeatureChannel {
                 retry = FeatureAttempt.retryAt(time, before: queuedDeadline)
             }
         }
-        if var current = transfer, !current.awaitingAck, !current.waitingForPlatform,
-           let peer, let manager, let output {
+        if var current = transfer, !current.awaitingAck, !current.waitingForPlatform, let peer {
             guard isAllowed(peer) else { endSession(); return }
             let length = 1 + current.frame.header.frameSize
             current.wide = agreed.contains(.clipboardParts) && current.frame.header.type == .clipboardPush
@@ -625,7 +641,7 @@ public final class FeatureChannel {
                                                           internetIsIdle: { isInternetIdle(time) }) {
                 if !current.charged { current.charged = txLimits.frame(current.frame.header, now: time) }
                 if current.charged, txLimits.att(value.count, now: time, wideClipboard: current.wide) {
-                    current.awaitingAck = manager.updateValue(value, for: output, onSubscribedCentrals: [peer])
+                    current.awaitingAck = peer.indicate(value)
                     current.waitingForPlatform = !current.awaitingAck
                     if current.awaitingAck, !current.started {
                         current.started = true

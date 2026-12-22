@@ -50,6 +50,7 @@ object LinkPowerProtocol {
     const val FLAG_ADAPTIVE_BALANCED = 0x04
     const val FLAG_ADAPTIVE_SLEEP = 0x08
     const val FLAG_SLEEP_HIGH_LATENCY = 0x10
+    internal const val FLAG_FEATURE_REPROBE = 0x20
 
     const val OBS_SOURCE_UNKNOWN = 0
     const val OBS_SOURCE_CONNECTION_UPDATED = 1

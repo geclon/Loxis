@@ -305,6 +305,47 @@ final class WearSysProxyKeepAlivePeripheralControllerTests: XCTestCase {
         XCTAssertTrue(intervalReports.isEmpty)
     }
 
+    func testStopStartReprobesRetainedSubscriptionDespiteRecentProxyConfig() throws {
+        let manager = try makeManager()
+        manager.seedActiveBleStateForTesting(psm: 128)
+        manager.setSimulatedKeepAliveHasSubscribersForTesting(true)
+        let watch = UUID()
+        var replies: [LinkPowerFrame.Payload] = []
+        manager.setAdaptiveTestingTransport { frame, _ in replies.append(frame.payload); return true }
+        func send(_ payload: LinkPowerFrame.Payload, epoch: UInt32, seq: UInt16) {
+            let frame = LinkPowerFrame(gear: .activeBurst, epoch: epoch, seq: seq, payload: payload)
+            _ = manager.reportKeepAliveIntervalForTesting(frame.encode(), peerID: watch)
+        }
+        send(.hello(.adaptiveControlV1), epoch: 41, seq: 1)
+        var attempts = 0
+        manager.setKeepAliveProbeTestingTransport { data in
+            XCTAssertEqual(data, Data("PROBE".utf8))
+            attempts += 1
+            return attempts > 1
+        }
+        manager.onBleQueue { manager.gatt.lastProxyConfigWriteAt = ProcessInfo.processInfo.systemUptime }
+        manager.stop()
+        manager.start()
+        manager.start()
+        manager.onBleQueue {
+            XCTAssertEqual(attempts, 1)
+            XCTAssertTrue(manager.pendingAdaptiveReprobeNotify)
+            XCTAssertFalse(manager.adaptive.isAdaptiveEpochActive)
+        }
+        // An interval report must not discard a backpressured restart notification.
+        _ = manager.reportKeepAliveIntervalForTesting(Data("15".utf8), peerID: watch)
+        manager.simulateSubscribersReadyForTesting()
+        manager.simulateSubscribersReadyForTesting()
+        XCTAssertEqual(attempts, 2)
+        XCTAssertFalse(manager.pendingAdaptiveReprobeNotify)
+        send(.intent(.screenOn), epoch: 41, seq: 2)
+        XCTAssertEqual(replies.last, .ack(ackedType: .intent, result: .rejectedEpoch))
+        send(.hello(.adaptiveControlV1), epoch: 42, seq: 1)
+        XCTAssertEqual(replies.last, .caps(.adaptiveControlV1))
+        manager.onBleQueue { manager.keepAlive.scheduleBleIntervalProbeWithRetryIfNeeded() }
+        XCTAssertEqual(attempts, 2)
+    }
+
     func testRequestBleIntervalProbeThrottledWithinFiveSecondsOfProxyConfigWrite() throws {
         let manager = try makeManager()
         manager.seedActiveBleStateForTesting(psm: 128, isKeepAliveServiceAdded: true)
@@ -354,6 +395,84 @@ final class WearSysProxyKeepAlivePeripheralControllerTests: XCTestCase {
     }
 
     #if os(iOS)
+    func testStopStartKeepsFeatureSubscriptionAndNegotiatesWithIdleAndBusySysProxy() throws {
+        for busy in [false, true] {
+            let manager = try makeManager()
+            manager.seedActiveBleStateForTesting(psm: 128)
+            manager.setSimulatedKeepAliveHasSubscribersForTesting(true)
+            let watch = UUID()
+            let channel = manager.featureChannel
+            let hello = FeatureNegotiation.hello(supported: .all)
+            let header = try FeatureHeader(type: .hello, payloadLength: hello.count)
+            let write = FeatureFragments.value(header.bytes + hello, index: 0)
+            let ready = try FeatureNegotiation.ready(for: hello, supported: .all)
+            let reply = try FeatureHeader(type: .ready, payloadLength: ready.count).bytes + ready
+            var sent = 0
+            let restarted = expectation(description: "READY after restart, busy=\(busy)")
+            let subscriber = FeatureChannel.Subscriber(identifier: watch, maximumUpdateValueLength: 20,
+                encryptedSubscribers: { [watch] }, indicate: { data in
+                    XCTAssertEqual(data, FeatureFragments.value(reply, index: 0))
+                    sent += 1
+                    if sent == 2 { restarted.fulfill() }
+                    return true
+                })
+            var probes = 0
+            manager.setKeepAliveProbeTestingTransport { _ in probes += 1; return true }
+            manager.adaptivePowerEnabled = busy
+            let powerFlags: LinkPowerFlags = busy ? .adaptiveControlV1 : []
+            var replies: [LinkPowerFrame.Payload] = []
+            manager.setAdaptiveTestingTransport { frame, _ in replies.append(frame.payload); return true }
+            func query(_ flags: LinkPowerFlags) {
+                let frame = LinkPowerFrame(gear: .activeBurst, epoch: UInt32(replies.count + 1),
+                                           seq: 1, payload: .hello(flags))
+                _ = manager.reportKeepAliveIntervalForTesting(frame.encode(), peerID: watch)
+            }
+            manager.onBleQueue {
+                let service = channel.registerPendingService()
+                XCTAssertTrue(channel.didAdd(service, error: nil))
+                manager.feature.setPeer(watch)
+                query(.adaptiveControlV1)
+                XCTAssertEqual(replies.last, .caps(powerFlags))
+                XCTAssertEqual(channel.receive(write, offset: 0, from: subscriber), .success)
+                channel.pump()
+                XCTAssertEqual(sent, 1)
+                XCTAssertEqual(channel.receive(FeatureFragments.ack(index: 0), offset: 0, from: subscriber), .success)
+                XCTAssertTrue(channel.isConnected)
+            }
+            manager.stop()
+            manager.start()
+            manager.onBleQueue {
+                XCTAssertFalse(channel.isConnected)
+                XCTAssertEqual(probes, 1)
+                manager.feature.setPeer(watch)
+                query(.adaptiveControlV1)
+                XCTAssertEqual(replies.last, .caps(powerFlags))
+                query([.adaptiveControlV1, .featureReprobe])
+                XCTAssertEqual(replies.last, .caps(powerFlags.union(.featureReprobe)))
+                var scheduler = GW7FairTxScheduler()
+                if busy {
+                    _ = scheduler.enqueue(Data(repeating: 1, count: 2_048), priority: .data(flowKey: .tcp(1), isPriority: false))
+                }
+                channel.isInternetIdle = { now in
+                    WearSysProxyV1Session.permitsBulkDrop(isOpen: true, txClosed: false, scheduler: scheduler,
+                        coalescer: GW7L2capTxCoalescer(), lastTraffic: 0, minIdleSeconds: 0.25, now: now)
+                }
+                XCTAssertEqual(channel.isInternetIdle(ProcessInfo.processInfo.systemUptime), !busy)
+                XCTAssertEqual(channel.receive(write, offset: 0, from: subscriber), .success)
+                channel.pump()
+            }
+            // The ATT rate limiter can schedule the second indication on the next tick.
+            wait(for: [restarted], timeout: 1.5)
+            manager.onBleQueue {
+                XCTAssertEqual(channel.receive(FeatureFragments.ack(index: 0), offset: 0, from: subscriber), .success)
+                XCTAssertTrue(channel.isConnected)
+                XCTAssertEqual(sent, 2)
+                query([.adaptiveControlV1, .featureReprobe])
+                XCTAssertEqual(replies.last, .caps(powerFlags))
+            }
+        }
+    }
+
     func testPowerLossKeepsFeatureRegistrationUntilItsOwnerIsRetired() throws {
         let manager = try makeManager()
         manager.onBleQueue {

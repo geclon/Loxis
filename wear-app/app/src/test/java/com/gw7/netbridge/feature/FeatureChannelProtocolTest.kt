@@ -313,6 +313,49 @@ class FeatureChannelStateTest {
         recording.attempts.clear()
     }
 
+    @Test fun peerRestartCancelsOldWorkOnceAndDrainsSubmittedWriteBeforeHello() {
+        activate()
+        val session = channel.sessionId
+        val battery = mutableListOf<FeatureStatus>()
+        val find = mutableListOf<FeatureStatus>()
+        recording.reportWrites = false
+        channel.battery(FeatureBattery(98, 1, true)) { battery.add(it) }
+        channel.find(FeatureFind(1, 2)) { find.add(it) }
+        advance(300)
+        assertEquals(FeatureFrameType.BATTERY, FeatureHeader.parse(recording.attempts.single().second, 1).type)
+        channel.onPeerSessionLost(gatt)
+        assertEquals(listOf(FeatureStatus.UNAVAILABLE), battery)
+        assertEquals(listOf(FeatureStatus.FAILED), find)
+        assertTrue(channel.blocksKeepAlive)
+        recording.attempts.clear()
+        canWrite = false
+        channel.characteristicWritten(gatt, input, BluetoothGatt.GATT_WRITE_NOT_PERMITTED)
+        assertFalse(channel.blocksKeepAlive)
+        advance(FeatureLink.DEADLINE_MS + 1)
+        assertTrue(recording.attempts.isEmpty())
+        canWrite = true
+        recording.reportWrites = true
+        channel.keepAliveFinished()
+        channel.onPeerSessionLost(gatt)
+        advance(300)
+        assertEquals(FeatureFrameType.HELLO, FeatureHeader.parse(recording.attempts.single().second, 1).type)
+        assertEquals(session + 1, channel.sessionId)
+        assertEquals(1, battery.size)
+        assertEquals(1, find.size)
+    }
+
+    @Test fun peerRestartBypassesExistingRecoveryBackoff() {
+        activate()
+        recording.reportWrites = false
+        channel.find(FeatureFind(1, 2)) {}
+        advance(300)
+        channel.characteristicWritten(gatt, input, BluetoothGatt.GATT_WRITE_NOT_PERMITTED)
+        recording.attempts.clear()
+        channel.onPeerSessionLost(gatt)
+        advance(FeatureLink.RETRY_MS)
+        assertEquals(FeatureFrameType.HELLO, FeatureHeader.parse(recording.attempts.single().second, 1).type)
+    }
+
     @Test fun watchBatteryCompletesOnlyAfterGattAcceptsIt() {
         activate()
         recording.reportWrites = false

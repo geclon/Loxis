@@ -66,6 +66,8 @@ public struct LinkPowerFlags: OptionSet, Sendable {
     public static let adaptiveBalanced = Self(rawValue: 0x04)
     public static let adaptiveSleep = Self(rawValue: 0x08)
     public static let sleepHighLatency = Self(rawValue: 0x10)
+    // One-shot HELLO query / CAPS reply, independent of negotiated power modes.
+    static let featureReprobe = Self(rawValue: 0x20)
 }
 
 public struct LinkPowerFrame: Equatable, Sendable {

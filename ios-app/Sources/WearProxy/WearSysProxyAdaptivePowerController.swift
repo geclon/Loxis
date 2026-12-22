@@ -113,9 +113,18 @@ internal final class WearSysProxyAdaptivePowerController {
 
         switch frame.payload {
         case .hello(let peerFlags):
+            // Without an active power epoch, interval probes and restarts look
+            // identical. Only answer an explicit query from the selected watch.
+            #if os(iOS)
+            let reprobe: LinkPowerFlags = peerFlags.contains(.featureReprobe) &&
+                manager.featureChannel.isWaitingForHello && manager.featureChannel.matchesWatch(peerID)
+                ? .featureReprobe : []
+            #else
+            let reprobe: LinkPowerFlags = []
+            #endif
             guard _adaptivePowerEnabled else {
-                manager.logMessage("🛡️ BLE 0xD7 HELLO (epoch=\(frame.epoch)) -> CAPS 0x00 (adaptive power control disabled)")
-                sendAdaptiveNotification(.caps([]), epoch: frame.epoch, to: peerID, central: central)
+                manager.logMessage("🛡️ BLE 0xD7 HELLO (epoch=\(frame.epoch)) -> CAPS \(Self.formatFlagsHex(reprobe)) (adaptive power control disabled)")
+                sendAdaptiveNotification(.caps(reprobe), epoch: frame.epoch, to: peerID, central: central)
                 return
             }
             guard activeAdaptiveCentralID == nil || activeAdaptiveCentralID == peerID,
@@ -144,8 +153,9 @@ internal final class WearSysProxyAdaptivePowerController {
             }
             lastPeerAdaptiveFlags = peerFlags
             manager.keepAlive.pendingAdaptiveReprobeNotify = false
-            manager.logMessage("🤝 BLE 0xD7 HELLO -> CAPS (epoch=\(frame.epoch), flags=\(Self.formatFlagsHex(flags)))")
-            sendAdaptiveNotification(.caps(flags), epoch: frame.epoch, to: peerID, central: central)
+            let reply = flags.union(reprobe)
+            manager.logMessage("🤝 BLE 0xD7 HELLO -> CAPS (epoch=\(frame.epoch), flags=\(Self.formatFlagsHex(reply)))")
+            sendAdaptiveNotification(.caps(reply), epoch: frame.epoch, to: peerID, central: central)
 
         case .intent(let reason):
             let result: LinkPowerAckResult

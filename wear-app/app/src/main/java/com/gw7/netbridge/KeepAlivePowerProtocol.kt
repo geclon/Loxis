@@ -8,7 +8,7 @@ internal fun LinkPowerGovernor.handleKeepAlivePayload(
     when {
         payload.firstOrNull() == LinkPowerProtocol.MAGIC -> LinkPowerProtocol.decode(payload)?.let(::onFrame)
         KeepAliveStateMachine.isResetPayload(payload) -> onReset()
-        !isAdaptiveActive && KeepAliveStateMachine.isProbePayload(payload) -> onProbe()
+        KeepAliveStateMachine.isProbePayload(payload) -> onProbe()
     }
 }
 

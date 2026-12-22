@@ -46,6 +46,9 @@ internal class KeepAlivePowerLink(private val host: BleCentralKeepAliveService) 
         host.powerTimers,
         waitForWriteAttempt = true,
         onLegacyFallback = ::restoreLegacyIntervalReport,
+        onPeerSessionLost = {
+            host.bleConnector.activeGatt?.let { host.featureClients.featureChannel.onPeerSessionLost(it) }
+        },
         onStateChanged = host::publishPowerState
     )
 

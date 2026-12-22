@@ -11,8 +11,7 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-STANDARD = "Loxis.ipa"
-DRIVE = "Loxis-Drive-SideStore.ipa"
+IPA = "Loxis.ipa"
 WATCH = "Loxis-WearOS.apk"
 ARCHIVE = "Loxis-Watch.zip"
 
@@ -41,7 +40,7 @@ def check_ipa(ipa, expected_extensions):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path, help="Both IPAs and app-release-unsigned.apk from one CI run")
+    parser.add_argument("directory", type=Path, help="Loxis.ipa and app-release-unsigned.apk from one CI run")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--unsigned-preview", action="store_true")
     mode.add_argument("--signed-apk", type=Path, help="Locally signed version of the CI APK")
@@ -54,21 +53,17 @@ def main():
     feed = json.loads((ROOT / "docs/sidestore.json").read_text(encoding="utf-8"))
     app = feed["apps"][0]
     version = app["versions"][0]
-    widgets = {"WatchBatteryWidgets.appex"}
-    standard = check_ipa(folder / STANDARD, widgets)
-    drive = check_ipa(folder / DRIVE, widgets | {"DriveFiles.appex", "DriveShare.appex"})
-    tag = standard["LoxisReleaseTag"]
+    info = check_ipa(folder / IPA, {"WatchBatteryWidgets.appex", "DriveFiles.appex", "DriveShare.appex"})
+    tag = info["LoxisReleaseTag"]
     expected = {
         "CFBundleIdentifier": app["bundleIdentifier"],
         "CFBundleShortVersionString": version["version"],
         "CFBundleVersion": version["buildVersion"],
-        "LoxisReleaseTag": tag,
-        "LoxisGitSHA": standard["LoxisGitSHA"],
     }
-    if any(info.get(k) != v for info in (standard, drive) for k, v in expected.items()):
+    if any(info.get(k) != v for k, v in expected.items()) or not re.fullmatch(r"[0-9a-f]{40}", info.get("LoxisGitSHA", "")):
         raise SystemExit("IPA version, identifier or source commit mismatch.")
-    if version["downloadURL"] != f"https://github.com/geclon/Loxis/releases/download/{tag}/{STANDARD}":
-        raise SystemExit("SideStore must point to the matching standard IPA.")
+    if version["downloadURL"] != f"https://github.com/geclon/Loxis/releases/download/{tag}/{IPA}":
+        raise SystemExit("SideStore must point to the matching Loxis.ipa.")
     gradle = (ROOT / "wear-app/app/build.gradle.kts").read_text(encoding="utf-8")
     if f'versionName = "{tag[1:]}"' not in gradle:
         raise SystemExit("Wear OS version mismatch.")
@@ -98,13 +93,13 @@ def main():
             if path.is_file():
                 z.write(path, path.relative_to(ROOT))
     with (folder / "SHA256SUMS.txt").open("w", encoding="ascii", newline="\n") as out:
-        for name in (STANDARD, DRIVE, WATCH, ARCHIVE):
+        for name in (IPA, WATCH, ARCHIVE):
             digest = hashlib.sha256((folder / name).read_bytes()).hexdigest()
             out.write(f"{digest}  {name}\n")
-    version["size"] = (folder / STANDARD).stat().st_size
+    version["size"] = (folder / IPA).stat().st_size
     version["date"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     (folder / "sidestore.json").write_text(json.dumps(feed, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"{tag} from {standard['LoxisGitSHA']} staged in {folder}")
+    print(f"{tag} from {info['LoxisGitSHA']} staged in {folder}")
 
 
 if __name__ == "__main__":

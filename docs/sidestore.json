@@ -8,16 +8,16 @@
       "bundleIdentifier": "com.loxis.app",
       "developerName": "geclon",
       "subtitle": "Keep your Wear OS watch with iPhone",
-      "localizedDescription": "Use your Wear OS watch with iPhone for notifications, calls, music, two-way Find, manual clipboard transfers, L Drop and Bluetooth internet. The standard IPA includes the battery widget. Install the watch app separately with Loxis-Watch.zip on Windows, macOS or Linux.",
+      "localizedDescription": "Use your Wear OS watch with iPhone for notifications, calls, music, two-way Find, L Drop and Bluetooth internet. Loxis includes the battery widget, L Drive in Files and Send to L Drop in the Share Sheet. Install the watch app separately with Loxis-Watch.zip.",
       "iconURL": "https://geclon.github.io/Loxis/icon.png",
       "versions": [
         {
           "version": "1.0.0",
-          "buildVersion": "46472",
+          "buildVersion": "46473",
           "date": "2026-12-21T20:36:13Z",
           "downloadURL": "https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa",
-          "localizedDescription": "Loxis v1.0.0-beta.3 adds two-way battery alerts, a Live Activity, notification filters, optional 48-hour history, a round player, Bluetooth to Wi-Fi handoff and watch file and app management. Faster reconnection and fixes for Android 17 and Apple Watch coexistence. For Files and Share Sheet integration, install Loxis-Drive-SideStore.ipa manually instead.",
-          "size": 4251148,
+          "localizedDescription": "Beta 3 hotfix • Update both devices to iPhone build 46473 and Wear OS build 60. Fixed “Waiting for controls…” after stopping and restarting the bridge while Bluetooth stays connected. Keep all three extensions when installing Loxis.ipa.",
+          "size": 0,
           "minOSVersion": "16.0"
         }
       ]

@@ -42,7 +42,7 @@ workflows:
             -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
             -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO
-      - name: Build and package unsigned IPA
+      - name: Build and package Loxis.ipa with the widget, Files and Share extensions
         script: |
           set -e
           xcodebuild -project ios-app/Loxis.xcodeproj \
@@ -58,36 +58,8 @@ workflows:
 
           APP_PATH="ios-app/build/Build/Products/Release-iphoneos/Loxis.app"
           test -d "$APP_PATH"
-          codesign --force --sign - --timestamp=none "$APP_PATH/PlugIns/WatchBatteryWidgets.appex"
-          codesign --force --sign - --entitlements ios-app/Sources/Loxis.entitlements --timestamp=none "$APP_PATH"
-          codesign --verify --deep "$APP_PATH"
-          codesign -d --entitlements :- "$APP_PATH"
-          mkdir -p Payload
-          cp -R "$APP_PATH" Payload/
-          zip -qr Loxis.ipa Payload
-      - name: Build and package L Drive IPA with Files and Share extensions
-        script: |
-          set -e
-          test -f Loxis.ipa
-          cd ios-app
-          xcodegen generate --spec project-drive.yml
-          sed -i '' 's/objectVersion = 77;/objectVersion = 56;/g' Loxis.xcodeproj/project.pbxproj
-          xcodebuild -quiet -project Loxis.xcodeproj \
-            -scheme Loxis \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build-drive \
-            LOXIS_GIT_SHA="$(git rev-parse HEAD)" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            AD_HOC_CODE_SIGNING_ALLOWED=YES > /tmp/loxis-drive-build.log 2>&1 || {
-              grep -E 'error:|note:|warning:|BUILD FAILED' /tmp/loxis-drive-build.log | tail -n 60
-              exit 1
-            }
-          test -d build-drive/Build/Products/Release-iphoneos/Loxis.app/PlugIns/DriveFiles.appex
-          test -d build-drive/Build/Products/Release-iphoneos/Loxis.app/PlugIns/DriveShare.appex
-          bash scripts/package-drive-ipa.sh build-drive/Build/Products/Release-iphoneos/Loxis.app ../Loxis-Drive-SideStore.ipa
+          bash ios-app/scripts/package-drive-ipa.sh "$APP_PATH" Loxis.ipa
+          python3 tools/test-drive-extensions.py --ipa Loxis.ipa
       - name: Test Wear OS and assemble release APK for local signing
         script: |
           set -eu
@@ -99,6 +71,5 @@ workflows:
           test -f app/build/outputs/apk/release/app-release-unsigned.apk
     artifacts:
       - Loxis.ipa
-      - Loxis-Drive-SideStore.ipa
       - wear-app/app/build/outputs/apk/release/app-release-unsigned.apk
       - wear-app/app/build/test-results/testDebugUnitTest/*.xml

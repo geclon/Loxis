@@ -656,7 +656,7 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
 
     @SuppressLint("MissingPermission")
     private fun handleProbeNotification(gatt: BluetoothGatt) {
-        if (host.destroyed || gatt !== host.bleConnector.activeGatt || host.powerLink.powerGovernor.isAdaptiveActive) return
+        if (host.destroyed || gatt !== host.bleConnector.activeGatt) return
         if (discoveryInFlightForGatt || rediscoverAfterInFlightDiscovery ||
             discoverRetryRunnable != null || deferredDiscoveryRunnable != null ||
             pendingKeepAliveCccdDescriptor != null || cccdRetryRunnable != null
@@ -664,7 +664,16 @@ internal class KeepAliveGattSession(internal val host: BleCentralKeepAliveServic
             Log.d(TAG, "Ignoring PROBE while discovery or CCCD setup is pending")
             return
         }
-        if (!host.powerLink.powerGovernor.isAdaptiveActive && host.powerLink.powerGovernor.onPeerProbe()) {
+        val governor = host.powerLink.powerGovernor
+        // A retry during renegotiation must not start an RTT probe or rediscover services.
+        if (governor.isRenegotiating) return
+        val checkFeatures = host.featureClients.featureChannel.needsPeerCheck(gatt)
+        if (governor.isAdaptiveActive) {
+            // PROBE also refreshes legacy intervals. Verify the epoch before dropping controls.
+            if (checkFeatures) governor.verifyPeerEpoch()
+            return
+        }
+        if (governor.onPeerProbe(checkFeatures)) {
             Log.i(TAG, "Received PROBE from ${gatt.device?.address}; renegotiating adaptive power epoch")
             return
         }

@@ -368,6 +368,7 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
 
     func startOnBleQueue(isManualRetry: Bool) {
         guard isManualRetry || !shouldRun else { return }
+        let restarting = isStoppedByUser
         isStoppedByUser = false
         if connector.scanTimeoutTimer != nil { connector.stopScanning() }
         shouldRun = true
@@ -431,7 +432,7 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
         if keepAlive.effectivePeripheralState == .poweredOn || l2cap.publishL2capForTesting != nil {
             keepAlive.ensureKeepAliveServiceAndAdvertising()
             l2cap.publishL2CAP()
-            keepAlive.scheduleBleIntervalProbeWithRetryIfNeeded()
+            keepAlive.scheduleBleIntervalProbeWithRetryIfNeeded(afterStop: restarting)
         }
 
         if keepAlive.canRetryProxyFallback { return }

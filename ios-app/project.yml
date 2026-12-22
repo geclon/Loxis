@@ -14,7 +14,29 @@ settings:
     CODE_SIGNING_REQUIRED: NO
     AD_HOC_CODE_SIGNING_ALLOWED: YES
     MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "46472"
+    CURRENT_PROJECT_VERSION: "46473"
+    DRIVE_APP_ID: com.loxis.app
+
+targetTemplates:
+  DriveExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - DriveExtensions/DriveExtensionSession.swift
+      - DriveExtensions/DriveAppGroup.swift
+      - Sources/WearProxy/WiFiDrop/WatchFileManagerClient.swift
+      - Sources/WearProxy/WiFiDrop/WatchDriveClient.swift
+      - Sources/WearProxy/WiFiDrop/WiFiDropProtocol.swift
+      - Sources/WearProxy/ReminderSync/ReminderSyncModels.swift
+      - Sources/WearProxy/LoxisL10n.swift
+      - Sources/WearProxy/Resources
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_ENTITLEMENTS: DriveExtensions/Extension.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
 
 targets:
   Loxis:
@@ -27,15 +49,26 @@ targets:
           - Info.plist
           - Loxis.entitlements
       - path: Shared
+      - DriveExtensions/DriveExtensionSession.swift
+      - DriveExtensions/DriveBluetoothFiles.swift
+      - DriveExtensions/DriveBluetoothOutbox.swift
+      - DriveExtensions/DriveAppGroup.swift
     dependencies:
       - target: WatchBatteryWidgets
         embed: true
         link: false
+      - target: DriveFiles
+        embed: true
+        link: false
+      - target: DriveShare
+        embed: true
+        link: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.loxis.app
+        PRODUCT_BUNDLE_IDENTIFIER: $(DRIVE_APP_ID)
         INFOPLIST_FILE: Sources/Info.plist
-        CODE_SIGN_ENTITLEMENTS: Sources/Loxis.entitlements
+        CODE_SIGN_ENTITLEMENTS: DriveExtensions/App.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) DRIVE_EXTENSIONS DRIVE_HOST
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_KEY_UILaunchScreen_Generation: YES
         LOXIS_RELEASE_TAG: "v1.0.0-beta.3"
@@ -54,10 +87,30 @@ targets:
       - path: Sources/WearProxy/Resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.loxis.app.WatchBatteryWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(DRIVE_APP_ID).WatchBatteryWidgets
         INFOPLIST_FILE: Widgets/Info.plist
         TARGETED_DEVICE_FAMILY: "1,2"
         APPLICATION_EXTENSION_API_ONLY: YES
+
+  DriveFiles:
+    templates: [DriveExtension]
+    sources:
+      - DriveExtensions/DriveBluetoothFiles.swift
+      - DriveExtensions/DriveProvider.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(DRIVE_APP_ID).DriveFiles
+        INFOPLIST_FILE: DriveExtensions/Files.plist
+  DriveShare:
+    templates: [DriveExtension]
+    sources:
+      - DriveExtensions/DriveShareController.swift
+      - Sources/WearProxy/WiFiDrop/DriveShareAttachment.swift
+      - DriveExtensions/DriveBluetoothOutbox.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(DRIVE_APP_ID).DriveShare
+        INFOPLIST_FILE: DriveExtensions/Share.plist
 
   KeepAliveTests:
     type: bundle.unit-test

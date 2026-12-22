@@ -22,6 +22,14 @@ import android.service.notification.StatusBarNotification
 import com.gw7.netbridge.ancs.TelegramNotificationListenerService
 import com.gw7.netbridge.ancs.TelegramWearBridge
 import com.gw7.netbridge.FeatureGattTestDevice.Companion.advance
+import com.gw7.netbridge.feature.FeatureChannel
+import com.gw7.netbridge.feature.FeatureFragments
+import com.gw7.netbridge.feature.FeatureFrame
+import com.gw7.netbridge.feature.FeatureFrameType
+import com.gw7.netbridge.feature.FeatureHeader
+import com.gw7.netbridge.feature.FeatureLink
+import com.gw7.netbridge.feature.FeatureMask
+import com.gw7.netbridge.feature.FeatureNegotiation
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -908,7 +916,7 @@ class BleCentralKeepAlivePowerTest {
     }
 
     @Test
-    fun adaptiveEpochAcceptsAsciiResetAndIgnoresProbe() {
+    fun adaptiveEpochAcceptsAsciiResetAndIgnoresProbeWithoutFeatures() {
         startLink(adaptive = true)
         callback.onCharacteristicChanged(gatt, notification, "PROBE".encodeToByteArray())
         advance(0)
@@ -928,6 +936,125 @@ class BleCentralKeepAlivePowerTest {
         assertTrue(service.bleConnector.pendingRetryRunnable === reconnect)
         advance(1)
         assertTrue(service.bleConnector.pendingRetryRunnable !== reconnect)
+    }
+
+    private val features = BluetoothGattService(FeatureChannel.SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+    private val output = features.characteristic(FeatureChannel.OUTPUT, BluetoothGattCharacteristic.PROPERTY_INDICATE,
+        BleCentralKeepAliveService.CCCD_UUID)
+    private val channel get() = service.featureClients.featureChannel
+
+    private fun startControls(): LinkPowerFrame {
+        features.characteristic(FeatureChannel.INPUT, BluetoothGattCharacteristic.PROPERTY_WRITE)
+        recording.gattCallback = object : BluetoothGattCallback() {}
+        recording.addDiscoverableService(features)
+        recording.allowCharacteristicNotification(output)
+        assertTrue(gatt.discoverServices())
+        val first = startLink(adaptive = true)
+        service.featureClients.afterInitialKeepAlive(gatt)
+        finishHandshake()
+        return first
+    }
+
+    private fun finishHandshake() {
+        // A preceding CCCD write or READY ACK may have spent the current ATT slot.
+        advance(FeatureLink.RETRY_MS)
+        val hello = recording.attempts.filter { it.first == FeatureChannel.INPUT }.single().second
+        assertEquals(FeatureFrameType.HELLO, FeatureHeader.parse(hello, 1).type)
+        val payload = FeatureNegotiation.ready(FeatureFrame.parse(hello.drop(1).toByteArray()).payload, FeatureMask.ALL)
+        val ready = FeatureFrame(FeatureHeader(FeatureFrameType.READY, 0, 0, payload.size), payload)
+        callback.onCharacteristicChanged(gatt, output, FeatureFragments.value(ready.bytes, 0))
+        advance(300)
+        assertTrue(recording.attempts.last().second.contentEquals(FeatureFragments.ack(0)))
+        assertTrue(channel.connection.value.connected)
+        recording.attempts.clear()
+    }
+
+    private fun receivePower(frame: LinkPowerFrame) {
+        callback.onCharacteristicChanged(gatt, notification, LinkPowerProtocol.encode(frame))
+        advance(0)
+    }
+
+    @Test
+    fun restartProbeChecksEpochAndRenegotiatesControlsOnceOnSameGatt() {
+        val first = startControls()
+        val session = channel.sessionId
+        callback.onCharacteristicChanged(gatt, notification, "PROBE".encodeToByteArray())
+        advance(0)
+        val check = intents().single()
+        assertEquals(first.epoch, check.epoch)
+        assertTrue(channel.connection.value.connected)
+        val rejected = check.copy(body = LinkPowerBody.Ack(LinkPowerType.INTENT, LinkPowerAckResult.REJECTED_EPOCH))
+        receivePower(rejected)
+        val fresh = recording.attempts.mapNotNull { LinkPowerProtocol.decode(it.second) }
+            .single { it.type == LinkPowerType.HELLO }
+        assertTrue(fresh.epoch != first.epoch)
+        assertFalse(channel.connection.value.connected)
+        callback.onCharacteristicChanged(gatt, notification, "PROBE".encodeToByteArray())
+        advance(0)
+        assertFalse(service.gattSession.probeRediscoveryTriggeredForGatt)
+        val caps = fresh.copy(body = LinkPowerBody.Caps(0x0f))
+        receivePower(caps)
+        receivePower(rejected)
+        recording.descriptorStatuses.addLast(BluetoothGatt.GATT_FAILURE)
+        finishHandshake()
+        assertEquals(1, recording.descriptorStatuses.size)
+        receivePower(caps)
+        receivePower(rejected)
+        advance(3_100)
+        assertEquals(session + 1, channel.sessionId)
+        assertTrue(channel.connection.value.connected)
+        assertTrue(recording.attempts.none { it.first == FeatureChannel.INPUT })
+        assertTrue(service.bleConnector.activeGatt === gatt)
+        assertFalse(service.intervalProber.initialProbeStartedForGatt)
+    }
+
+    @Test
+    fun disabledAdaptivePowerOnlyRestartsControlsOnExplicitFirstCapsReply() {
+        val first = startControls()
+        val session = channel.sessionId
+        receivePower(first.copy(body = LinkPowerBody.Caps(0)))
+        assertFalse(governor.isAdaptiveActive)
+        fun probe(): LinkPowerFrame {
+            recording.attempts.clear()
+            callback.onCharacteristicChanged(gatt, notification, "PROBE".encodeToByteArray())
+            advance(0)
+            val hello = LinkPowerProtocol.decode(recording.attempts.single().second)!!
+            assertTrue((hello.body as LinkPowerBody.Hello).flags and LinkPowerProtocol.FLAG_FEATURE_REPROBE != 0)
+            return hello
+        }
+        // Beta 3 and healthy links omit the optional reply bit.
+        val healthy = probe()
+        receivePower(healthy.copy(body = LinkPowerBody.Caps(0)))
+        assertEquals(session, channel.sessionId)
+        val fresh = probe()
+        val hint = LinkPowerBody.Caps(LinkPowerProtocol.FLAG_FEATURE_REPROBE)
+        receivePower(healthy.copy(body = hint))
+        assertTrue(channel.connection.value.connected)
+        receivePower(fresh.copy(body = hint))
+        assertFalse(governor.isAdaptiveActive)
+        assertFalse(channel.connection.value.connected)
+        finishHandshake()
+        receivePower(fresh.copy(body = hint))
+        assertEquals(session + 1, channel.sessionId)
+        assertTrue(channel.connection.value.connected)
+    }
+
+    @Test
+    fun rejectedObservationRecoversWithoutProbeButSteadyStateDoesNotResetControls() {
+        val first = startControls()
+        val session = channel.sessionId
+        callback.onCharacteristicChanged(gatt, notification, "PROBE".encodeToByteArray())
+        advance(0)
+        receivePower(intents().single().copy(body = LinkPowerBody.Ack(LinkPowerType.INTENT, LinkPowerAckResult.ACCEPTED)))
+        receivePower(first.copy(body = LinkPowerBody.Caps(0x1f)))
+        assertEquals(session, channel.sessionId)
+        assertTrue(recording.attempts.none { it.first == FeatureChannel.INPUT })
+        recording.attempts.clear()
+        updateConnection(interval = 12, latency = 0, timeout = 300)
+        val obs = recording.attempts.mapNotNull { LinkPowerProtocol.decode(it.second) }.single { it.type == LinkPowerType.OBS }
+        receivePower(obs.copy(body = LinkPowerBody.Ack(LinkPowerType.OBS, LinkPowerAckResult.REJECTED_EPOCH)))
+        assertEquals(session + 1, channel.sessionId)
+        finishHandshake()
     }
 
     @Test
