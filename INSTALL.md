@@ -45,9 +45,10 @@ Use standard **[SideStore](https://docs.sidestore.io)** to install **Loxis** dir
 
 ### Option 2: Install an IPA manually
 
-1. Connect your iPhone to Wi-Fi and connect LocalDevVPN.
-2. Open **SideStore → My Apps → +** and select `Loxis.ipa` (recommended, 2 App IDs) or the optional `Loxis-Drive-SideStore.ipa` (4 App IDs, adds Files and Share Sheet). Keep all extensions when prompted.
-3. Open **Loxis** from your Home Screen, allow Bluetooth access, and leave it on the **Bridge** tab.
+1. Download `Loxis.ipa` (recommended, 2 App IDs) or the optional `Loxis-Drive-SideStore.ipa` (4 App IDs, adds Files and Share Sheet) to **Files** on your iPhone.
+2. Connect your iPhone to Wi-Fi and connect LocalDevVPN.
+3. Open **SideStore → My Apps → + → Choose from Files** and select the downloaded IPA. Keep all extensions when prompted. *(Do not use **Install from URL** on SideStore 0.7.0 — it fails with `The bundle ID "com.loxis.app" does not match the one specified by the source ("Loxis")`.)*
+4. Open **Loxis** from your Home Screen, allow Bluetooth access, and leave it on the **Bridge** tab.
 
 **You’re ready for the watch** when you see **Start bridge** or **Searching for watch**. If the bridge is already running, leave it on.
 
@@ -66,6 +67,8 @@ https://geclon.github.io/Loxis/sidestore.json
 ```
 
 The Source and **Bridge → Update in SideStore** both use standard `Loxis.ipa` without manual downloads. Starting in Beta 3, Loxis checks public releases when it opens. Use **Bridge → Settings** to check manually or turn off automatic checks. Refresh signatures separately before they expire.
+
+> **SideStore 0.7.0 note:** in-app **Bridge → Update in SideStore** triggers a SideStore 0.7.0 remote-URL bug (`"com.loxis.app"` vs `"Loxis"`). Update through the **SideStore Source** (`Sources → +`) or download `Loxis.ipa` and select **My Apps → + → Choose from Files**.
 
 **Using Drive?** Both variants share an app identifier. To keep Files and Share Sheet support, download `Loxis-Drive-SideStore.ipa` from the new release and choose it in **SideStore → My Apps → +** each time. Installing the standard update replaces the Drive version.
 
@@ -241,6 +244,7 @@ For waking up, choose the action that starts with **Disable**. The [Waking Up tr
 
 | What happened? | Try this |
 | --- | --- |
+| `The bundle ID "com.loxis.app" does not match... ("Loxis")` | Known SideStore 0.7.0 bug when installing from a remote URL (`Install from URL` or in-app `Update in SideStore`). Add `https://geclon.github.io/Loxis/sidestore.json` under **SideStore → Sources → +** and install/update from there, or download `Loxis.ipa` to Files and pick **My Apps → + → Choose from Files**. |
 | Missing notifications, caller names or replies | Open **Settings → Bluetooth → ⓘ** beside your watch on iPhone and make sure **Share System Notifications** and **Sync Contacts** are both turned on. Check **iPhone notifications** on the watch. For call audio, enable **Bluetooth calls** separately. |
 | SideStore Source link didn’t open | Open **SideStore → Sources → +** manually and paste `https://geclon.github.io/Loxis/sidestore.json`. If you’re using **LiveContainer**, open SideStore from **LiveContainer → Apps** and install Loxis there so it appears on your Home Screen. |
 | Free Apple ID hit the App ID limit | Install standard `Loxis.ipa` (2 App IDs) instead of `Loxis-Drive-SideStore.ipa` (4 App IDs). |
