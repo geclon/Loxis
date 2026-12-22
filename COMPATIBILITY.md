@@ -8,11 +8,11 @@
 | --- | --- | --- | --- |
 | Galaxy Watch7 (`SM-L300`) | Wear OS 6 / One UI Watch 8 | Tested by the maintainer and confirmed by the community | Maintainer and [@roizoulou](https://github.com/roizoulou) |
 | Galaxy Watch Ultra 2 (`SM-L715F`) | Android 17 | Community-confirmed in Beta 3 for Bluetooth internet, notifications, contacts, L Drop and two-way Find | [@Sdaro7575](https://github.com/Sdaro7575) |
-| Google Pixel Watch 2 | Wear OS 7 | Restart fix included in Beta 3 builds 46473 and 60. On-device confirmation pending. | [@Thebeastoftechnology](https://github.com/Thebeastoftechnology) |
+| Google Pixel Watch 2 | Wear OS 7 | Community-confirmed in Beta 3 for Bluetooth internet (Wi-Fi off), calls, contacts and Find iPhone. Notifications, media, L Drop and the warm-restart fix (builds 46473/60) still need confirmation. | [@Thebeastoftechnology](https://github.com/Thebeastoftechnology) |
 
 Beta 3 includes Android 17 Bluetooth and SysProxy fixes and a fix for using a Wear OS watch alongside Apple Watch.
 
-On Pixel Watch 2, restarting the bridge with Bluetooth still connected could leave the iPhone waiting for controls while internet traffic continued. The [Beta 3 hotfix](INSTALL.md#update-loxis) addresses this in iPhone build 46473 and watch build 60. The separate first-time companion pairing fix still needs confirmation on this device.
+On Pixel Watch 2, removing the hidden Android companion pairing worked, and Bluetooth internet (SysProxy V1.5 with Wi-Fi off), calls, contacts and Find iPhone were confirmed on Beta 3. Restarting the bridge with Bluetooth still connected could leave the iPhone waiting for controls while internet traffic continued; the [Beta 3 hotfix](INSTALL.md#update-loxis) addresses this in iPhone build 46473 and watch build 60 (on-device confirmation pending).
 
 ## Bluetooth internet in Beta 3
 

@@ -54,6 +54,7 @@ You can also use [Apple Shortcuts](INSTALL.md#work-and-sleep) to put the watch o
 
 - **Galaxy Watch7** (`SM-L300`, Wear OS 6 / One UI Watch 8) was tested by the maintainer and confirmed by the community.
 - **Galaxy Watch Ultra 2** (`SM-L715F`, Android 17) was community-tested on Beta 3. Bluetooth internet, notifications, contacts, L Drop and two-way Find were confirmed.
+- **Google Pixel Watch 2** (Wear OS 7) was community-tested on Beta 3. Bluetooth internet (with Wi-Fi off), calls, contacts and Find iPhone were confirmed; notifications, media, L Drop and the warm-restart hotfix still need verification.
 
 Beta 3 includes Android 17 Bluetooth and SysProxy fixes and improves compatibility when an Apple Watch is also connected. Loxis detects SysProxy V1 or V1.5 automatically. [See tested devices and pending reports](COMPATIBILITY.md#tested-devices).
 
@@ -77,7 +78,7 @@ Loxis may send a song title and artist to iTunes, Deezer or YouTube to find cove
 
 - [@roizoulou](https://github.com/roizoulou) tested on Galaxy Watch7 and shared logs that revealed a hidden lock left by an old Android companion and edge cases in notification delivery.
 - [@Sdaro7575](https://github.com/Sdaro7575) tested extensively on Galaxy Watch Ultra 2 (Android 17) and shared system dumps that made Android 17 Bluetooth and SysProxy support and the Apple Watch compatibility fix possible.
-- [@Thebeastoftechnology](https://github.com/Thebeastoftechnology) tested on Google Pixel Watch 2 and shared diagnostic logs to help debug Wear OS companion pairing.
+- [@Thebeastoftechnology](https://github.com/Thebeastoftechnology) tested on Google Pixel Watch 2 (Wear OS 7), confirmed Bluetooth internet, calls, contacts and Find iPhone, and shared logs that helped debug Wear OS companion pairing and the warm bridge-restart controls bug.
 
 ## License
 
