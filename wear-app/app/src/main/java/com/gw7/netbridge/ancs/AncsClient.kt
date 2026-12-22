@@ -52,11 +52,13 @@ internal class AncsClient private constructor(private val context: Context) {
             override val uid: Long get() = event.uid
         }
         data class App(val appId: String) : Request
-        data class Action(val tap: AncsTap) : Request {
+        data class Action(val tap: AncsTap, val clear: SwipeClear? = null) : Request {
             override val uid get() = tap.key.uid
             val actionId get() = tap.kind
         }
     }
+
+    private data class SwipeClear(val peer: String, val member: AncsNotificationPoster.SwipeMember)
 
     private class Flight(val request: Request, val responseRetry: Boolean) {
         var obsolete = false
@@ -256,7 +258,8 @@ internal class AncsClient private constructor(private val context: Context) {
             val flight = inFlight ?: return@dispatch
             if (!flight.writeStarted) return@dispatch
             Log.i(TAG, "control point write status=$status")
-            if (flight.request is Request.Action && status == BluetoothGatt.GATT_SUCCESS && actionScope.current(flight.request.tap.key)) {
+            if (flight.request is Request.Action && flight.request.clear == null &&
+                status == BluetoothGatt.GATT_SUCCESS && actionScope.current(flight.request.tap.key)) {
                 android.widget.Toast.makeText(context,
                     context.getStringOrFallback(R.string.ancs_action_sent, "Sent to iPhone"),
                     android.widget.Toast.LENGTH_SHORT).show()
@@ -389,7 +392,7 @@ internal class AncsClient private constructor(private val context: Context) {
                         actionScope.forget(uid)
                         pending.removeAll { it.uid == uid }
                         obsoleteAttributes(uid)
-                        poster.cancel(uid)
+                        if (uid !in userDismissedUids) poster.cancel(uid)
                         TelegramWearBridge.remove(uid)
                     }
                     if (revoked.isNotEmpty()) {
@@ -404,8 +407,24 @@ internal class AncsClient private constructor(private val context: Context) {
     private fun eligible(tap: AncsTap): AncsNotificationPoster.Offered? {
         if (!isEnabled(context) || phase != Phase.READY || !actionScope.current(tap.key)) return null
         val offered = poster.offered(tap) ?: return null
-        val rules = gatt?.device?.address?.let(policy::rulesForPhone) ?: return null
+        val peer = try { gatt?.device?.address } catch (_: SecurityException) { null } ?: return null
+        val rules = policy.rulesForPhone(peer) ?: return null
         return offered.takeIf { tap.kind == AncsTap.LOCAL || rules.allows(it.category, it.flags, it.appId) }
+    }
+
+    // The card no longer exists at dispatch time. Its immutable snapshot is valid only
+    // for the same live peer, policy subject and unconsumed notification revision.
+    private fun eligibleClear(clear: SwipeClear): Boolean {
+        val member = clear.member
+        if (!isEnabled(context) || phase != Phase.READY || !actionScope.current(member.key) ||
+            !isSwipeClearAction(member.appId, member.category, member.flags, member.negativeLabel)) return false
+        val device = gatt?.device ?: return false
+        if (!runCatching { device.address == clear.peer && device.bondState == BluetoothDevice.BOND_BONDED }
+                .getOrDefault(false)) return false
+        val subject = policySubjects[member.key.uid] ?: return false
+        return subject.app == member.appId && subject.event.categoryId == member.category &&
+            subject.event.eventFlags == member.flags &&
+            policy.rulesForPhone(clear.peer)?.allows(member.category, member.flags, member.appId) == true
     }
 
     fun confirmationLabel(tap: AncsTap): String? = synchronized(lock) {
@@ -416,17 +435,29 @@ internal class AncsClient private constructor(private val context: Context) {
         val offered = eligible(tap) ?: return@synchronized false
         if (tap.kind == AncsTap.LOCAL) {
             val dismissed = poster.onUserDismissedAll(tap.key.uid)
-            for ((uid, _) in dismissed) {
-                actionScope.forget(uid)
-                policySubjects.remove(uid)
+            val peer = runCatching { gatt?.device?.address }.getOrNull()
+            for (member in dismissed) {
+                // A newer ADDED can already be reading attributes for a reused numeric UID.
+                // Hiding an older member must not suppress that replacement.
+                if (!actionScope.current(member.key)) continue
+                val uid = member.key.uid
                 eventTimes.remove(uid)
                 userDismissedUids.add(uid)
                 pending.removeAll { it.uid == uid }
                 obsoleteAttributes(uid)
+                val clear = peer?.let { SwipeClear(it, member) }
+                val negative = AncsTap(member.key, AncsProtocol.ACTION_ID_NEGATIVE)
+                if (clear != null && eligibleClear(clear) && makePendingRoom() && actionScope.reserve(negative)) {
+                    pending.addFirst(Request.Action(negative, clear))
+                } else {
+                    actionScope.forget(uid)
+                    policySubjects.remove(uid)
+                }
             }
             while (userDismissedUids.size > AncsNotificationPoster.MAX_ACTIVE + TelegramWearBridge.MAX_EVENTS)
                 userDismissedUids.remove(userDismissedUids.first())
             _activeNotificationCount.value = poster.activeCount
+            sendNextRequest()
             return@synchronized dismissed.isNotEmpty()
         }
         if ((!offered.call && !confirmed) || !makePendingRoom() || !actionScope.reserve(tap)) return@synchronized false
@@ -586,10 +617,12 @@ internal class AncsClient private constructor(private val context: Context) {
             }
         }
         obsoleteAttributes(event.uid)
-        if (event.eventId != AncsEventId.MODIFIED) userDismissedUids.remove(event.uid)
+        val alreadyHidden = event.eventId != AncsEventId.MODIFIED && userDismissedUids.remove(event.uid)
         if (event.eventId == AncsEventId.REMOVED) {
             TelegramWearBridge.remove(event.uid)
-            poster.cancel(event.uid)
+            // A successful clear echoes Removed. Its local mirror was already discarded;
+            // a raw UID fallback here could collide with an unrelated conversation card.
+            if (!alreadyHidden) poster.cancel(event.uid)
             _activeNotificationCount.value = poster.activeCount
             sendNextRequest()
             return
@@ -665,7 +698,8 @@ internal class AncsClient private constructor(private val context: Context) {
             retryRejected = request !is Request.Action,
             attempt = {
                 val allowed = request !is Request.Action ||
-                    (gatt === connection && eligible(request.tap) != null && actionScope.consume(request.tap))
+                    (gatt === connection && (request.clear?.let(::eligibleClear) ?: (eligible(request.tap) != null)) &&
+                        actionScope.consume(request.tap))
                 allowed && writeControlPoint(connection, point, command)
             },
             onStarted = {
@@ -757,7 +791,10 @@ internal class AncsClient private constructor(private val context: Context) {
                     poster.updateAppNameIfActive(request.appId, name)
                 }
             }
-            is Request.Action -> Unit
+            is Request.Action -> if (request.clear != null && actionScope.current(request.tap.key)) {
+                actionScope.forget(request.uid)
+                policySubjects.remove(request.uid)
+            }
         }
     }
 

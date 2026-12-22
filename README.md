@@ -19,7 +19,7 @@ With Wi-Fi and LTE off on the watch, I can still load a web page through my iPho
 ## What's new in Beta 3
 
 - **Battery on both devices.** On supported devices, Apple’s built-in **Batteries** widget on iPhone shows your watch’s charge alongside your iPhone’s. Check either battery from the other device and set charge alerts. A Live Activity shows the watch battery on the iPhone Lock Screen and in Dynamic Island on supported models.
-- **Quieter notifications.** Filter by app or category. Updates to existing iPhone notifications (ANCS) arrive silently. Optional 48-hour history on the watch keeps app names and times.
+- **Quieter notifications.** Filter by app or category. Updates to existing iPhone notifications (ANCS) arrive silently. Swiping a mirrored alert also clears it on the connected iPhone when iOS offers a recognized clear-notification action. Other swipes, including native Telegram and call cards, stay on the watch. Optional 48-hour history on the watch keeps app names and times.
 - **Transfers and apps.** L Drop can hand off from Bluetooth to Wi-Fi. Use L Drive to manage watch files, apps and APKs. Browse watch files in the Files app or share a file directly from another app.
 - **Music and connection recovery.** The round Wear OS player puts playback and volume controls on your wrist. Local controls and BLE internet reconnect independently, with faster service recovery.
 - **Setup and updates.** The cross-platform installer checks and repairs the Wear OS companion before the first install. Add the [SideStore Source](https://geclon.github.io/Loxis/sidestore.json) for iPhone updates. [See update instructions](INSTALL.md#update-loxis).

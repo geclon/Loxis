@@ -595,13 +595,21 @@ internal class AncsNotificationPoster(
         return Offered(p.appId, p.categoryId, label, call, p.flags)
     }
 
+    // The card can contain several independent ANCS revisions. Never infer one member's
+    // action from its neighbor; snapshot only what iOS offered for that member.
+    data class SwipeMember(val key: AncsActionKey, val appId: String, val category: Int,
+                           val flags: AncsEventFlags, val negativeLabel: String?)
+
+    private fun PostedNotification.swipeMember() =
+        SwipeMember(key, appId, categoryId, flags, negativeLabel.takeIf { dismissible })
+
     @Synchronized
-    fun onUserDismissedAll(uid: Long): List<Pair<Long, Boolean>> {
+    fun onUserDismissedAll(uid: Long): List<SwipeMember> {
         val dismissed = activeUids[uid] ?: return emptyList()
         val thread = dismissed.thread
         if (thread == null) {
             cancel(uid)
-            return listOf(uid to dismissed.dismissible)
+            return listOf(dismissed.swipeMember())
         }
         val threadEntries = activeUids.entries.filter { it.value.thread == thread }.map { it.key to it.value }
         threadEntries.forEach { (id, _) -> activeUids.remove(id) }
@@ -609,7 +617,7 @@ internal class AncsNotificationPoster(
         threads.remove(thread)
         cancelPostedId(dismissed.notificationId)
         updateSummary(dismissed.appId, dismissed.delegated, cancelledNotificationId = dismissed.notificationId)
-        return threadEntries.map { (id, posted) -> id to posted.dismissible }
+        return threadEntries.map { (_, posted) -> posted.swipeMember() }
     }
 
     @Synchronized

@@ -226,7 +226,7 @@ class AncsDelegatedPosterTest {
 
         // Swiping the iMessage thread card clears buffer and dismisses all accumulated UIDs (42 and 43)
         val dismissed = poster.onUserDismissedAll(43)
-        assertEquals(listOf(42L to true, 43L to true), dismissed)
+        assertEquals(listOf(42L, 43L), dismissed.map { it.key.uid })
         assertTrue(Triple(SHELL, SUMMARY, IMESSAGE.hashCode()) in shadow.delegatedCancels)
     }
 
@@ -249,7 +249,7 @@ class AncsDelegatedPosterTest {
         assertEquals(avatar.width, postedPhoto.width)
         assertEquals(avatar.height, postedPhoto.height)
         assertEquals(avatar.getPixel(0, 0), postedPhoto.getPixel(0, 0))
-        assertEquals((1L..6L).map { it to true }, poster.onUserDismissedAll(6))
+        assertEquals((1L..6L).toList(), poster.onUserDismissedAll(6).map { it.key.uid })
     }
 
     @Test

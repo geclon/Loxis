@@ -125,6 +125,23 @@ fun buildPerformNotificationActionCommand(uid: Long, actionId: Int): ByteArray {
 fun canDismissOnPhone(eventFlags: AncsEventFlags, categoryId: Int): Boolean =
     eventFlags.has(AncsEventFlags.NEGATIVE_ACTION) && categoryId != AncsCategoryId.INCOMING_CALL.id
 
+// ANCS has no generic remove command. Bare localized verbs which can mean delete,
+// reject or dismiss an alarm are deliberately not inferred to mean clear notification.
+// Match the phone's actual label, independent of the watch's display language.
+private val swipeClearLabels = setOf(
+    "clear", "clear notification", "dismiss notification",
+    "очистити", "очистити сповіщення", "прибрати сповіщення",
+    "benachrichtigung entfernen", "mitteilung entfernen",
+    "borrar notificación", "quitar notificación", "descartar notificación",
+    "effacer la notification", "masquer la notification",
+    "wyczyść powiadomienie", "usuń powiadomienie"
+)
+
+internal fun isSwipeClearAction(appId: String, category: Int, flags: AncsEventFlags, negativeLabel: String?) =
+    appId.isNotBlank() && !isProtectedAncsCall(category) && canDismissOnPhone(flags, category) &&
+        category != AncsCategoryId.VOICEMAIL.id &&
+        negativeLabel?.lowercase(java.util.Locale.ROOT) in swipeClearLabels
+
 private fun notificationPrefix(uid: Long, commandId: Int = AncsProtocol.GET_NOTIFICATION_ATTRIBUTES): ByteArray {
     require(uid in 0..0xFFFF_FFFFL)
     return byteArrayOf(
