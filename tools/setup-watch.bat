@@ -298,11 +298,7 @@ if /i "!setupMode!"=="full" (
     )
 )
 
-"!adbPath!" -s "!watchSerial!" shell dumpsys deviceidle whitelist +com.loxis.wear >nul 2>&1 && (
-    echo   %GREEN%[OK]%RST%   Added Loxis to battery optimization whitelist
-) || (
-    echo   %AMBER%[WARN]%RST% Could not add com.loxis.wear to deviceidle whitelist
-)
+echo   %DIM%Battery optimization left unchanged. Review Loxis in watch battery settings if needed.%RST%
 
 if /i not "!setupMode!"=="full" goto permissions
 

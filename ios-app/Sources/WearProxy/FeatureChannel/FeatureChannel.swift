@@ -91,6 +91,38 @@ public final class FeatureChannel {
     private var notificationHandler: ((FeatureNotification, @escaping StatusCompletion) -> Void)?
     private var clipboardHandler: ((FeatureClipboard, @escaping StatusCompletion) -> Void)?
     private var quietHandler: ((FeatureQuietState, Bool, @escaping QuietCompletion) -> Void)?
+    var authorizeHealth: ((UUID,@escaping(Bool)->Void)->Void)?
+    var confirmHealth: ((Data,UUID,@escaping(Bool)->Void)->Void)?
+    var isHealthWatch:(UUID)->Bool = {_ in false}
+    private var publishedHealthPeer:UUID?
+    var healthSessionEnded: (() -> Void)?
+    var healthReady: ((UUID)->Bool)?
+    func healthConnected() {
+        guard phase == .active,agreed.contains(.health), let p=peer, isAllowed(p),isHealthWatch(p.identifier) else {
+            if publishedHealthPeer != nil {publishedHealthPeer=nil;HealthPhoneSync.shared.connected(nil);healthSessionEnded?()}
+            return
+        }
+        guard publishedHealthPeer != p.identifier else {return}
+        publishedHealthPeer=p.identifier
+        let token=sessionToken
+        HealthPhoneSync.shared.connected(p.identifier) { [weak self] data,authorization,done in
+            self?.queue.async { [weak self] in
+                guard let self else {done(false);return}
+                func valid()->Bool { self.sessionToken==token && self.phase == .active && self.isAllowed(p) && self.isHealthWatch(p.identifier) && HealthPhoneSync.shared.authorizationToken(p.identifier)==authorization }
+                func part(_ at:Int) {
+                    guard valid() else {done(false);return}
+                    let end=min(at+120,data.count)
+                    let flags=UInt8((at==0 ? 1:0) | (end==data.count ? 2:0))
+                    let chunk=Data([flags,UInt8(truncatingIfNeeded:at),UInt8(at>>8)])+data.subdata(in:at..<end)
+                    self.sendStatus(.health,chunk,window:FeatureDispatchWindow(canStart:valid)) { status in
+                        if status != .ok {done(false)} else if end==data.count { if valid(),let confirm=self.confirmHealth {confirm(data,p.identifier,done)} else {done(false)} } else {part(end)}
+                    }
+                }
+                guard valid(),let authorize=self.authorizeHealth else {done(false);return}
+                authorize(p.identifier) {ok in if ok && valid() {part(0)} else {done(false)} }
+            }
+        }
+    }
     private var batteryHandler: ((FeatureBattery) -> Void)?
 
     public init(queue: DispatchQueue, supportedFeatures: FeatureMask = .all) {
@@ -320,6 +352,7 @@ public final class FeatureChannel {
 
     func endSession() {
         let wasActive = phase == .active
+        if publishedHealthPeer != nil { publishedHealthPeer=nil;HealthPhoneSync.shared.connected(nil);healthSessionEnded?() }
         phase = .idle
         sessionToken = UUID()
         pendingAsyncReplies = 0
@@ -386,6 +419,7 @@ public final class FeatureChannel {
                 transfer = nil
                 if phase == .ready {
                     phase = .active
+                    healthConnected()
                     publishConnection()
                 } else {
                     if current.frame.header.type.reply != nil {
@@ -470,6 +504,9 @@ public final class FeatureChannel {
             } else {
                 try reply(.findResult, encodeStatus(.unavailable))
             }
+        case .health(let b):
+            let ok=b==Data([0]) && peer.map { isAllowed($0) && HealthPhoneSync.shared.allowed($0.identifier) && healthReady?($0.identifier)==true } == true
+            try reply(.healthReply,encodeStatus(ok ? .ok : .denied))
         case .findStop: findStopHandler?()
         case .notification(let value):
             if let notificationHandler {

@@ -79,9 +79,9 @@
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>Loxis saves photos, screenshots, and videos received from your Wear OS watch to your Photo Library.</string>
     <key>NSHealthShareUsageDescription</key>
-    <string>Loxis reads Health data to prevent duplicate entries while syncing with your Wear OS watch.</string>
+    <string>At your request, Loxis reads profile details from Apple Health so you can review them before sharing with your watch.</string>
     <key>NSHealthUpdateUsageDescription</key>
-    <string>Loxis writes steps, heart rate, sleep stages, and workouts from your Wear OS watch into Health.</string>
+    <string>If you choose Export, Loxis saves supported watch measurements to Apple Health. Experimental estimates are not exported.</string>
     <key>UIBackgroundModes</key>
     <array>
         <string>bluetooth-central</string>

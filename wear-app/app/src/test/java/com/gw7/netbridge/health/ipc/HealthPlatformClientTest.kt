@@ -1,0 +1,103 @@
+package com.gw7.netbridge.health.ipc
+
+import android.Manifest
+import android.app.Application
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import android.os.SystemClock
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.SensorEventBuilder
+import org.robolectric.shadows.ShadowSensor
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE)
+class HealthPlatformClientTest {
+    private val app: Application = RuntimeEnvironment.getApplication()
+    private val manager = shadowOf(app.getSystemService(SensorManager::class.java))
+    private val client = HealthPlatformClient(app)
+    private val hr = HealthTrackers.HEART_RATE_CONTINUOUS
+    private val accel = HealthTrackers.ACCELEROMETER_CONTINUOUS
+
+    private suspend fun failure(tracker: String): HealthFailure {
+        try { withTimeout(3000) { client.samples(tracker).first() } }
+        catch (e: HealthClientException) { return e.reason }
+        error("Expected failure")
+    }
+
+    @Test fun capabilitiesReflectOnlyActualSensorsAndNeverRegister() = runBlocking {
+        val s = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER)
+        manager.addSensor(s)
+        assertEquals(setOf(accel), client.getSupportedHealthTrackerTypes())
+        manager.removeSensor(s)
+        assertTrue(client.getSupportedHealthTrackerTypes().isEmpty())
+        assertTrue(manager.listeners.isEmpty())
+    }
+
+    @Test fun unknownRestrictedMissingAndDeniedNeverRegister() = runBlocking {
+        assertEquals(HealthFailure.UNSUPPORTED_TRACKER, failure("arbitrary"))
+        for (t in HealthTrackers.partnerOnly) assertEquals(HealthFailure.SDK_POLICY_ERROR, failure(t))
+        assertEquals(HealthFailure.SENSOR_UNAVAILABLE, failure(accel))
+        manager.addSensor(ShadowSensor.newInstance(Sensor.TYPE_HEART_RATE))
+        shadowOf(app).denyPermissions(Manifest.permission.BODY_SENSORS)
+        assertEquals(HealthFailure.PERMISSION_DENIED, failure(hr))
+        assertTrue(manager.listeners.isEmpty())
+    }
+
+    @Test fun failedRegistrationIsReportedAndCleanedUp() = runBlocking {
+        manager.addSensor(ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER))
+        manager.setForceListenersToFail(true)
+        assertEquals(HealthFailure.SENSOR_FAILURE, failure(accel))
+        assertTrue(manager.listeners.isEmpty())
+    }
+
+    @Test fun collectingARealListenerCallbackThenStoppingReleasesRegistration() = runBlocking {
+        val s = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER)
+        manager.addSensor(s)
+        val flow = client.samples(accel)
+        assertTrue(manager.listeners.isEmpty())
+        withTimeout(4000) {
+            val sample = async { flow.first() }
+            while (manager.listeners.isEmpty()) delay(10)
+            val event = SensorEventBuilder.newBuilder().setSensor(s)
+                .setTimestamp(SystemClock.elapsedRealtimeNanos()).setAccuracy(3)
+                .setValues(floatArrayOf(1f, -2f, 9.8f)).build()
+            manager.sendSensorEventToListeners(event, s)
+            assertEquals(-2f, sample.await().values[1].floatValue!!)
+            assertTrue(manager.listeners.isEmpty())
+            val second = launch { flow.collect() }
+            while (manager.listeners.isEmpty()) delay(10)
+            second.cancelAndJoin()
+            assertTrue(manager.listeners.isEmpty())
+        }
+    }
+
+    @Test fun permissionRevocationClosesBeforeNextReading() = runBlocking {
+        val s = ShadowSensor.newInstance(Sensor.TYPE_HEART_RATE)
+        manager.addSensor(s)
+        shadowOf(app).grantPermissions(Manifest.permission.BODY_SENSORS)
+        withTimeout(4000) {
+            val result = async { failure(hr) }
+            while (manager.listeners.isEmpty()) delay(10)
+            shadowOf(app).denyPermissions(Manifest.permission.BODY_SENSORS)
+            manager.sendSensorEventToListeners(SensorEventBuilder.newBuilder().setSensor(s)
+                .setTimestamp(SystemClock.elapsedRealtimeNanos()).setAccuracy(3)
+                .setValues(floatArrayOf(70f)).build(), s)
+            assertEquals(HealthFailure.PERMISSION_DENIED, result.await())
+            assertTrue(manager.listeners.isEmpty())
+        }
+    }
+}

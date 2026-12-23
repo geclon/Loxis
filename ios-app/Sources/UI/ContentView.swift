@@ -132,6 +132,19 @@ struct ContentView: View {
             .background { tabIconMotion(.watch) }
             .tabItem { tabLabel(.watch) }
             .tag(WorkspaceTab.watch)
+
+            NavigationStack {
+                HealthDashboardView()
+                    .navigationTitle(WorkspaceTab.health.title)
+                    .navigationBarTitleDisplayMode(.inline)
+            }
+            .privacySensitive()
+            .overlay {
+                if scenePhase != .active { Color(uiColor: .systemBackground).ignoresSafeArea().accessibilityLabel("Health records hidden") }
+            }
+            .background { tabIconMotion(.health) }
+            .tabItem { tabLabel(.health) }
+            .tag(WorkspaceTab.health)
         }
         .tint(BridgePalette.accent)
         .task(id: scenePhase == .active && automaticUpdates) {

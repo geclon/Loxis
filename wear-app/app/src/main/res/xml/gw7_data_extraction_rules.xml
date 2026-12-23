@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="sharedpref" path="loxis_health_link_v1.xml" />
         <exclude domain="file" path="gw7_synced_contacts.json" />
         <exclude domain="file" path="gw7_synced_contacts.json.bak" />
         <exclude domain="file" path="gw7_synced_contacts.json.new" />
         <exclude domain="file" path="loxisdrop/watchfs-staging/contacts" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="sharedpref" path="loxis_health_link_v1.xml" />
         <exclude domain="file" path="gw7_synced_contacts.json" />
         <exclude domain="file" path="gw7_synced_contacts.json.bak" />
         <exclude domain="file" path="gw7_synced_contacts.json.new" />

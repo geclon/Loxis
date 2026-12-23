@@ -132,7 +132,7 @@ function Get-SetupWatchSerial {
 function Enable-SetupPermissions([bool]$Full) {
     $app = 'com.loxis.wear'
     $null = Invoke-SelectedAdb @('shell','pm','grant',$app,'android.permission.WRITE_SECURE_SETTINGS')
-    $null = Invoke-SelectedAdb @('shell','dumpsys','deviceidle','whitelist',"+$app") -Optional
+    Write-Host 'Battery optimization left unchanged. Review Loxis in watch battery settings if needed.'
     $permissions = @('BLUETOOTH_CONNECT', 'BLUETOOTH_SCAN', 'POST_NOTIFICATIONS')
     if ($Full) {
         $permissions += @('READ_CONTACTS','WRITE_CONTACTS','READ_CALL_LOG','WRITE_CALL_LOG','READ_MEDIA_IMAGES','READ_MEDIA_VIDEO','READ_MEDIA_AUDIO')

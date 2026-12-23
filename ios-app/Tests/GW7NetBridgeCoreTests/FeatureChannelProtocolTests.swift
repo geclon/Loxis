@@ -7,7 +7,7 @@ import XCTest
 
 final class FeatureChannelProtocolTests: XCTestCase {
     private let golden = [
-        "0101000000000000000006000100ffa70000",
+        "0101000000000000000006000100ffa70100",
         "0102020000000000000005000125000000",
         "0110000001000000000003005a0201",
         "012000000201000034120200030a",
@@ -23,6 +23,8 @@ final class FeatureChannelProtocolTests: XCTestCase {
         "015102000c000000381202000601",
         "013400000e0000003912070000000000000000",
         "013502000f000000391209000001000000ff7fffff",
+        "01600000100000003a12010000",
+        "01610200110000003a12010000",
         "011100000d0000000000010056",
     ]
 
@@ -40,7 +42,7 @@ final class FeatureChannelProtocolTests: XCTestCase {
     func testPhoneBatteryIsOneByteAndRequiresBothPeers() throws {
         let type = FeatureFrameType.phoneBattery
         let legacy = FeatureMask(rawValue: 0x1ff)
-        XCTAssertEqual(try FeatureFrame(hex(golden[16])).payload, .phoneBattery(86, nil))
+        XCTAssertEqual(try FeatureFrame(hex(golden[18])).payload, .phoneBattery(86, nil))
         XCTAssertTrue(type.allows(fromWatch: false, mask: .all))
         XCTAssertFalse(type.allows(fromWatch: true, mask: .all))
         for (watch, phone) in [(legacy, FeatureMask.all), (FeatureMask.all, legacy)] {

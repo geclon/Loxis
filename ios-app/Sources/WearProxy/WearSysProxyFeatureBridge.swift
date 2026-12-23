@@ -37,6 +37,19 @@ internal final class WearSysProxyFeatureBridge {
     }
 
     func configure() {
+        manager.featureChannel.isHealthWatch = { [weak manager] id in
+            guard let w=manager?.connector.watchPeripheral else {return false}
+            return w.identifier==id && w.state == .connected
+        }
+        manager.featureChannel.healthSessionEnded = { [weak manager] in manager?.healthMailbox.sessionEnded() }
+        manager.featureChannel.authorizeHealth = { [weak manager] id,done in
+            guard let manager else {done(false);return};manager.healthMailbox.authorize(id,done:done)
+        }
+        manager.featureChannel.confirmHealth = { [weak manager] data,id,done in
+            guard let manager else {done(false);return}
+            manager.healthMailbox.confirm(data,for:id,done:done)
+        }
+        manager.featureChannel.healthReady = { [weak manager] id in manager?.healthMailbox.start(id) == true }
         manager.featureChannel.onLog = { [weak manager] message in manager?.logMessage(message) }
         manager.featureChannel.matchesWatch = { [weak manager] id in
             guard let manager, manager.shouldRun, !manager.acl.isAclResetTeardownInProgress else { return false }
@@ -64,7 +77,7 @@ internal final class WearSysProxyFeatureBridge {
         validatePeer()
     }
 
-    func validatePeer() { manager.featureChannel.validatePeer() }
+    func validatePeer() { manager.featureChannel.validatePeer();manager.featureChannel.healthConnected() }
     func platformReady() { manager.featureChannel.platformReady() }
 
     func endSession() {

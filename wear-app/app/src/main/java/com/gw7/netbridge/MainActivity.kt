@@ -385,6 +385,11 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent(this@MainActivity, WifiDropActivity::class.java))
                 }
             }
+            item("health") {
+                WatchAction("Loxis Health") {
+                    startActivity(Intent(this@MainActivity, com.gw7.netbridge.health.HealthWorkspaceActivity::class.java))
+                }
+            }
             item("tools") {
                 WatchAction(stringResource(R.string.feature_tools), glyph = WatchGlyph.Tools) {
                     startActivity(Intent(this@MainActivity, FeatureToolsActivity::class.java))

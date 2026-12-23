@@ -65,6 +65,9 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
     }
 
     let osLog = Logger(subsystem: "com.loxis.app", category: "wear-sysproxy")
+    #if os(iOS)
+    lazy var healthMailbox:HealthMailboxClient = {let c=HealthMailboxClient();c.manager=self;return c}()
+    #endif
     let bleQueue: DispatchQueue
     #if os(iOS)
     public let featureChannel: FeatureChannel
@@ -721,6 +724,9 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
         connector.centralManager(central, didFailToConnect: peripheral, error: error)
     }
     public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+    #if os(iOS)
+        healthMailbox.disconnect(peripheral)
+    #endif
         connector.centralManager(central, didDisconnectPeripheral: peripheral, error: error)
     }
     public func evaluateDiscoveryAttempt(
@@ -740,18 +746,30 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
         gatt.peripheral(peripheral, didDiscoverServices: error)
     }
     public func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+    #if os(iOS)
+        if invalidatedServices.contains(where:{$0.uuid==HealthMailboxClient.service}) {healthMailbox.disconnect(peripheral)}
+    #endif
         gatt.peripheral(peripheral, didModifyServices: invalidatedServices)
     }
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+    #if os(iOS)
+        if service.uuid==HealthMailboxClient.service {healthMailbox.discovered(peripheral,service,error);return}
+    #endif
         gatt.peripheral(peripheral, didDiscoverCharacteristicsFor: service, error: error)
     }
     public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         gatt.peripheral(peripheral, didUpdateNotificationStateFor: characteristic, error: error)
     }
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+    #if os(iOS)
+        if characteristic.uuid==HealthMailboxClient.mailbox {healthMailbox.read(peripheral,characteristic,error);return}
+    #endif
         gatt.peripheral(peripheral, didUpdateValueFor: characteristic, error: error)
     }
     public func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+    #if os(iOS)
+        if characteristic.uuid==HealthMailboxClient.mailbox {healthMailbox.written(peripheral,characteristic,error);return}
+    #endif
         gatt.peripheral(peripheral, didWriteValueFor: characteristic, error: error)
     }
     public func isConnectTimedOutRecently(_ identifier: UUID, now: Date = Date()) -> Bool {

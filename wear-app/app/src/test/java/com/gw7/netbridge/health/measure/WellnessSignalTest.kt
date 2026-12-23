@@ -1,0 +1,64 @@
+package com.gw7.netbridge.health.measure
+
+import kotlin.math.*
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.*
+import org.junit.Test
+
+class WellnessSignalTest {
+    @Test fun variabilityUsesSampleDeviationAndSuccessivePairs() {
+        val v=Intervals.analyze(List(60){ if (it%2==0) 950 else 1050 })!!
+        assertEquals(sqrt(150_000.0/59),v.sdnnMs,.00001)
+        assertEquals(100.0,v.rmssdMs,.00001)
+    }
+    @Test fun outlierAndMissingSamplesDoNotBridgeDifferences() {
+        val v=Intervals.analyze(List(30){950} + listOf(null,1990) + List(30){1050})!!
+        assertEquals(0.0,v.rmssdMs,.00001)
+        assertNull(Intervals.analyze(List(10){1000}))
+        assertNull(Intervals.analyze(List(40){null} + List(32){1000}))
+    }
+    private fun trace(inverted:Boolean=false,mains:Boolean=true):List<EcgTrace.Point> = List(16_000) { i ->
+        val t=i/500.0
+        val pulse=exp(-((t%1.0-.5)/.024).pow(2))
+        val interference=if(mains) .15*sin(2*PI*50*t)+.15*sin(2*PI*60*t) else 0.0
+        EcgTrace.Point(i*2L,1.0+.10*sin(2*PI*.3*t)+(if(inverted) -pulse else pulse)+interference,true)
+    }
+    @Test fun syntheticTraceRetainsThirtySecondsAndPolarity() {
+        for (invert in listOf(false,true)) {
+            val result=EcgTrace.process(trace(invert),500)!!
+            assertEquals(15_000,result.littleEndianMicrovolts.size)
+            assertEquals(2_000L,result.startMs)
+            assertTrue(result.peakCount in 29..31)
+            val bb=ByteBuffer.wrap(result.littleEndianMicrovolts).order(ByteOrder.LITTLE_ENDIAN)
+            assertTrue(if(invert) bb.getShort(250)<-750 else bb.getShort(250)>750)
+        }
+    }
+    @Test fun mainsSuppressedWithoutShiftingPeakTime() {
+        fun floats(noisy:Boolean):List<Double> {
+            val b=ByteBuffer.wrap(EcgTrace.process(trace(mains=noisy),500)!!.littleEndianMicrovolts).order(ByteOrder.LITTLE_ENDIAN)
+            return List(b.remaining()/2){b.short.toDouble()}
+        }
+        val clean=floats(false);val noisy=floats(true)
+        val inner=250 until clean.size-250
+        assertTrue(sqrt(inner.sumOf { (clean[it]-noisy[it]).pow(2) }/inner.count())<10)
+        assertEquals(125,(100..150).maxByOrNull{noisy[it]}!!)
+    }
+    @Test fun invalidTracesNotExported() {
+        val points=trace().toMutableList()
+        val p=points[5000]
+        for (bad in listOf(p.copy(timeMs=p.timeMs+5),p.copy(contact=false),p.copy(mv=Double.NaN),p.copy(mv=80.0))) {
+            points[5000]=bad;assertNull(EcgTrace.process(points,500))
+        }
+        assertNull(EcgTrace.process(points.drop(1),500))
+        assertNull(EcgTrace.process(points,333))
+        assertNull(EcgTrace.process(List(8_000){EcgTrace.Point(4L*it,.1,true)},250))
+    }
+    @Test fun cadenceSuppressesResetsAndGaps() {
+        val c=RunCadence()
+        assertNull(c.add(100,1_000));assertNull(c.add(110,5_000))
+        assertEquals(120.0,c.add(120,11_000)!!,0.0)
+        assertNull(c.add(2,12_000));assertNull(c.add(2,12_000))
+        assertNull(c.add(202,160_000))
+    }
+}

@@ -33,6 +33,7 @@
 /* Tabs */
 "tab.bridge" = "Mostek";
 "tab.files" = "Pliki";
+"tab.health" = "Zdrowie";
 "tab.watch" = "Zegarek";
 
 /* Status & BLE */

@@ -7,12 +7,14 @@ enum WorkspaceTab: String {
     case bridge
     case files
     case watch
+    case health
 
     var title: String {
         switch self {
         case .bridge: return LoxisL10n.tr("tab.bridge")
         case .files: return LoxisL10n.tr("tab.files")
         case .watch: return LoxisL10n.tr("tab.watch")
+        case .health: return LoxisL10n.tr("tab.health")
         }
     }
 
@@ -25,6 +27,7 @@ enum WorkspaceTab: String {
             case .bridge: Image(systemName: "antenna.radiowaves.left.and.right")
             case .files: Image(systemName: "folder.fill")
             case .watch: Image("RoundWatch")
+            case .health: Image(systemName: "heart.fill")
             }
         }
     }
@@ -118,7 +121,8 @@ private struct TabIconDrawing {
         WorkspaceTab.bridge: rasterize(UIImage(systemName: "antenna.radiowaves.left.and.right",
                                               withConfiguration: symbolConfiguration)),
         .files: rasterize(UIImage(systemName: "folder.fill", withConfiguration: symbolConfiguration)),
-        .watch: rasterize(UIImage(named: "RoundWatch"), inset: 0)
+        .watch: rasterize(UIImage(named: "RoundWatch"), inset: 0),
+        .health: rasterize(UIImage(systemName: "heart.fill", withConfiguration: symbolConfiguration))
     ].compactMapValues { $0 }
 
     let restingImage: UIImage
@@ -166,6 +170,9 @@ private struct TabIconDrawing {
             case .bridge: drawSignal(in: context, progress: motion)
             case .files: drawFolder(in: context, progress: motion)
             case .watch: drawWatch(in: context, progress: motion)
+            case .health:
+                let inset = bounds.width * 0.065 * CGFloat(pow(sin(.pi * motion), 2))
+                mask.draw(in: bounds.insetBy(dx: inset, dy: inset))
             }
         }
         return frame.withAlignmentRectInsets(restingImage.alignmentRectInsets)

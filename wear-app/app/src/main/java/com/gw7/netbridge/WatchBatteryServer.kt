@@ -1,5 +1,7 @@
 package com.gw7.netbridge
 
+import com.gw7.netbridge.health.sync.HealthGatt
+import com.gw7.netbridge.health.sync.HealthWatchSync
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -91,9 +93,12 @@ internal class WatchBatteryServer(private val context: Context) {
     private inner class Session : BluetoothGattServerCallback() {
         var server: BluetoothGattServer? = null
         val service = batteryService()
+        private val healthService = HealthGatt.service()
         private val level = service.getCharacteristic(BATTERY_LEVEL)
         val active = mutableSetOf<BluetoothDevice>()
         private val pending = linkedSetOf<BluetoothDevice>()
+        private val healthMtus = mutableMapOf<BluetoothDevice,Int>()
+        override fun onMtuChanged(device:BluetoothDevice,mtu:Int) = dispatch {healthMtus[device]=mtu.coerceIn(23,517)}
         private var inFlight: BluetoothDevice? = null
         private var ready = false
         private var pendingResume: BluetoothDevice? = null
@@ -110,6 +115,7 @@ internal class WatchBatteryServer(private val context: Context) {
         }
 
         override fun onServiceAdded(status: Int, service: BluetoothGattService) = dispatch {
+            if (service.uuid == HealthGatt.serviceId) return@dispatch
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 Log.w(TAG, "Battery Service unavailable: status=$status")
                 close()
@@ -118,6 +124,8 @@ internal class WatchBatteryServer(private val context: Context) {
                 ready = true
                 pendingResume?.let(::resume)
                 pendingResume = null
+                // Do not tear down the existing battery service if this optional registration fails.
+                runCatching { server?.addService(healthService) }
             }
         }
 
@@ -132,7 +140,7 @@ internal class WatchBatteryServer(private val context: Context) {
         }
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) = dispatch {
-            if (newState == BluetoothProfile.STATE_DISCONNECTED) remove(device)
+            if (newState == BluetoothProfile.STATE_DISCONNECTED) { healthMtus.remove(device);remove(device) }
         }
 
         fun remove(device: BluetoothDevice) {
@@ -148,9 +156,22 @@ internal class WatchBatteryServer(private val context: Context) {
         override fun onCharacteristicReadRequest(
             device: BluetoothDevice, requestId: Int, offset: Int, characteristic: BluetoothGattCharacteristic
         ) = dispatch {
+            if (characteristic.uuid == HealthGatt.mailbox) {
+                val data = if (bonded(device) && characteristic.service?.uuid == HealthGatt.serviceId)
+                    runCatching { HealthWatchSync.read(context,device.address,healthMtus[device] ?: 23) }.getOrNull() else null
+                respondRead(device,requestId,offset,data)
+                return@dispatch
+            }
             val value = percent?.let { byteArrayOf(it.toByte()) }
             respondRead(device, requestId, offset, value)
             if (offset == 0 && value != null && bonded(device)) Log.d(TAG, "Battery Level read")
+        }
+
+        override fun onCharacteristicWriteRequest(device: BluetoothDevice, requestId:Int, characteristic:BluetoothGattCharacteristic,
+            preparedWrite:Boolean, responseNeeded:Boolean, offset:Int, value:ByteArray) = dispatch {
+            val ok = responseNeeded && !preparedWrite && offset==0 && bonded(device) && characteristic.uuid==HealthGatt.mailbox &&
+                characteristic.service?.uuid==HealthGatt.serviceId && runCatching { HealthWatchSync.control(context,device.address,value) }.getOrDefault(false)
+            if(responseNeeded) server?.sendResponse(device,requestId,if(ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE,0,null)
         }
 
         override fun onDescriptorReadRequest(

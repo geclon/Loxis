@@ -1,5 +1,6 @@
 package com.gw7.netbridge.feature
 
+import com.gw7.netbridge.health.sync.HealthWatchSync
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -380,6 +381,13 @@ class FeatureChannel internal constructor(
                     recoveryStep = 0
                     txLimits.resetBattery(FeatureLink.batteryIntervalMs(agreed))
                     state.value = Connection(true, agreed)
+                    if (agreed and FeatureMask.HEALTH != 0L && isActiveGatt(op.gatt) && isBonded()) {
+                        val address = runCatching { op.gatt.device.address }.getOrNull()
+                        if (address != null) HealthWatchSync.connected(context,this,address) {
+                            val window = DispatchWindow({ phase == Phase.ACTIVE && isActiveGatt(op.gatt) && isBonded() && HealthWatchSync.isEnabled(context) })
+                            sendStatus(FeatureFrameType.HEALTH,{ byteArrayOf(0) },{},window)
+                        }
+                    }
                 } else if (frame.header.type.reply != null && frame.header.requestId != 0 && !tx.hasRoom(transfer != null)) {
                     require(deferredRequest == null)
                     deferredRequest = frame
@@ -425,6 +433,11 @@ class FeatureChannel internal constructor(
             require(enqueue(type, payload, id) == FeatureStatus.OK)
         }
         when (frame.header.type) {
+            FeatureFrameType.HEALTH -> {
+                val address = gatt?.takeIf { phase == Phase.ACTIVE && isActiveGatt(it) && isBonded() }?.let { runCatching { it.device.address }.getOrNull() }
+                val ok = address != null && HealthWatchSync.remote(context,this,address,frame.payload)
+                reply(FeatureFrameType.HEALTH_REPLY,(if (ok) FeatureStatus.OK else FeatureStatus.DENIED).encode())
+            }
             FeatureFrameType.FILTER_REQUEST -> {
                 val peer = gatt?.takeIf { phase == Phase.ACTIVE && isActiveGatt(it) && isBonded() }?.device?.address
                 val result = peer?.let { filterHandler?.invoke(it, sessionId, frame.payload) }
@@ -740,6 +753,7 @@ class FeatureChannel internal constructor(
         phase = Phase.IDLE
         agreed = 0
         sessionId++
+        HealthWatchSync.disconnected(this)
         state.value = Connection()
         phoneBatteryHandler?.invoke(null, null)
         handshakeDeadline = null

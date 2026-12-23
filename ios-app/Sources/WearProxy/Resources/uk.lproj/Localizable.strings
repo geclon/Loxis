@@ -33,6 +33,7 @@
 /* Tabs */
 "tab.bridge" = "Міст";
 "tab.files" = "Файли";
+"tab.health" = "Здоров’я";
 "tab.watch" = "Годинник";
 
 /* Status & BLE */

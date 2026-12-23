@@ -1,0 +1,229 @@
+package com.gw7.netbridge.health.background
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import com.gw7.netbridge.health.sync.HealthWatchSync
+import com.gw7.netbridge.health.sync.HealthRecord
+import com.gw7.netbridge.health.sync.HealthWire
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+
+/** Private, credential-protected, no-backup append queue. Consent, dedup, counters and ACKs are
+ * committed using SQLite rollback journals (FULL sync), not separate JSON/pointer writes. */
+class HealthRecordStore(context: Context) {
+    private val app = context.applicationContext
+    private val helper = db(app)
+    private fun notifySync() { HealthWatchSync.recordsAvailable(app) }
+    companion object {
+        private val pool = mutableMapOf<String, SQLiteOpenHelper>()
+        @Synchronized internal fun closeForTest(ctx: Context) {
+            pool.remove(File(ctx.applicationContext.noBackupFilesDir, "loxis-health-v1.db").absolutePath)?.close()
+        }
+        @Synchronized private fun db(ctx: Context): SQLiteOpenHelper {
+            val app = ctx.applicationContext
+            val name = File(app.noBackupFilesDir, "loxis-health-v1.db").absolutePath
+            return pool.getOrPut(name) { object : SQLiteOpenHelper(app, name, null, 1) {
+                override fun onConfigure(db: SQLiteDatabase) {
+                    db.execSQL("PRAGMA synchronous=FULL")
+                    db.rawQuery("PRAGMA secure_delete=ON",null).use { check(it.moveToFirst()) }
+                }
+                override fun onCreate(db: SQLiteDatabase) {
+                    db.execSQL("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+                    db.execSQL("CREATE TABLE queue (id TEXT PRIMARY KEY, mode TEXT NOT NULL, created INTEGER NOT NULL, bytes INTEGER NOT NULL, record TEXT NOT NULL)")
+                    db.execSQL("CREATE TABLE seen (id TEXT PRIMARY KEY, created INTEGER NOT NULL)")
+                    db.execSQL("CREATE INDEX seen_time ON seen(created)")
+                    db.execSQL("CREATE INDEX queue_time ON queue(created)")
+                }
+                override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = error("Unknown health store version")
+            } }
+        }
+    }
+
+    private suspend fun <T> tx(work: (SQLiteDatabase) -> T): T = withContext(Dispatchers.IO) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try { work(db).also { db.setTransactionSuccessful() } } finally { db.endTransaction() }
+    }
+    private fun SQLiteDatabase.key(k: String): String? =
+        rawQuery("SELECT v FROM kv WHERE k=?", arrayOf(k)).use { if (it.moveToFirst()) it.getString(0) else null }
+    private fun SQLiteDatabase.put(k: String, v: Any) =
+        execSQL("INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)", arrayOf(k,v.toString()))
+    private fun SQLiteDatabase.settings(): HealthSettings = key("settings")?.let { text ->
+        val j = JSONObject(text)
+        HealthSettings(j.getBoolean("on"), j.getBoolean("passive"), j.getBoolean("night"), j.getBoolean("raw"),
+            j.optInt("start",-1).takeIf { it >= 0 }, j.optInt("end",-1).takeIf { it >= 0 },
+            j.getInt("active"), j.getInt("rest"))
+    } ?: HealthSettings()
+
+    internal suspend fun expire() { tx { purge(it,System.currentTimeMillis()) } }
+    suspend fun settings(): HealthSettings = tx { it.settings() }
+    internal suspend fun configure(settings: HealthSettings, now: Long) {
+        if (!settings.enabled) HealthWatchSync.setEnabled(app,false) else HealthWatchSync.invalidateLocalData(app)
+        tx { d ->
+        val before = d.settings()
+        val s = if (!settings.enabled) HealthSettings() else settings.copy(rawPpg=settings.rawPpg && settings.overnight)
+        if (!s.enabled) {
+            d.delete("queue", null, null); d.delete("seen", null, null); d.delete("kv", null, null)
+        } else {
+            if (!before.enabled) d.put("masterSince",now)
+            if (before.passive != s.passive) {
+                d.put("passiveSince",now); d.delete("seen",null,null)
+                d.execSQL("DELETE FROM kv WHERE k LIKE 'day:%' OR k LIKE 'rawEnd:%' OR k LIKE 'dayEnd:%' OR k='hrLast'")
+                if (!s.passive) d.delete("queue","mode=?",arrayOf("passive"))
+            }
+            if (before.overnight != s.overnight) {
+                d.put("nightSince",now); d.put("sleepAt",0); d.put("asleep",false)
+                if (!s.overnight) d.delete("queue","mode=?",arrayOf("overnight"))
+            }
+            if (before.rawPpg != s.rawPpg) {
+                d.put("rawSince",now); if(!s.rawPpg) d.delete("queue","mode=?",arrayOf("raw"))
+            }
+            d.put("settings", JSONObject().put("on",true).put("passive",s.passive).put("night",s.overnight)
+                .put("raw",s.rawPpg).put("start",s.scheduleStartHour ?: -1).put("end",s.scheduleEndHour ?: -1)
+                .put("active",s.activeMinutes).put("rest",s.restMinutes))
+        }
+        Unit
+        }
+        HealthWatchSync.invalidateLocalData(app)
+        if (settings.enabled) notifySync()
+    }
+
+    private fun purge(d: SQLiteDatabase, now: Long) {
+        d.delete("queue","created<?",arrayOf((now-14*DAY).toString()))
+        d.delete("seen","created<?",arrayOf((now-14*DAY).toString()))
+    }
+
+    private fun insert(d: SQLiteDatabase, r: HealthRecord, mode: String, now: Long): Boolean {
+        val json = HealthWire.encodeRecord(r)
+        d.rawQuery("SELECT record FROM queue WHERE id=?", arrayOf(r.id)).use {
+            if (it.moveToFirst()) return it.getString(0) == json
+        }
+        val bytes = json.toByteArray(Charsets.UTF_8).size
+        d.rawQuery("SELECT count(*),coalesce(sum(bytes),0) FROM queue",null).use {
+            it.moveToFirst()
+            if (it.getLong(0) >= 8192 || it.getLong(1)+bytes > 8L*1024*1024) return false
+        }
+        d.insertOrThrow("queue",null, ContentValues().apply {
+            put("id",r.id); put("mode",mode); put("created",now); put("bytes",bytes); put("record",json)
+        })
+        return true
+    }
+
+    suspend fun append(record: HealthRecord): Boolean = tx { d ->
+        val s = d.settings()
+        val mode = when (record.kind) { "overnightWindow" -> "overnight"; "ppg" -> "raw"; else -> "manual" }
+        if (!s.enabled || (mode == "overnight" && !s.overnight) || (mode == "raw" && !s.rawPpg)) return@tx false
+        val since = d.key(when(mode) { "manual" -> "masterSince"; "raw" -> "rawSince"; else -> "nightSince" })?.toLongOrNull() ?: return@tx false
+        val now = System.currentTimeMillis()
+        if (record.startMs < since || record.endMs !in (now-14*DAY)..(now+1000)) return@tx false
+        purge(d,now)
+        insert(d,record,mode,now)
+    }.also { if(it) notifySync() }
+    suspend fun pending(limit: Int, includeRaw: Boolean = true): List<HealthRecord> = tx { d ->
+        if (!d.settings().enabled || limit <= 0) return@tx emptyList()
+        purge(d,System.currentTimeMillis())
+        val where=if(includeRaw) "" else " WHERE mode != 'raw'"
+        d.rawQuery("SELECT record FROM queue"+where+" ORDER BY rowid LIMIT ?",arrayOf(limit.coerceAtMost(128).toString())).use { c ->
+            buildList { while(c.moveToNext()) add(HealthWire.decodeRecord(c.getString(0))) }
+        }
+    }
+    suspend fun acknowledge(ids: Collection<String>) = tx { d ->
+        ids.distinct().chunked(200).forEach { part ->
+            d.delete("queue","id IN ("+part.joinToString(",") { "?" }+")",part.toTypedArray())
+        }; Unit
+    }
+    /** Most recent committed peer receipt. Unknown IDs never create a new receipt. */
+    internal suspend fun lastAcknowledged(peer:String):String? = tx { d ->
+        if(d.settings().enabled && d.key("ackPeer")==peer) d.key("ackId") else null
+    }
+    internal suspend fun acknowledgePeer(peer:String,id:String) {
+        tx { d ->
+            if(!d.settings().enabled) return@tx
+            if(d.delete("queue","id=?",arrayOf(id))==1) {
+                d.put("ackPeer",peer)
+                d.put("ackId",id)
+            }
+        }
+    }
+
+    /** Wipe all queued and derived local data. Disabling collection also revokes the master flag. */
+    suspend fun clear() {
+        HealthWatchSync.invalidateLocalData(app)
+        tx { d ->
+        d.delete("queue",null,null); d.delete("seen",null,null)
+        d.execSQL("DELETE FROM kv WHERE k LIKE 'day:%' OR k LIKE 'rawEnd:%' OR k LIKE 'dayEnd:%' OR k IN ('hrLast','asleep','sleepAt','pauseUntil','ackPeer','ackId')")
+        // Reject buffered observations from before the wipe.
+        val now=System.currentTimeMillis(); listOf("masterSince","passiveSince","nightSince","rawSince").forEach { d.put(it,now) }
+        }
+        HealthWatchSync.invalidateLocalData(app)
+    }
+
+    internal suspend fun pauseNight(until: Long) { tx { it.put("pauseUntil",until) } }
+    internal suspend fun paused(now: Long) = tx { now < (it.key("pauseUntil")?.toLongOrNull() ?: 0L) }
+    internal suspend fun asleepSince(): Long? = tx { d ->
+        if (d.key("asleep") == "true") d.key("sleepAt")?.toLongOrNull() else null
+    }
+    internal suspend fun activity(at: Long, asleep: Boolean?, now: Long) = tx { d ->
+        val s=d.settings()
+        if (!s.enabled || (!s.passive && !s.overnight) || at < now-14*DAY || at > now+1000L) return@tx false
+        if (s.overnight && at >= (d.key("nightSince")?.toLongOrNull() ?: now) &&
+            at > (d.key("sleepAt")?.toLongOrNull() ?: 0L)) {
+            d.put("asleep",asleep == true); d.put("sleepAt",at)
+        }
+        if (!s.passive || asleep == null || at < (d.key("passiveSince")?.toLongOrNull() ?: now)) return@tx false
+        val id=stableId("sleep:"+at+":"+asleep)
+        if (!seen(d,id,now)) return@tx false
+        purge(d,now)
+        check(insert(d,HealthRecord(id,"sleepState",at,at,mapOf("asleep" to if(asleep) 1.0 else 0.0),"wear","unknown"),"passive",now)) { "Queue full" }
+        true
+    }.also { if(it) notifySync() }
+
+    private fun seen(d: SQLiteDatabase, id: String, now: Long): Boolean = d.insertWithOnConflict("seen",null,
+        ContentValues().apply { put("id",id); put("created",now) },SQLiteDatabase.CONFLICT_IGNORE) != -1L
+
+    internal suspend fun ingest(points: List<PassivePoint>, now: Long) = tx { d ->
+        val s=d.settings(); if (!s.enabled || !s.passive) return@tx false
+        purge(d,now)
+        val since=maxOf(d.key("passiveSince")?.toLongOrNull() ?: return@tx false,now-14*DAY)
+        var lastHr=d.key("hrLast")?.toLongOrNull() ?: -60_000L
+        val accepted = mutableListOf<PassivePoint>()
+        // Keep time/delta cursors and the corresponding enqueued output in ONE transaction.
+        for (p in points.sortedWith(compareBy({it.end},{it.daily},{it.id}))) {
+            if (p.end < since || p.end > now+1000L || p.end<p.start || !p.value.isFinite() || p.value<0) continue
+            if (p.kind=="heartRate" && (p.value !in 20.0..250.0 || p.end-lastHr<60_000L)) continue
+            if (!p.daily && p.start < since) continue
+            if (!seen(d,p.id,now)) continue
+            if (p.kind=="heartRate") { lastHr=p.end; d.put("hrLast",lastHr) }
+            val key="day:"+p.kind
+            if (!p.daily) {
+                if (p.kind!="heartRate") {
+                    // A registration may change from daily counters to interval events.
+                    // Never count an interval already represented by a daily delta.
+                    if (p.start < (d.key("dayEnd:"+p.kind)?.toLongOrNull() ?: 0L)) continue
+                    d.delete("kv","k=?",arrayOf(key))
+                    d.put("rawEnd:"+p.kind,maxOf(p.end,d.key("rawEnd:"+p.kind)?.toLongOrNull() ?: 0L))
+                }
+                accepted.add(p); continue
+            }
+            if (p.end <= (d.key("rawEnd:"+p.kind)?.toLongOrNull() ?: 0L)) continue
+            d.put("dayEnd:"+p.kind,maxOf(p.end,d.key("dayEnd:"+p.kind)?.toLongOrNull() ?: 0L))
+            val old=d.key(key)?.split(";")
+            if(old!=null && p.end <= old[1].toLong()) continue
+            // A revised/downward cumulative counter is not new activity. Hold the high-water
+            // mark until this local day ends, even if the sensor resets on reboot.
+            if(old!=null && old[0]==p.day && p.value < old[2].toDouble()) continue
+            d.put(key,p.day+";"+p.end+";"+p.value)
+            if(old!=null && old[0]==p.day && p.value>=old[2].toDouble() && old[1].toLong()>=since)
+                accepted.add(p.copy(start=old[1].toLong(),value=p.value-old[2].toDouble(),daily=false))
+        }
+        val records=passiveRecords(accepted)
+        for(r in records) check(insert(d,r,"passive",now)) { "Queue full" }
+        // 14 days typically far below this ceiling; reject further points rather than lose dedup history.
+        check(d.rawQuery("SELECT count(*) FROM seen",null).use { it.moveToFirst(); it.getInt(0)<=120_000 })
+        records.isNotEmpty()
+    }.also { if(it) notifySync() }
+}

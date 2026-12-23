@@ -24,7 +24,7 @@ import org.robolectric.shadows.ShadowBluetoothGatt
 
 class FeatureChannelProtocolTest {
     private val golden = listOf(
-        "0101000000000000000006000100ffa70000",
+        "0101000000000000000006000100ffa70100",
         "0102020000000000000005000125000000",
         "0110000001000000000003005a0201",
         "012000000201000034120200030a",
@@ -40,6 +40,8 @@ class FeatureChannelProtocolTest {
         "015102000c000000381202000601",
         "013400000e0000003912070000000000000000",
         "013502000f000000391209000001000000ff7fffff",
+        "01600000100000003a12010000",
+        "01610200110000003a12010000",
         "011100000d0000000000010056",
     )
     private fun hex(value: String) = value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -87,7 +89,7 @@ class FeatureChannelProtocolTest {
     @Test fun phoneBatteryIsOneByteAndRequiresBothPeers() {
         val type = FeatureFrameType.PHONE_BATTERY
         val legacy = 0x1ffL
-        assertEquals(86, FeatureFrame.parse(hex(golden[16])).phoneBattery())
+        assertEquals(86, FeatureFrame.parse(hex(golden[18])).phoneBattery())
         assertTrue(type.allows(fromWatch = false, FeatureMask.ALL))
         assertFalse(type.allows(fromWatch = true, FeatureMask.ALL))
         for ((watch, phone) in listOf(legacy to FeatureMask.ALL, FeatureMask.ALL to legacy)) {

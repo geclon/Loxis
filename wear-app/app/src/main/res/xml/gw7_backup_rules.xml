@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+    <exclude domain="sharedpref" path="loxis_health_link_v1.xml" />
     <exclude domain="file" path="gw7_synced_contacts.json" />
     <exclude domain="file" path="gw7_synced_contacts.json.bak" />
     <exclude domain="file" path="gw7_synced_contacts.json.new" />

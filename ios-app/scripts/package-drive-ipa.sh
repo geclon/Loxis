@@ -77,6 +77,7 @@ for name in ("Loxis", "DriveFiles", "DriveShare"):
     with (base / (name + ".entitlements")).open("rb") as handle:
         signed = plistlib.load(handle)
     assert signed["com.apple.security.application-groups"] == expected, name
+    assert (signed.get("com.apple.developer.healthkit") is True) == (name == "Loxis"), name
 print("Shared App Group signature requests verified")
 PY
 

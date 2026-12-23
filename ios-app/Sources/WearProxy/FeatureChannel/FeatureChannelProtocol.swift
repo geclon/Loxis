@@ -20,8 +20,9 @@ public struct FeatureMask: OptionSet, Equatable, Sendable {
     public static let phoneBattery = Self(rawValue: 0x200)
     public static let notificationFilters = Self(rawValue: 0x400)
     public static let phoneBatteryState = Self(rawValue: 0x2000)
+    public static let health = Self(rawValue: 0x10000)
     public static let fastWatchBattery = Self(rawValue: 0x8000)
-    public static let all: Self = [.battery, .findWatch, .findPhone, .notifications, .clipboard, .quietMode, .workMode, .sleepPowerSaving, .clipboardParts, .phoneBattery, .notificationFilters, .phoneBatteryState, .fastWatchBattery]
+    public static let all: Self = [.battery, .findWatch, .findPhone, .notifications, .clipboard, .quietMode, .workMode, .sleepPowerSaving, .clipboardParts, .phoneBattery, .notificationFilters, .phoneBatteryState, .fastWatchBattery, .health]
 }
 
 public enum FeatureStatus: UInt8, Equatable, Sendable {
@@ -34,6 +35,7 @@ public enum FeatureFrameType: UInt8, CaseIterable {
     case notification = 0x30, notificationAck = 0x31, dismiss = 0x32, dismissAck = 0x33
     case clipboardPush = 0x40, clipboardAck = 0x41, quietState = 0x50, quietAck = 0x51
     case filterRequest = 0x34, filterReply = 0x35
+    case health = 0x60, healthReply = 0x61
     case phoneBattery = 0x11
 
     public var isHandshake: Bool { self == .hello || self == .ready }
@@ -48,7 +50,7 @@ public enum FeatureFrameType: UInt8, CaseIterable {
 
     public var flags: UInt8 {
         switch self {
-        case .ready, .findResult, .notificationAck, .dismissAck, .clipboardAck, .quietAck, .filterReply: return 2
+        case .ready, .findResult, .notificationAck, .dismissAck, .clipboardAck, .quietAck, .filterReply, .healthReply: return 2
         default: return 0
         }
     }
@@ -58,6 +60,7 @@ public enum FeatureFrameType: UInt8, CaseIterable {
         case .hello: return 6...6
         case .ready: return 5...5
         case .battery: return 3...3
+        case .health: return 1...123
         case .phoneBattery: return 1...2
         case .find, .quietAck: return 2...2
         case .filterRequest: return 7...8
@@ -80,6 +83,7 @@ public enum FeatureFrameType: UInt8, CaseIterable {
 
     var reply: Self? {
         switch self {
+        case .health: return .healthReply
         case .find: return .findResult
         case .notification: return .notificationAck
         case .dismiss: return .dismissAck
@@ -92,6 +96,7 @@ public enum FeatureFrameType: UInt8, CaseIterable {
 
     func allows(fromWatch: Bool, mask: FeatureMask) -> Bool {
         switch self {
+        case .health, .healthReply: return mask.contains(.health)
         case .hello: return fromWatch
         case .ready: return !fromWatch
         case .battery: return fromWatch && mask.contains(.battery)
@@ -336,6 +341,7 @@ public struct FeatureQuietAck: Equatable {
 public enum FeaturePayload: Equatable {
     case hello(versionsMask: UInt16, watchFeatures: FeatureMask)
     case ready(agreedFeatures: FeatureMask)
+    case health(Data)
     case battery(FeatureBattery)
     case filterRequest(FeatureFilterRequest)
     case filterReply(FeatureStatus, FeatureFilterPage?)
@@ -396,6 +402,7 @@ public struct FeatureFrame: Equatable {
             let value = FeatureFind(mode: b[0], durationSec: b[1])
             guard incoming || value.isValid else { throw FeatureChannelError.invalid }
             return .find(value)
+        case .health: return .health(Data(b))
         case .findStop: return .findStop
         case .filterRequest: return .filterRequest(try FeatureFilterRequest(b))
         case .filterReply: return try FeatureFilterPage.decode(b)

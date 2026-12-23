@@ -22,6 +22,11 @@
         tools:targetApi="s" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- The main APK targets 30: legacy BODY_SENSORS applies even on Wear OS 6. -->
+    <uses-permission android:name="android.permission.BODY_SENSORS" />
+    <uses-permission android:name="android.permission.BODY_SENSORS_BACKGROUND" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
@@ -69,6 +74,20 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".health.HealthWorkspaceActivity" android:exported="false" />
+        <activity android:name=".health.measure.MeasurementActivity" android:exported="false" />
+        <service android:name=".health.background.HealthPassiveService" android:exported="true"
+            android:permission="com.google.android.wearable.healthservices.permission.PASSIVE_DATA_BINDING" />
+        <service android:name=".health.background.OvernightService" android:exported="false"
+            android:foregroundServiceType="health" />
+        <service android:name=".health.background.HealthRegistrationJob" android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".health.background.HealthBootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <activity android:name=".wifidrop.WatchDriveActivity" android:exported="false" />
         <activity android:name=".wifidrop.WifiDropActivity" android:exported="false" />
         <activity android:name=".feature.FeatureToolsActivity" android:exported="false" />

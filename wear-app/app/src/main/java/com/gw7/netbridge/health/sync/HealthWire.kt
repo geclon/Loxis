@@ -1,0 +1,118 @@
+package com.gw7.netbridge.health.sync
+
+import org.json.JSONObject
+import java.util.Base64
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+
+data class HealthRecord(val id: String, val kind: String, val startMs: Long, val endMs: Long,
+    val values: Map<String, Double>, val source: String, val quality: String, val payloadBase64: String? = null)
+data class HealthUserProfile(val heightCm: Double, val weightKg: Double, val sex: String, val age: Int)
+data class HealthRemoteRequest(val id: String, val measurement: String? = null, val profile: HealthUserProfile? = null)
+
+object HealthWire {
+    const val MAX_BYTES = 40 * 1024
+    val measures = setOf("heartRate","spo2","skinTemp","hrv","stress","bia","mfbia","ecg","breathing","sweatLoss")
+    private val kinds = measures + setOf("steps","distance","floors","calories","overnightWindow","ppg","sleepState")
+    private val uuid = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    private val key = Regex("[A-Za-z][A-Za-z0-9]{0,47}")
+    private val required = setOf("id","kind","startMs","endMs","values","source","quality")
+
+    fun validate(r: HealthRecord) {
+        require(uuid.matches(r.id) && r.kind in kinds && r.startMs >= 0 && r.endMs >= r.startMs)
+        require(r.source in setOf("wear","samsung","estimated","manual") && r.quality in setOf("measured","estimated","unknown"))
+        require(r.values.size <= 48 && r.values.all { (k,v) -> key.matches(k) && v.isFinite() })
+        r.payloadBase64?.let {
+            require(r.kind in setOf("ecg","ppg") && it.length in 4..32768)
+            val bytes = Base64.getDecoder().decode(it)
+            require(Base64.getEncoder().encodeToString(bytes) == it && (r.kind != "ecg" || bytes.size % 2 == 0))
+        }
+    }
+
+    fun encodeRecord(record: HealthRecord): String {
+        validate(record)
+        val vals = JSONObject()
+        record.values.toSortedMap().forEach { (k,v) -> vals.put(k,v) }
+        return JSONObject().apply {
+            put("endMs",record.endMs); put("id",record.id); put("kind",record.kind)
+            record.payloadBase64?.let { put("payloadBase64",it) }; put("quality",record.quality)
+            put("source",record.source); put("startMs",record.startMs); put("values",vals)
+        }.toString().replace("\\/","/")
+    }
+
+    fun decodeRecord(text: String): HealthRecord {
+        require(text.toByteArray().size <= MAX_BYTES)
+        val o = parse(text)
+        val keys = o.keys().asSequence().toSet()
+        require(keys == required || keys == required + "payloadBase64")
+        val vals = o.getJSONObject("values"); require(vals.length() <= 48)
+        return HealthRecord(o.str("id"),o.str("kind"),o.integer("startMs"),o.integer("endMs"),
+            vals.keys().asSequence().associateWith { (vals.get(it) as Number).toDouble() },
+            o.str("source"),o.str("quality"),if(o.has("payloadBase64")) o.str("payloadBase64") else null).also(::validate)
+    }
+
+    fun records(r: HealthRecord): ByteArray = ("{\"records\":["+encodeRecord(r)+"],\"type\":\"records\",\"v\":1}").toByteArray()
+    fun ack(id: String): ByteArray {
+        require(uuid.matches(id))
+        return ("{\"ids\":[\""+id+"\"],\"type\":\"ack\",\"v\":1}").toByteArray()
+    }
+    fun isAck(bytes: ByteArray, id: String): Boolean = runCatching {
+        require(bytes.size in 1..127)
+        val o = parse(utf8(bytes)); exact(o,"ids","type","v")
+        val ids = o.getJSONArray("ids")
+        o.integer("v")==1L && o.str("type")=="ack" && ids.length()==1 && ids.get(0)==id
+    }.getOrDefault(false)
+    fun remote(bytes: ByteArray): HealthRemoteRequest {
+        require(bytes.size in 1..1024)
+        val o = parse(utf8(bytes))
+        require(o.integer("v")==1L)
+        val id = o.str("requestId").also { require(uuid.matches(it)) }
+        return when(o.str("type")) {
+            "measure" -> {
+                exact(o,"v","type","requestId","measurement")
+                HealthRemoteRequest(id, measurement=o.str("measurement").also { require(it in measures) })
+            }
+            "profile" -> {
+                exact(o,"v","type","requestId","profile")
+                val p = o.getJSONObject("profile"); exact(p,"heightCm","weightKg","sex","age")
+                val h = (p.get("heightCm") as Number).toDouble()
+                val w = (p.get("weightKg") as Number).toDouble()
+                val age = p.integer("age"); val sex = p.str("sex")
+                require(h in 40.0..250.0 && w in 5.0..400.0 && age in 1..120 && sex in setOf("male","female","other","unknown"))
+                HealthRemoteRequest(id, profile=HealthUserProfile(h,w,sex,age.toInt()))
+            }
+            else -> throw IllegalArgumentException()
+        }
+    }
+
+    private fun utf8(b: ByteArray) = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(b)).toString()
+    private fun JSONObject.str(k: String) = get(k) as String
+    private fun JSONObject.integer(k: String): Long = when(val v=get(k)) {
+        is Int -> v.toLong()
+        is Long -> v
+        else -> throw IllegalArgumentException()
+    }
+    private fun exact(o: JSONObject,vararg keys:String) { require(o.keys().asSequence().toSet()==keys.toSet()) }
+    // JsonReader rejects lenient syntax, duplicates, trailing garbage and unbounded nesting before JSONObject decoding.
+    private fun parse(s: String): JSONObject {
+        android.util.JsonReader(s.reader()).use { r ->
+            fun read(depth: Int) {
+                require(depth <= 5)
+                when(r.peek()) {
+                    android.util.JsonToken.BEGIN_OBJECT -> {
+                        r.beginObject(); val seen = hashSetOf<String>()
+                        while(r.hasNext()) { require(seen.size<50 && seen.add(r.nextName())); read(depth+1) }
+                        r.endObject()
+                    }
+                    android.util.JsonToken.BEGIN_ARRAY -> {
+                        r.beginArray(); var n=0; while(r.hasNext()) { require(++n<=16); read(depth+1) }; r.endArray()
+                    }
+                    android.util.JsonToken.STRING, android.util.JsonToken.NUMBER -> r.nextString()
+                    else -> throw IllegalArgumentException()
+                }
+            }
+            read(0); require(r.peek()==android.util.JsonToken.END_DOCUMENT)
+        }
+        return JSONObject(s)
+    }
+}

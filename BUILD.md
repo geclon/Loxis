@@ -17,6 +17,22 @@ gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon
 
 The APK is in `wear-app/app/build/outputs/apk/debug/app-debug.apk`. This build uses a local debug key. An update needs a matching signing key. Back up important data before removing an older build.
 
+### Local Health research build and installation
+
+Only on the local Health branch: use the same Gradle toolchain and run `:app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleRelease`. For the explicit optimized build run `:app:assembleRelease -PloxisHealthMinified=true` separately; this does not change the normal release policy. An unsigned APK cannot be installed. Use a trusted locally signed APK with the matching existing key; neither installer signs, uninstalls, grants permissions, changes optimization settings or modifies a manufacturer's health platform.
+
+For an already paired wireless ADB watch, get the **connection** port from Wireless debugging (the pairing port is different). From the repo root, install by naming that endpoint and the signed APK:
+
+```powershell
+.\\tools\\install-loxis-watch.ps1 -Device 192.0.2.10:34567 -Apk .\\signed-Loxis.apk
+```
+
+```sh
+bash tools/install-loxis-watch.sh 192.0.2.10:34567 ./signed-Loxis.apk
+```
+
+Open **Loxis > Loxis Health** on the watch. Local storage, optional background collection, OS sensor permissions and transfer to the paired iPhone are separate choices. A device or Android build that cannot grant background body-sensor access may still use foreground measurements. No exemption from battery optimization is required by the installer. On iPhone, open the fourth bottom tab, **Health**. Both ends must consent to sharing, and Apple Health export is a separate manual action. The host's signing profile must authorize HealthKit; an ad-hoc IPA check does not establish that the final sideloaded app has access. Run the installer mocks and integration checks without any physical watch: `python tools/test-health-integration.py -v`.
+
 ### Check the iPhone Batteries widget
 
 With the watch connected, add the Batteries widget to the iPhone Home Screen. Reconnect Bluetooth after updating the watch app so iOS can discover the Battery Service. Check with Bluetooth calls connected and Auto-Turbo HFP off, then with the call profile idle. Compare the widget with the watch after charging through a 10% step and after a reconnect.

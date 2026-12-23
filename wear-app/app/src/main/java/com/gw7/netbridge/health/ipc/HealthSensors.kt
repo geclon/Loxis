@@ -1,0 +1,102 @@
+package com.gw7.netbridge.health.ipc
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import android.os.Build
+import kotlin.math.roundToInt
+
+/** Contract for public watch sensors. An empty slot means unavailable, never a zero reading. */
+data class SensorValue(val intValue: Int? = null, val floatValue: Float? = null, val longValue: Long? = null)
+data class SensorSample(val trackerType: String, val timestampMs: Long, val values: List<SensorValue>)
+data class TrackerUserProfile(val heightCm: Float, val weightKg: Float, val gender: Int, val age: Int)
+
+object HealthTrackers {
+    const val HEART_RATE_CONTINUOUS = "HEART_RATE_CONTINUOUS"
+    const val HEART_BEAT_CONTINUOUS = "HEART_BEAT_CONTINUOUS"
+    const val ACCELEROMETER_CONTINUOUS = "ACCELEROMETER_CONTINUOUS"
+
+    internal val publicTypes = mapOf(
+        HEART_RATE_CONTINUOUS to Sensor.TYPE_HEART_RATE,
+        HEART_BEAT_CONTINUOUS to Sensor.TYPE_HEART_BEAT,
+        ACCELEROMETER_CONTINUOUS to Sensor.TYPE_ACCELEROMETER,
+    )
+    internal val partnerOnly = setOf(
+        "SPO2_ON_DEMAND", "SKIN_TEMPERATURE_ON_DEMAND", "SKIN_TEMPERATURE_CONTINUOUS",
+        "ECG_ON_DEMAND", "BIA_ON_DEMAND", "MFBIA_ON_DEMAND", "SWEAT_LOSS",
+        "PPG_CONTINUOUS", "PPG_ON_DEMAND", "EDA_CONTINUOUS",
+    )
+}
+
+enum class HealthFailure { PERMISSION_DENIED, SENSOR_UNAVAILABLE, SDK_POLICY_ERROR, UNSUPPORTED_TRACKER, SENSOR_FAILURE }
+class HealthClientException(val reason: HealthFailure, message: String) : IllegalStateException(message)
+
+object HealthPermissions {
+    private const val READ_HEART_RATE = "android.permission.health.READ_HEART_RATE"
+
+    /** Foreground sensor access only. The caller asks the wearer before collecting. */
+    fun requiredFor(context: Context, trackerType: String): Set<String> =
+        requiredFor(trackerType, Build.VERSION.SDK_INT, context.applicationInfo.targetSdkVersion)
+
+    internal fun requiredFor(trackerType: String, sdk: Int, target: Int): Set<String> = when (trackerType) {
+        HealthTrackers.HEART_RATE_CONTINUOUS, HealthTrackers.HEART_BEAT_CONTINUOUS ->
+            setOf(if (sdk >= 36 && target >= 36) READ_HEART_RATE else Manifest.permission.BODY_SENSORS)
+        else -> emptySet()
+    }
+
+    fun missingFor(context: Context, trackerType: String): Set<String> =
+        requiredFor(context, trackerType).filterTo(mutableSetOf()) {
+            context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+}
+
+/** Session-local UTC anchor keeps elapsed-time intervals independent of wall-clock corrections. */
+internal class SampleDecoder(
+    private val tracker: String,
+    private val startNanos: Long,
+    private val startUtcMs: Long,
+) {
+    private var lastEvent = -1L
+    private var lastPeak: Long? = null
+
+    fun onAccuracyChanged(accuracy: Int) {
+        if (accuracy == SensorManager.SENSOR_STATUS_NO_CONTACT) lastPeak = null
+    }
+
+    fun decode(nanos: Long, nowElapsedNanos: Long, accuracy: Int, v: FloatArray): SensorSample? {
+        if (nanos < startNanos || nanos > nowElapsedNanos || nanos <= lastEvent) return null
+        lastEvent = nanos
+        val utc = startUtcMs + (nanos - startNanos) / 1_000_000L
+        if (utc < 0) return null
+        val values = when (tracker) {
+            HealthTrackers.HEART_RATE_CONTINUOUS -> {
+                val bpm = v.firstOrNull()?.takeIf { it.isFinite() && it >= 1f && it <= 500f } ?: return null
+                if (accuracy !in SensorManager.SENSOR_STATUS_ACCURACY_LOW..SensorManager.SENSOR_STATUS_ACCURACY_HIGH) return null
+                listOf(SensorValue(intValue = bpm.roundToInt()), SensorValue(), SensorValue(intValue = 1), SensorValue(intValue = 0))
+            }
+            HealthTrackers.HEART_BEAT_CONTINUOUS -> {
+                // Confidence and peak timestamps come from TYPE_HEART_BEAT, not averaged HR.
+                if (accuracy == SensorManager.SENSOR_STATUS_NO_CONTACT || v.firstOrNull()?.let { it in 0.8f..1f } != true) {
+                    lastPeak = null
+                    return null
+                }
+                val previous = lastPeak
+                lastPeak = nanos
+                if (previous == null) return null
+                val intervalNanos = nanos - previous
+                if (intervalNanos !in 300_000_000L..2_000_000_000L) return null
+                val ibi = ((intervalNanos + 500_000L) / 1_000_000L).toInt()
+                listOf(SensorValue(), SensorValue(), SensorValue(intValue = 1), SensorValue(intValue = 1),
+                    SensorValue(intValue = ibi), SensorValue(intValue = 0))
+            }
+            HealthTrackers.ACCELEROMETER_CONTINUOUS -> {
+                if (v.size < 3 || !v[0].isFinite() || !v[1].isFinite() || !v[2].isFinite()) return null
+                List(3) { SensorValue(floatValue = v[it]) }
+            }
+            else -> return null
+        }
+        return SensorSample(tracker, utc, values)
+    }
+}
