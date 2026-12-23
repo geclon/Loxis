@@ -2,7 +2,7 @@
 
 Keep this page open on your computer so you can follow along on your phone and watch.
 
-[Before you start](#before-you-start) · [Download](#downloads) · [Install on iPhone](#iphone) · [Update both apps](#update-loxis) · [Install on watch](#watch) · [Connect](#connect) · [Try it](#try-it) · [Get help](#get-help)
+[Before you start](#before-you-start) · [Download](#downloads) · [Install on iPhone](#iphone) · [Update Loxis](#update-loxis) · [Install on watch](#watch) · [Connect](#connect) · [Try it](#try-it) · [Get help](#get-help)
 
 ## Before you start
 
@@ -19,9 +19,11 @@ Later, pair your watch with your computer over Wi-Fi so it can install the app u
 
 ## Downloads
 
+**Current Beta 3 builds:** iPhone 46473 and Wear OS 61.
+
 **Fastest iPhone setup:** tap **Copy SideStore Source** on [the Loxis website](https://geclon.github.io/Loxis/#setup) (or copy `https://geclon.github.io/Loxis/sidestore.json`) and paste it into **SideStore → Sources → +** to install `Loxis.ipa`.
 
-For manual installation, save the IPA to Files on your iPhone (iOS 16 or later) and the watch ZIP to Downloads on your computer. If you already have Beta 3, [update both apps](#update-loxis).
+For manual installation, save the IPA to Files on your iPhone (iOS 16 or later) and the watch ZIP to Downloads on your computer. The ZIP contains the same signed watch APK as the standalone download; download only the IPA and ZIP for first setup. If you already have Loxis, [check which app needs updating](#update-loxis).
 
 | Download | When to use it |
 | --- | --- |
@@ -59,11 +61,15 @@ Use [SideStore](https://docs.sidestore.io) to install **Loxis** on your iPhone�
 
 ### Beta 3 hotfix
 
-This fixes **“SysProxy open · Waiting for controls…”** after **Stop → Start** while Bluetooth stays connected, even during a download. Update **both devices**. The release tag is still Beta 3, so the in-app update check may say you’re up to date.
+**Wear 61** restores watch-to-iPhone notification clearing on swipe when a live mirrored notification advertises a recognized, safe ANCS clear action. Other swipes, including native Telegram and call-related cards, remain local-only. Automated Wear tests passed; physical-device confirmation is pending. Test with a fresh notification after updating.
 
-1. **iPhone build 46473** — download a fresh copy of [`Loxis.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa) to Files. Connect Wi-Fi and LocalDevVPN. In **SideStore → My Apps → + → Choose from Files**, select the new IPA and keep all extensions. Install over your existing copy, including if you already use L Drive in Files.
-2. **Wear OS build 60** — [update from iPhone with L Drive](#update-the-watch-from-your-iphone) or [use a fresh watch ZIP on your computer](#update-the-watch-from-a-computer) and choose **U**.
-3. Open Loxis on both devices and start the bridge. To check the fix, tap **Stop** and then **Start** without disconnecting Bluetooth. Watch controls should reconnect even while internet traffic continues.
+The earlier hotfix (iPhone build 46473 / Wear build 60) fixes **“SysProxy open · Waiting for controls…”** after **Stop → Start** while Bluetooth stays connected, even during a download. That fix is retained in Wear 61.
+
+If you already have **iPhone build 46473**, update **only the watch** to Wear 61. If upgrading from before the earlier hotfix, update both devices. The release tag is still Beta 3, so the in-app update check may say you’re up to date.
+
+1. **iPhone build 46473 (if not already installed)** — download a fresh copy of [`Loxis.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa) to Files. Connect Wi-Fi and LocalDevVPN. In **SideStore → My Apps → + → Choose from Files**, select the new IPA and keep all extensions. Install over your existing copy, including if you already use L Drive in Files.
+2. **Wear OS build 61** — [update from iPhone with L Drive](#update-the-watch-from-your-iphone) or [use a fresh watch ZIP on your computer](#update-the-watch-from-a-computer) and choose **U**.
+3. Open Loxis on both devices and start the bridge. To check the earlier bridge fix, tap **Stop** and then **Start** without disconnecting Bluetooth. Watch controls should reconnect even while internet traffic continues.
 
 ### SideStore Source
 
@@ -254,7 +260,7 @@ For waking up, choose the action that starts with **Disable**. The [Waking Up tr
 | `The bundle ID "com.loxis.app" does not match... ("Loxis")` | Known SideStore 0.7.0 bug when installing from a remote URL (`Install from URL` or in-app `Update in SideStore`). Add `https://geclon.github.io/Loxis/sidestore.json` under **SideStore → Sources → +** and install/update from there, or download `Loxis.ipa` to Files and pick **My Apps → + → Choose from Files**. |
 | Missing notifications, caller names or replies | Open **Settings → Bluetooth → ⓘ** beside your watch on iPhone and make sure **Share System Notifications** and **Sync Contacts** are both turned on. Check **iPhone notifications** on the watch. For call audio, enable **Bluetooth calls** separately. |
 | SideStore Source link didn’t open | Open **SideStore → Sources → +** manually and paste `https://geclon.github.io/Loxis/sidestore.json`. If you’re using **LiveContainer**, open SideStore from **LiveContainer → Apps** and install Loxis there so it appears on your Home Screen. |
-| The bridge stays on “Waiting for controls…” after a restart | [Update both apps](#update-loxis) to iPhone build 46473 and watch build 60, then start the bridge again. |
+| The bridge stays on “Waiting for controls…” after a restart | [Update Loxis](#update-loxis) to iPhone build 46473 (if not already installed) and watch build 61, then start the bridge again. The fix was introduced in Wear 60 and is retained. |
 | The watch didn’t reconnect after companion repair | Reboot the watch once after confirming removal of the old Android companion, unlock it, and wait up to a minute for the bridge to reconnect. |
 | Connecting Apple Watch affects the bridge | Update both the iPhone app and the watch app to Beta 3. Keep both watches connected and restart the bridge to use the new selection logic. |
 | The computer can’t connect | Wake the watch. Check the Wi-Fi on both devices. Read **IP address & port** again. The last number can change. |

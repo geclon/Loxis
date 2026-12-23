@@ -6,7 +6,9 @@ With Wi-Fi and LTE off on the watch, I can still load a web page through my iPho
 
 **[Website](https://geclon.github.io/Loxis/)** · **[Download Beta 3 hotfix](https://github.com/geclon/Loxis/releases/tag/v1.0.0-beta.3)** · **[Installation guide](INSTALL.md)** · [Tried Loxis? Tell me how it went](https://github.com/geclon/Loxis/discussions/2)
 
-> **Fixed in Beta 3.** Stopping and starting the bridge while Bluetooth stays connected could leave the iPhone on “SysProxy open · Waiting for controls…” even while the watch was online. [Update both apps](INSTALL.md#update-loxis) to iPhone build **46473** and Wear OS build **60**.
+> **Current Beta 3 builds:** iPhone **46473**, Wear OS **61**. If you already have iPhone build 46473, [update only the watch](INSTALL.md#update-loxis).
+>
+> **Earlier bridge restart hotfix (iPhone 46473 / Wear 60):** Stopping and starting the bridge while Bluetooth stays connected could leave the iPhone on “SysProxy open · Waiting for controls…” even while the watch was online. Controls now reconnect after a restart; Wear 61 retains this fix. If upgrading from before that hotfix, [update both apps](INSTALL.md#update-loxis).
 
 ![Loxis on iPhone showing the Bluetooth bridge, L Drop and watch controls](docs/screens/iphone.webp)
 
@@ -14,12 +16,12 @@ With Wi-Fi and LTE off on the watch, I can still load a web page through my iPho
 
 - A Wear OS watch with initial setup complete, paired with your iPhone in **Settings → Bluetooth**.
 - An iPhone running iOS 16 or later with **SideStore**. [`Loxis.ipa`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis.ipa) includes the watch battery Live Activity, L Drive in Files and **Send to L Drop** in the Share Sheet. Keep all three extensions when installing.
-- Windows, macOS or Linux for first setup with [`Loxis-Watch.zip`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Watch.zip) (`setup-watch.bat` on Windows, or `bash setup-watch.sh` with PowerShell 7.4+ on macOS and Linux).
+- Windows, macOS or Linux for first setup with [`Loxis-Watch.zip`](https://github.com/geclon/Loxis/releases/download/v1.0.0-beta.3/Loxis-Watch.zip) (`setup-watch.bat` on Windows, or `bash setup-watch.sh` with PowerShell 7.4+ on macOS and Linux). The ZIP already contains the signed watch APK; no separate APK download is required for first setup.
 
 ## What's new in Beta 3
 
 - **Battery on both devices.** On supported devices, Apple’s built-in **Batteries** widget on iPhone shows your watch’s charge alongside your iPhone’s. Check either battery from the other device and set charge alerts. A Live Activity shows the watch battery on the iPhone Lock Screen and in Dynamic Island on supported models.
-- **Quieter notifications.** Filter by app or category. Updates to existing iPhone notifications (ANCS) arrive silently. Optional 48-hour history on the watch keeps app names and times.
+- **Quieter notifications.** Filter by app or category. Updates to existing iPhone notifications (ANCS) arrive silently. In Wear 61, swiping a mirrored alert also clears it on iPhone when iOS offers a recognized safe clear action; otherwise the swipe stays on the watch, including native Telegram and call cards. This new clearing behavior passed automated tests; physical-device confirmation is pending. Optional 48-hour history on the watch keeps app names and times.
 - **Transfers and apps.** L Drop can hand off from Bluetooth to Wi-Fi. Use L Drive to manage watch files, apps and APKs. Browse watch files in the Files app or share a file directly from another app.
 - **Music and connection recovery.** The round Wear OS player puts playback and volume controls on your wrist. Local controls and BLE internet reconnect independently, with faster service recovery.
 - **Setup and updates.** The cross-platform installer checks and repairs the Wear OS companion before the first install. Add the [SideStore Source](https://geclon.github.io/Loxis/sidestore.json) for iPhone updates. [See update instructions](INSTALL.md#update-loxis).
