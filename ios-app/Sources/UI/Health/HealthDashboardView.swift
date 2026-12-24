@@ -3,6 +3,14 @@ import SwiftUI
 import Charts
 import Combine
 
+private enum HealthRoute: Hashable {
+    case sleep
+    case allHistory
+    case bodyCompositionHistory
+    case ecgLibrary
+    case ecgPreview(id: String)
+}
+
 @MainActor
 struct HealthDashboardView: View {
     @Environment(\.scenePhase) private var scenePhase
@@ -20,7 +28,6 @@ struct HealthDashboardView: View {
     @State private var failure: String?
     @State private var readInProgress = false
     @State private var needsRead = false
-    @State private var savedSettings = HealthPhoneSync.shared.loadSavedSettingsProposal()
     private let sync = HealthPhoneSync.shared
 
     private var columns: [GridItem] {
@@ -33,7 +40,6 @@ struct HealthDashboardView: View {
                 connection
                 sleep
                 todayActivity
-                measurementSettings
                 vitals
                 actions
                 history
@@ -56,7 +62,33 @@ struct HealthDashboardView: View {
             }
         }
         .sheet(isPresented: $showSettings) {
-            HealthSharingSettings(records: records, dashboard: dashboard, onSettingsSaved: { savedSettings = $0 })
+            HealthSharingSettings(records: records, dashboard: dashboard)
+        }
+        .navigationDestination(for: HealthRoute.self) { route in
+            switch route {
+            case .sleep:
+                if let dashboard, let night = dashboard.latestNight {
+                    HealthSleepDetails(dashboard: dashboard, night: night)
+                } else {
+                    Text("No sleep data recorded yet.")
+                        .foregroundStyle(.secondary)
+                        .navigationTitle("Sleep & Readiness")
+                }
+            case .allHistory:
+                HealthHistory(records: records, kind: nil, onDelete: didDelete)
+            case .bodyCompositionHistory:
+                HealthHistory(records: records, kind: "bia", onDelete: didDelete)
+            case .ecgLibrary:
+                HealthECGLibrary(records: records.filter { $0.kind == "ecg" }, onDelete: didDelete)
+            case .ecgPreview(let id):
+                if let record = records.first(where: { $0.id == id }) {
+                    HealthECGPreviewView(summary: record, onDelete: { didDelete(record.id) })
+                } else {
+                    Text("This recording is no longer available.")
+                        .foregroundStyle(.secondary)
+                        .navigationTitle("ECG Recording")
+                }
+            }
         }
         .overlay(alignment: .bottom) {
             if let status {
@@ -118,9 +150,7 @@ struct HealthDashboardView: View {
 
     @ViewBuilder private var sleep: some View {
         if let dashboard, let night = dashboard.latestNight {
-            NavigationLink {
-                HealthSleepDetails(dashboard: dashboard, night: night)
-            } label: {
+            NavigationLink(value: HealthRoute.sleep) {
                 HStack(spacing: 16) {
                     ZStack {
                         Circle().stroke(Color.indigo.opacity(0.12), lineWidth: 6)
@@ -220,29 +250,6 @@ struct HealthDashboardView: View {
         .overlay(Capsule().strokeBorder(Color.orange.opacity(0.18), lineWidth: 0.75))
     }
 
-    private var measurementSettings: some View {
-        NavigationLink {
-            HealthSettingsEditor(onSave: { savedSettings = $0 })
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "slider.horizontal.3")
-                    .foregroundStyle(.indigo).frame(width: 32, height: 32)
-                    .background(Color.indigo.opacity(0.10), in: Circle())
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Measurement Settings").font(.headline)
-                    Text(savedSettings.dashboardSummary)
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 6)
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            .healthCard()
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-    }
-
     /// The shared confirmation or ECG viewer has already committed the deletion.
     private func didDelete(_ id: String) {
         records.removeAll { $0.id == id }
@@ -295,15 +302,15 @@ struct HealthDashboardView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("History").font(.title3.bold())
             VStack(spacing: 0) {
-                NavigationLink { HealthHistory(records: records, kind: nil, onDelete: didDelete) } label: {
+                NavigationLink(value: HealthRoute.allHistory) {
                     historyRow("All Measurements (\(records.count))", "list.bullet.rectangle")
                 }
                 Divider()
-                NavigationLink { HealthHistory(records: records, kind: "bia", onDelete: didDelete) } label: {
+                NavigationLink(value: HealthRoute.bodyCompositionHistory) {
                     historyRow("Body Composition History", "figure.stand")
                 }
                 Divider()
-                NavigationLink { HealthECGLibrary(records: records.filter { $0.kind == "ecg" }, onDelete: didDelete) } label: {
+                NavigationLink(value: HealthRoute.ecgLibrary) {
                     historyRow("ECG Library", "waveform.path.ecg")
                 }
             }.buttonStyle(.plain).padding(.horizontal)
@@ -601,20 +608,25 @@ private struct HealthSleepDetails: View {
 private struct HealthSharingSettings: View {
     let records: [HealthRecord]
     let dashboard: HealthDashboardSummary?
-    let onSettingsSaved: (HealthSettingsProposal) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var syncEnabled = false
+    @State private var canSync = false
     @State private var pulling = false
+    @State private var lastSync: Date?
     @State private var rawEnabled = false
     @State private var includeSleepStages = false
     @State private var confirmSleepExport = false
     @State private var candidatePeerID: String?
     @State private var busy = false
     @State private var message: String?
+    @State private var settings = HealthPhoneSync.shared.loadSavedSettingsProposal()
+    @State private var sendingSettings = false
+    @State private var settingsStatus: String?
     @State private var eraseConfirmation = false
     @State private var confirmProfile = false
     @State private var editProfile = false
+    @State private var localProfile: HealthUserProfile?
     @State private var importedProfile: HealthUserProfile?
     @State private var editedProfile: HealthUserProfile?
     @State private var profile: HealthUserProfile?
@@ -622,68 +634,96 @@ private struct HealthSharingSettings: View {
     @State private var profilePeerID: String?
     private let sync = HealthPhoneSync.shared
 
+    private var hasInvalidSleepSchedule: Bool {
+        settings.sleep == 1 && settings.start >= 0 && settings.start == settings.end
+    }
+
+    private func settingToggle(_ path: WritableKeyPath<HealthSettingsProposal, Int>, on: Int = 1) -> Binding<Bool> {
+        Binding(get: { settings[keyPath: path] != 0 }, set: { settings[keyPath: path] = $0 ? on : 0 })
+    }
+
     private func updateLink() {
         if let prepared = profilePeerID, prepared != sync.candidatePeerId || !sync.canSync { discardProfile() }
         candidatePeerID = sync.candidatePeerId
         syncEnabled = sync.isEnabled
+        canSync = sync.canSync
         pulling = sync.isSyncing
+        lastSync = sync.lastSync
         rawEnabled = sync.rawExportEnabled
+    }
+
+    private func loadLocalProfile() {
+        Task {
+            let loaded = try? await Task.detached(priority: .userInitiated) {
+                try HealthPhoneSync.shared.localProfile()
+            }.value
+            guard !Task.isCancelled else { return }
+            localProfile = loaded
+        }
+    }
+
+    private func formatSex(_ sex: String) -> String {
+        switch sex {
+        case "male": return "Male"
+        case "female": return "Female"
+        case "other": return "Other"
+        default: return "Not specified"
+        }
+    }
+
+    private var statusColor: Color {
+        if canSync { return .green }
+        if syncEnabled { return .orange }
+        return .gray
+    }
+
+    private var statusText: String {
+        if pulling { return "Syncing…" }
+        if canSync { return "Connected" }
+        if syncEnabled { return "Disconnected" }
+        if candidatePeerID != nil { return "Ready to enable" }
+        return "Not connected"
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                if let message { Text(message).font(.callout).foregroundStyle(.secondary) }
-                Section {
-                    Toggle("Watch Sync", isOn: Binding(get: { syncEnabled }, set: { enabled in
-                        guard sync.setEnabled(enabled, expectedPeerId: enabled ? candidatePeerID : nil) else {
-                            message = "Connect your bonded watch to enable sync."; return
-                        }
-                        updateLink()
-                    })).disabled(!syncEnabled && candidatePeerID == nil)
-                    NavigationLink("Measurement Settings") { HealthSettingsEditor(onSave: onSettingsSaved) }
-                    Toggle("Accept raw PPG", isOn: Binding(get: { rawEnabled }, set: {
-                        sync.rawExportEnabled = $0
-                        updateLink()
-                        if rawEnabled { sync.syncNow() }
-                    })).disabled(!sync.canSync || pulling)
-                } header: { Text("Watch") } footer: {
-                    Text("Enable iPhone sync on the watch too. Raw PPG requires separate recording and sharing permissions there.")
-                }
-                Section("Body profile") {
-                    Button("Edit body profile") { editProfile = true }.disabled(busy)
-                    Button("Import from Apple Health") { importProfile() }.disabled(busy)
-                }
-                Section {
-                    Toggle("Include estimated sleep stages", isOn: $includeSleepStages)
-                    Button("Export to Apple Health") {
-                        if includeSleepStages { confirmSleepExport = true } else { export() }
+                if let message {
+                    Section {
+                        Text(message)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
                     }
-                    .disabled(records.isEmpty || busy)
-                    .confirmationDialog("Export estimated sleep stages?", isPresented: $confirmSleepExport) {
-                        Button("Confirm export") { export() }
-                    }
-                } header: { Text("Apple Health") } footer: {
-                    Text("Only eligible records are exported. Readiness stays on this iPhone.")
                 }
-                Section {
-                    Button("Delete Local Data", role: .destructive) { eraseConfirmation = true }.disabled(busy)
-                } footer: {
-                    Text("Turns off sync and deletes this iPhone’s records and body profile. Watch and Apple Health data stay intact.")
-                }
+                watchConnectionSection
+                automaticMonitoringSection
+                bodyProfileSection
+                appleHealthSection
+                advancedDataSection
             }
             .navigationTitle("Health Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .onAppear { updateLink() }
+        .onAppear {
+            updateLink()
+            loadLocalProfile()
+        }
         .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.didChange)) { _ in updateLink() }
+        .onChange(of: settings) { value in
+            sync.saveSettingsProposal(value)
+            settingsStatus = nil
+        }
         .onChange(of: scenePhase) { phase in
             if phase == .background { discardProfile() }
-            else if phase == .active { updateLink() }
+            else if phase == .active {
+                updateLink()
+                loadLocalProfile()
+            }
         }
         .sheet(isPresented: $editProfile, onDismiss: {
             importedProfile = nil
+            loadLocalProfile()
             guard let edited = editedProfile else { return }
             editedProfile = nil
             guard let peer = sync.candidatePeerId, peer == candidatePeerID, sync.canSync else {
@@ -692,28 +732,38 @@ private struct HealthSharingSettings: View {
             }
             prepareProfile(edited, peer: peer)
         }) {
-            HealthProfileEditor(canShare: sync.canSync, imported: importedProfile) { editedProfile = $0 }
+            HealthProfileEditor(canShare: canSync, imported: importedProfile) { editedProfile = $0 }
         }
         .confirmationDialog("Stop receiving and erase local records?", isPresented: $eraseConfirmation) {
             Button("Stop sync and delete", role: .destructive) {
                 _ = sync.setEnabled(false, expectedPeerId: nil)
                 syncEnabled = false
+                canSync = false
                 rawEnabled = false
                 Task {
-                    do { try await Task.detached { try HealthPhoneSync.shared.erase() }.value; updateLink(); dismiss() }
-                    catch { message = "Local deletion could not be completed. Try again after unlocking the phone." }
+                    do {
+                        try await Task.detached { try HealthPhoneSync.shared.erase() }.value
+                        updateLink()
+                        loadLocalProfile()
+                        dismiss()
+                    } catch {
+                        message = "Local deletion could not be completed. Try again after unlocking the phone."
+                    }
                 }
             }
         }
         .confirmationDialog("Share this profile with your watch?", isPresented: $confirmProfile) {
             Button("Send profile") {
                 guard let profile, let peer = profilePeerID, sync.isEnabled, sync.candidatePeerId == peer else {
-                    discardProfile(); message = "The watch changed or disconnected. Nothing was shared."; return
+                    discardProfile()
+                    message = "The watch changed or disconnected. Nothing was shared."
+                    return
                 }
                 busy = true
                 sync.sendProfile(profile, expectedPeerId: peer) { delivered in
                     Task { @MainActor in
-                        busy = false; discardProfile()
+                        busy = false
+                        discardProfile()
                         message = delivered ? "Profile sent to your watch." : sync.deliveryFailure
                     }
                 }
@@ -721,6 +771,209 @@ private struct HealthSharingSettings: View {
             Button("Cancel", role: .cancel) { discardProfile() }
         } message: { Text(profileDescription) }
         .onChange(of: confirmProfile) { visible in if !visible { discardProfile() } }
+    }
+
+    private var watchConnectionSection: some View {
+        Section {
+            Toggle("Watch Sync", isOn: Binding(get: { syncEnabled }, set: { enabled in
+                guard sync.setEnabled(enabled, expectedPeerId: enabled ? candidatePeerID : nil) else {
+                    message = "Connect your bonded watch to enable sync."
+                    return
+                }
+                updateLink()
+            }))
+            .disabled(!syncEnabled && candidatePeerID == nil)
+            LabeledContent("Status") {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 8, height: 8)
+                    Text(statusText)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let lastSync, canSync {
+                LabeledContent("Last Sync") {
+                    Text(lastSync, style: .time)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Button {
+                sync.syncNow { ok in
+                    Task { @MainActor in
+                        updateLink()
+                        if !ok && sync.canSync {
+                            message = "Sync failed. Check iPhone sync on the watch and try again."
+                        }
+                    }
+                }
+            } label: {
+                HStack {
+                    Text(pulling ? "Syncing…" : "Sync Now")
+                    Spacer()
+                    if pulling { ProgressView().controlSize(.small) }
+                }
+            }
+            .disabled(!canSync || pulling)
+        } header: {
+            Text("Watch Connection")
+        } footer: {
+            Text("Enable iPhone sync on your watch too so measurements transfer automatically.")
+        }
+    }
+
+    private var automaticMonitoringSection: some View {
+        Section {
+            Picker("Heart Rate", selection: $settings.hr) {
+                Text("Every 10 mins while still").tag("EVERY_10_MIN_STILL")
+                Text("Continuously").tag("CONTINUOUS")
+                Text("Manual only").tag("MANUAL_ONLY")
+            }
+            if settings.hr == "CONTINUOUS" {
+                Toggle("High resting alert", isOn: settingToggle(\.high, on: 120))
+                if settings.high > 0 {
+                    Stepper("High alert: \(settings.high) bpm", value: $settings.high, in: 100...200)
+                }
+                Toggle("Low resting alert", isOn: settingToggle(\.low, on: 40))
+                if settings.low > 0 {
+                    Stepper("Low alert: \(settings.low) bpm", value: $settings.low, in: 30...60)
+                }
+            }
+            Picker("Stress", selection: $settings.stress) {
+                Text("Continuously").tag("CONTINUOUS")
+                Text("Manual only").tag("MANUAL_ONLY")
+            }
+            Toggle("Sleep Tracking", isOn: settingToggle(\.sleep))
+            if settings.sleep == 1 {
+                Picker("Sleep Schedule", selection: Binding(
+                    get: { settings.start >= 0 ? "custom" : "auto" },
+                    set: { mode in
+                        if mode == "custom" {
+                            if settings.start < 0 { settings.start = 23 }
+                            if settings.end < 0 { settings.end = 7 }
+                        } else {
+                            settings.start = -1
+                            settings.end = -1
+                        }
+                    }
+                )) {
+                    Text("Automatic").tag("auto")
+                    Text("Custom Schedule").tag("custom")
+                }
+                if settings.start >= 0 {
+                    Stepper("From \(settings.start):00", value: $settings.start, in: 0...23)
+                    Stepper("Until \(settings.end):00", value: $settings.end, in: 0...23)
+                }
+                Toggle("Blood oxygen during sleep", isOn: settingToggle(\.oxygen))
+                Toggle("Skin temperature during sleep", isOn: settingToggle(\.temperature))
+            }
+            Button { applySettingsToWatch() } label: {
+                HStack {
+                    Text(sendingSettings ? "Applying to Watch…" : "Apply to Watch")
+                    Spacer()
+                    if sendingSettings { ProgressView().controlSize(.small) }
+                }
+            }
+            .disabled(!canSync || sendingSettings || hasInvalidSleepSchedule)
+            if hasInvalidSleepSchedule {
+                Text("Sleep schedule start and end hours must be different.")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            } else if !canSync {
+                Text("Saved on iPhone — connect watch to apply.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else if let settingsStatus {
+                Text(settingsStatus)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Button("Reset to Samsung Health Defaults") {
+                settings = HealthSettingsProposal()
+            }
+        } header: {
+            Text("Automatic Monitoring")
+        } footer: {
+            Text("Changes save on this iPhone right away. Applying sends all monitoring preferences above to your watch.")
+        }
+    }
+
+    private var bodyProfileSection: some View {
+        Section {
+            if let localProfile {
+                LabeledContent("Current Profile") {
+                    Text("\(localProfile.heightCm.formatted(.number.precision(.fractionLength(0...1)))) cm · \(localProfile.weightKg.formatted(.number.precision(.fractionLength(0...1)))) kg · Age \(localProfile.age) · \(formatSex(localProfile.sex))")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                }
+            } else {
+                LabeledContent("Current Profile", value: "Not set")
+            }
+            Button("Edit Body Profile") { editProfile = true }.disabled(busy)
+            Button("Import from Apple Health") { importProfile() }.disabled(busy)
+        } header: {
+            Text("Body Profile")
+        } footer: {
+            Text("Used on your watch for Body Composition estimates.")
+        }
+    }
+
+    private var appleHealthSection: some View {
+        Section {
+            Toggle("Include estimated sleep stages", isOn: $includeSleepStages)
+            Button("Export to Apple Health") {
+                if includeSleepStages { confirmSleepExport = true } else { export() }
+            }
+            .disabled(records.isEmpty || busy)
+            .confirmationDialog("Export estimated sleep stages?", isPresented: $confirmSleepExport) {
+                Button("Confirm export") { export() }
+            }
+        } header: {
+            Text("Apple Health")
+        } footer: {
+            Text("Only eligible records are exported. Readiness stays on this iPhone.")
+        }
+    }
+
+    private var advancedDataSection: some View {
+        Section {
+            Toggle("Accept raw PPG", isOn: Binding(get: { rawEnabled }, set: {
+                sync.rawExportEnabled = $0
+                updateLink()
+                if rawEnabled { sync.syncNow() }
+            }))
+            .disabled(!canSync || pulling)
+            Button("Delete Local Data", role: .destructive) { eraseConfirmation = true }.disabled(busy)
+        } header: {
+            Text("Advanced & Data")
+        } footer: {
+            Text("Raw PPG requires separate recording and sharing permissions on the watch. Deleting turns off sync and erases this iPhone’s records and body profile without changing watch or Apple Health data.")
+        }
+    }
+
+    private func applySettingsToWatch() {
+        guard let peer = sync.candidatePeerId, sync.canSync else {
+            updateLink()
+            return
+        }
+        sendingSettings = true
+        settingsStatus = nil
+        var selection = settings
+        if selection.hr != "CONTINUOUS" {
+            selection.high = 0
+            selection.low = 0
+        }
+        if selection.sleep == 0 {
+            selection.start = -1
+            selection.end = -1
+        }
+        sync.proposeSettings(selection, expectedPeerId: peer) { delivered in
+            Task { @MainActor in
+                sendingSettings = false
+                settingsStatus = delivered ? "Settings sent to your watch." : sync.deliveryFailure
+            }
+        }
     }
 
     private func export() {
@@ -735,18 +988,23 @@ private struct HealthSharingSettings: View {
                 try await health.requestExportAuthorization(for: snapshot, sleepWindows: stages, includeSleepStages: sleepConsent)
                 let result = try await health.export(records: snapshot, sleepWindows: stages, includeSleepStages: sleepConsent)
                 message = "\(result.submitted) submitted to Apple Health; \(result.skipped) skipped. Previously exported records are not duplicated."
-            } catch { message = "Apple Health export was not completed. Check Health permissions and whether this signed app has HealthKit access." }
+            } catch {
+                message = "Apple Health export was not completed. Check Health permissions and whether this signed app has HealthKit access."
+            }
         }
     }
 
     private func discardProfile() {
-        confirmProfile = false; profile = nil; profileDescription = ""; profilePeerID = nil
+        confirmProfile = false
+        profile = nil
+        profileDescription = ""
+        profilePeerID = nil
     }
 
     private func prepareProfile(_ value: HealthUserProfile, peer: String) {
         profilePeerID = peer
         profile = value
-        profileDescription = "Connected watch\n\(value.heightCm.formatted()) cm · \(value.weightKg.formatted()) kg · \(value.sex) · Age \(value.age)"
+        profileDescription = "Connected watch\n\(value.heightCm.formatted()) cm · \(value.weightKg.formatted()) kg · \(formatSex(value.sex)) · Age \(value.age)"
         confirmProfile = true
     }
 
@@ -759,7 +1017,8 @@ private struct HealthSharingSettings: View {
                 try await health.requestProfileAuthorization()
                 let p = try await health.readProfile()
                 guard let h = p.heightCm, let w = p.weightKg, let age = p.age, let sex = p.sex else {
-                    message = "A complete profile is unavailable. Nothing was shared."; return
+                    message = "A complete profile is unavailable. Nothing was shared."
+                    return
                 }
                 guard scenePhase != .background else { return }
                 let value = HealthUserProfile(heightCm: h, weightKg: w, sex: sex, age: age)
@@ -769,101 +1028,10 @@ private struct HealthSharingSettings: View {
                 }
                 importedProfile = value
                 editProfile = true
-            } catch { message = "Profile access is unavailable. Nothing was shared." }
-        }
-    }
-}
-
-@MainActor
-private struct HealthSettingsEditor: View {
-    let onSave: (HealthSettingsProposal) -> Void
-    @State private var settings = HealthPhoneSync.shared.loadSavedSettingsProposal()
-    @State private var peer: String?
-    @State private var sending = false
-    @State private var status: String?
-
-    private func toggle(_ path: WritableKeyPath<HealthSettingsProposal, Int>, on: Int = 1) -> Binding<Bool> {
-        Binding(get: { settings[keyPath:path] != 0 }, set: { settings[keyPath:path] = $0 ? on : 0 })
-    }
-
-    var body: some View {
-        Form {
-            Section {
-                Picker("Heart rate", selection: $settings.hr) {
-                    Text("Continuously").tag("CONTINUOUS")
-                    Text("Every 10 mins while still").tag("EVERY_10_MIN_STILL")
-                    Text("Manual only").tag("MANUAL_ONLY")
-                }
-                if settings.hr == "CONTINUOUS" {
-                    Toggle("High resting alert", isOn: toggle(\.high, on:120))
-                    if settings.high > 0 { Stepper("\(settings.high) bpm", value: $settings.high, in: 100...200) }
-                    Toggle("Low resting alert", isOn: toggle(\.low, on:40))
-                    if settings.low > 0 { Stepper("\(settings.low) bpm", value: $settings.low, in: 30...60) }
-                }
-                Picker("Stress", selection: $settings.stress) {
-                    Text("Continuously").tag("CONTINUOUS")
-                    Text("Manual only").tag("MANUAL_ONLY")
-                }
-            } footer: {
-                Text("Sending replaces the watch’s measurement settings with all choices shown here.")
+            } catch {
+                message = "Profile access is unavailable. Nothing was shared."
             }
-            Section("Sleep") {
-                Toggle("Sleep tracking", isOn: toggle(\.sleep))
-                if settings.sleep == 1 {
-                    Toggle("Custom schedule", isOn: Binding(get: { settings.start >= 0 }, set: {
-                        settings.start = $0 ? 23 : -1
-                        settings.end = $0 ? 7 : -1
-                    }))
-                    if settings.start >= 0 {
-                        Stepper("From \(settings.start):00", value: $settings.start, in: 0...23)
-                        Stepper("Until \(settings.end):00", value: $settings.end, in: 0...23)
-                    }
-                    Toggle("Blood oxygen", isOn: toggle(\.oxygen))
-                    Toggle("Skin temperature", isOn: toggle(\.temperature))
-                }
-            }
-            Button("Save & Sync to Watch") {
-                guard let peer, HealthPhoneSync.shared.candidatePeerId == peer, HealthPhoneSync.shared.canSync else {
-                    refreshPeer(); return
-                }
-                sending = true
-                var selection = settings
-                if selection.hr != "CONTINUOUS" { selection.high = 0; selection.low = 0 }
-                if selection.sleep == 0 { selection.start = -1; selection.end = -1 }
-                HealthPhoneSync.shared.proposeSettings(selection, expectedPeerId: peer) { delivered in
-                    Task { @MainActor in
-                        sending = false
-                        status = delivered ? "Settings sent to your watch." : HealthPhoneSync.shared.deliveryFailure
-                    }
-                }
-            }
-            .disabled(peer == nil || sending || (settings.sleep == 1 && settings.start >= 0 && settings.start == settings.end))
-            if peer == nil {
-                Text("Saved on iPhone — connect watch to apply").font(.footnote).foregroundStyle(.secondary)
-            } else if let status { Text(status) }
-            Button("Reset to Samsung Health Defaults") { settings = HealthSettingsProposal() }
         }
-        .navigationTitle("Measurement Settings")
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear { refreshPeer() }
-        .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.didChange)) { _ in refreshPeer() }
-        .onChange(of: settings) { value in
-            HealthPhoneSync.shared.saveSettingsProposal(value)
-            onSave(value)
-            status = nil
-        }
-    }
-
-    private func refreshPeer() {
-        peer = HealthPhoneSync.shared.canSync ? HealthPhoneSync.shared.candidatePeerId : nil
-    }
-}
-
-private extension HealthSettingsProposal {
-    var dashboardSummary: String {
-        let heart = hr == "EVERY_10_MIN_STILL" ? "Every 10 min still" : (hr == "CONTINUOUS" ? "Continuous" : "Manual")
-        let stressMode = stress == "CONTINUOUS" ? "Continuous" : "Manual"
-        return "HR: \(heart) · Stress: \(stressMode) · Sleep: \(sleep == 1 ? "On" : "Off")"
     }
 }
 
@@ -879,6 +1047,7 @@ private struct HealthProfileEditor: View {
     @State private var sex = ""
     @State private var failed = false
     @State private var loaded = false
+    @State private var saving = false
 
     var body: some View {
         NavigationStack {
@@ -896,32 +1065,52 @@ private struct HealthProfileEditor: View {
                 Section {
                     Button("Save on iPhone") { save(send: false) }
                     Button("Save and send to watch…") { save(send: true) }.disabled(!canShare)
-                }.disabled(sex.isEmpty || !loaded)
+                }.disabled(sex.isEmpty || !loaded || saving)
                 if failed { Text("Profile storage unavailable. Unlock the phone and retry.") }
             }
             .navigationTitle("Body profile")
             .toolbar { Button("Cancel") { dismiss() } }
             .task {
                 do {
-                    if let p = try imported ?? HealthPhoneSync.shared.localProfile() {
+                    let p: HealthUserProfile?
+                    if let imported {
+                        p = imported
+                    } else {
+                        p = try await Task.detached(priority: .userInitiated) {
+                            try HealthPhoneSync.shared.localProfile()
+                        }.value
+                    }
+                    guard !Task.isCancelled else { return }
+                    if let p {
                         height = p.heightCm
                         weight = p.weightKg
                         age = p.age
                         sex = p.sex
                     }
                     loaded = true
-                } catch { failed = true }
+                } catch {
+                    if !Task.isCancelled { failed = true }
+                }
             }
         }
     }
 
     private func save(send: Bool) {
         let value = HealthUserProfile(heightCm: height, weightKg: (weight * 10).rounded()/10, sex: sex, age: age)
-        do {
-            try HealthPhoneSync.shared.saveProfile(value)
-            dismiss()
-            if send { share(value) }
-        } catch { failed = true }
+        saving = true
+        failed = false
+        Task {
+            defer { saving = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try HealthPhoneSync.shared.saveProfile(value)
+                }.value
+                dismiss()
+                if send { share(value) }
+            } catch {
+                failed = true
+            }
+        }
     }
 }
 
@@ -976,9 +1165,7 @@ private struct HealthECGLibrary: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(records) { record in
-                NavigationLink {
-                    HealthECGPreviewView(summary: record, onDelete: { onDelete(record.id) })
-                } label: {
+                NavigationLink(value: HealthRoute.ecgPreview(id: record.id)) {
                     HStack(spacing: 12) {
                         Image(systemName: "waveform.path.ecg").foregroundStyle(.pink)
                         VStack(alignment: .leading, spacing: 4) {

@@ -63,7 +63,7 @@ internal fun measureAccent(key: String): Color = when (key) {
 internal fun measureGuide(key: String): MeasureGuide = when (key) {
     "heartRate" -> MeasureGuide(
         shortTitle = "Heart rate",
-        subtitle = "20 s optical pulse check",
+        subtitle = "Spot pulse check",
         steps = listOf(
             "1. Wear watch snug above wrist bone",
             "2. Sit calmly and keep wrist still"

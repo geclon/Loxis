@@ -135,19 +135,20 @@ struct ContentView: View {
 
             NavigationStack {
                 HealthDashboardView()
+                    .background { groupedBackdrop }
                     .navigationTitle(WorkspaceTab.health.title)
                     .navigationBarTitleDisplayMode(.inline)
-            }
-            .privacySensitive()
-            .overlay {
-                if scenePhase == .background {
-                    ZStack {
-                        Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
-                        Label("Health records hidden", systemImage: "lock.fill")
-                            .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    .privacySensitive()
+                    .overlay {
+                        if scenePhase == .background {
+                            ZStack {
+                                Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+                                Label("Health records hidden", systemImage: "lock.fill")
+                                    .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                            }
+                            .allowsHitTesting(false)
+                        }
                     }
-                    .allowsHitTesting(false)
-                }
             }
             .background { tabIconMotion(.health) }
             .tabItem { tabLabel(.health) }

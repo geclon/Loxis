@@ -196,6 +196,37 @@ private enum HealthVitalFormat {
     }
 }
 
+/// Display-only relative HRV scale; no absolute RMSSD cutoff or score is sent to HealthKit.
+private enum VitalStressEstimate {
+    static func score(for record: HealthRecord) -> Int? {
+        let values = record.values
+        guard let rmssd = values["rmssdMs"], rmssd.isFinite, rmssd > 0,
+              let sessions = values["baselineSessions"], sessions.isFinite, sessions >= 7,
+              let delta = values["variabilityRelativePercent"], delta.isFinite, delta > -100 else { return nil }
+        // The watch supplies 100 * (current RMSSD / prior median - 1).
+        let ratio = 1 + delta / 100
+        return 5 * Int((20 / (1 + ratio)).rounded())
+    }
+
+    static func caption(for record: HealthRecord) -> String {
+        if let score = score(for: record) {
+            let band: String
+            switch score {
+            case 0...20: band = "Relaxed"
+            case 21...40: band = "Low"
+            case 41...60: band = "Moderate"
+            default: band = "High"
+            }
+            return "\(band) · HRV estimate"
+        }
+        guard let rmssd = record.values["rmssdMs"], rmssd.isFinite, rmssd > 0 else { return "No valid RMSSD" }
+        if let count = record.values["baselineSessions"], (0..<7).contains(count) {
+            return "Baseline: \(Int(count))/7 sessions"
+        }
+        return "No personal baseline"
+    }
+}
+
 /// Display-ready reading for one vital tile or sheet hero.
 struct HealthVitalSnapshot {
     let valueText: String
@@ -232,7 +263,7 @@ struct HealthVitalSnapshot {
                 unitText = "today"
             }
             let detail = kind == "calories" && HealthVitalCatalog.caloriesIncludeBmr(in: records, now: now, calendar: calendar)
-                ? "Total burn, including rest" : nil
+                ? "Incl. resting BMR" : nil
             return HealthVitalSnapshot(valueText: valueText, unitText: unitText, secondaryText: detail, date: total.lastDate)
         }
         guard let record = HealthVitalCatalog.latestRecord(for: kind, in: records) else {
@@ -257,8 +288,7 @@ struct HealthVitalSnapshot {
             if let rmssd = values["rmssdMs"] { return HealthVitalFormat.joined(rmssd, "ms", fraction: 0...0) }
             return values["sdnnMs"].map { HealthVitalFormat.joined($0, "ms", fraction: 0...0) }
         case "stress":
-            if let delta = values["variabilityRelativePercent"] { return HealthVitalFormat.joined(delta, "%", fraction: 0...0) }
-            return values["rmssdMs"].map { HealthVitalFormat.joined($0, "ms", fraction: 0...0) }
+            return VitalStressEstimate.score(for: record).map { "≈\($0)/100" } ?? "No estimate"
         case "skinTemp": return values["celsius"].map { HealthVitalFormat.joined($0, "°C") }
         case "ecg": return values["durationSec"].map { HealthVitalFormat.joined($0, "s", fraction: 0...0) }
         case "breathing": return values["durationSec"].map { HealthVitalFormat.breath(seconds: $0) }
@@ -273,6 +303,7 @@ struct HealthVitalSnapshot {
 
     static func secondaryText(for kind: String, in record: HealthRecord) -> String? {
         switch kind {
+        case "stress": return VitalStressEstimate.caption(for: record)
         case "bia":
             return record.values["skeletalMuscleMassKg"].map { "\(HealthVitalFormat.joined($0, "kg")) muscle" }
         case "ecg":
@@ -357,13 +388,30 @@ struct HealthVitalSelection: Identifiable, Equatable {
 struct VitalTileDropDelegate: DropDelegate {
     let targetKind: String
     let order: Binding<[String]>
-    let draggingKind: Binding<String?>
+    // The source is part of this drag, not view state. Canceled drags have nothing to clear.
+    static let dragTypes = HealthVitalCatalog.allKinds.reduce(into: [String: UTType]()) { types, kind in
+        types[kind] = UTType(mimeType: "application/x-loxis-vital-\(kind.lowercased())", conformingTo: .data)
+    }
+
+    static func provider(for kind: String) -> NSItemProvider {
+        let item = NSItemProvider()
+        if let type = dragTypes[kind] {
+            item.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .ownProcess) { complete in
+                complete(Data(), nil)
+                return nil
+            }
+        }
+        return item
+    }
+
     let onReorder: () -> Void
     let reduceMotion: Bool
 
     func dropEntered(info: DropInfo) {
-        guard let source = draggingKind.wrappedValue, source != targetKind else { return }
-        guard let from = order.wrappedValue.firstIndex(of: source),
+        guard let from = order.wrappedValue.firstIndex(where: { kind in
+                  guard let type = Self.dragTypes[kind] else { return false }
+                  return info.hasItemsConforming(to: [type])
+              }),
               let to = order.wrappedValue.firstIndex(of: targetKind),
               from != to else { return }
         let animation: Animation? = reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.82)
@@ -373,16 +421,12 @@ struct VitalTileDropDelegate: DropDelegate {
         onReorder()
     }
 
-    func dropExited(info: DropInfo) {}
-
     func dropUpdated(info: DropInfo) -> DropProposal? {
         DropProposal(operation: .move)
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        draggingKind.wrappedValue = nil
-        onReorder()
-        return true
+        true // The hover move already persisted the order.
     }
 }
 
@@ -393,7 +437,6 @@ private struct VitalTilePressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
-            .opacity(configuration.isPressed ? 0.92 : 1)
             .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.8), value: configuration.isPressed)
     }
 }
@@ -415,7 +458,7 @@ struct HealthVitalsGridView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var order: [String] = HealthVitalCatalog.loadOrder()
     @State private var isEditing = false
-    @State private var draggingKind: String? = nil
+    @State private var jiggle = false
     @State private var showAddSheet = false
     @State private var selectedVital: HealthVitalSelection? = nil
 
@@ -502,26 +545,30 @@ struct HealthVitalsGridView: View {
 
     @ViewBuilder
     private func tile(for kind: String) -> some View {
-        if isEditing {
-            ZStack(alignment: .topTrailing) {
-                tileContent(for: kind, editing: true)
-                    .onDrag {
-                        draggingKind = kind
-                        return NSItemProvider(object: kind as NSString)
-                    }
-                removeButton(for: kind)
+        Group {
+            if isEditing {
+                ZStack(alignment: .topTrailing) {
+                    tileContent(for: kind, editing: true)
+                        .rotationEffect(.degrees(jiggle ? 0.8 : -0.8))
+                    removeButton(for: kind)
+                }
+            } else {
+                Button {
+                    selectedVital = HealthVitalSelection(kind: kind)
+                } label: {
+                    tileContent(for: kind, editing: false)
+                }
+                .buttonStyle(VitalTilePressStyle(reduceMotion: reduceMotion))
             }
-            .onDrop(of: [.text], delegate: VitalTileDropDelegate(
-                targetKind: kind, order: $order, draggingKind: $draggingKind,
-                onReorder: persistOrder, reduceMotion: reduceMotion
-            ))
-        } else {
-            Button { selectedVital = HealthVitalSelection(kind: kind) } label: {
-                tileContent(for: kind, editing: false)
-            }
-            .buttonStyle(VitalTilePressStyle(reduceMotion: reduceMotion))
-            .contextMenu { contextMenu(for: kind) }
         }
+        .onDrag { VitalTileDropDelegate.provider(for: kind) }
+        .onDrop(of: Array(VitalTileDropDelegate.dragTypes.values), delegate: VitalTileDropDelegate(
+            targetKind: kind,
+            order: $order,
+            onReorder: persistOrder,
+            reduceMotion: reduceMotion
+        ))
+        .contextMenu { contextMenu(for: kind) }
     }
 
     private func tileContent(for kind: String, editing: Bool) -> some View {
@@ -537,10 +584,7 @@ struct HealthVitalsGridView: View {
                 }
                 .frame(width: 30, height: 30)
                 Spacer()
-                if editing {
-                    Image(systemName: "line.3.horizontal").font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary).padding(.trailing, 24).accessibilityHidden(true)
-                } else {
+                if !editing {
                     Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
                 }
             }
@@ -626,7 +670,14 @@ struct HealthVitalsGridView: View {
     // MARK: Order mutations (each persists immediately)
 
     private func setEditing(_ editing: Bool) {
-        withAnimation(motion) { isEditing = editing; draggingKind = nil }
+        withAnimation(motion) {
+            isEditing = editing
+        }
+        if editing, !reduceMotion {
+            withAnimation(.easeInOut(duration: 0.16).repeatForever(autoreverses: true)) { jiggle = true }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) { jiggle = false }
+        }
     }
 
     private func persistOrder() {
@@ -699,6 +750,10 @@ struct HealthVitalDetailSheet: View {
                         }
                     }
                     breakdownSection
+                    if kind == "stress" {
+                        Text("This HRV estimate compares your RMSSD with your median from at least 7 prior sessions in the last 14 days. At your median the score is 50; higher variability gives a lower score. The scale is 100 ÷ (1 + RMSSD / median), rounded to the nearest 5. It does not measure emotional stress and is not a validated medical score.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     recentSection
                 }
                 .padding(.horizontal, 20)
@@ -848,8 +903,14 @@ struct HealthVitalDetailSheet: View {
                     ForEach(Array(recent.enumerated()), id: \.element.id) { index, record in
                         if index > 0 { Divider() }
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text(HealthVitalSnapshot.valueText(for: kind, in: record) ?? "—")
-                                .font(.body.weight(.medium)).monospacedDigit()
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(HealthVitalSnapshot.valueText(for: kind, in: record) ?? "—")
+                                    .font(.body.weight(.medium)).monospacedDigit()
+                                if kind == "stress", let rmssd = record.values["rmssdMs"] {
+                                    Text("RMSSD \(HealthVitalFormat.joined(rmssd, "ms"))")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                             Spacer(minLength: 12)
                             Text(record.vitalDate.formatted(date: .abbreviated, time: .shortened))
                                 .font(.caption).foregroundStyle(.secondary)

@@ -58,4 +58,30 @@ class HealthModesTest {
         alerts.motion(602_500,false)
         assertFalse(alerts.check(603_000,130))
     }
+
+    @Test fun wristMotionAllowsSeatedMicroMovementAndRejectsActiveMovement() {
+        val seated = WristMotion()
+        val samples = listOf(0.3f, -0.3f, 0.25f, -0.25f, 0.35f, -0.35f, 0.2f, -0.2f, 0.3f, -0.3f, 0.15f, -0.15f)
+        samples.forEach { dx -> seated.add(listOf(dx, 0.1f, 9.81f).map { SensorValue(floatValue = it) }) }
+        assertTrue(seated.still())
+        val walking = WristMotion()
+        repeat(12) { idx -> walking.add(listOf(if (idx % 2 == 0) 1.5f else -1.5f, 0f, 9.81f).map { SensorValue(floatValue = it) }) }
+        assertFalse(walking.still())
+    }
+    @Test fun target30RequestsSeparateLegacyGrantsEvenOnApi36() {
+        val body = "android.permission.BODY_SENSORS"
+        val background = "android.permission.BODY_SENSORS_BACKGROUND"
+        fun next(sdk: Int, target: Int, vararg granted: String) =
+            com.gw7.netbridge.health.ipc.HealthPermissions.nextHeartGrant(sdk, target) { it in granted }
+        for (sdk in 34..36) {
+            assertEquals(body, next(sdk,30))
+            assertEquals(background, next(sdk,30,body))
+            assertNull(next(sdk,30,body,background))
+            assertEquals(body, next(sdk,30,background))
+        }
+        assertNull(next(32,30,body))
+        val granular = "android.permission.health.READ_HEART_RATE"
+        assertEquals(granular, next(36,36,body,background))
+        assertEquals("android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND", next(36,36,granular))
+    }
 }

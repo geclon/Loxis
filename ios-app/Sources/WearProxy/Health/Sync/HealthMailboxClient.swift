@@ -26,7 +26,7 @@ final class HealthMailboxClient {
     private var outstanding: Callback?
     private var late: Callback?
     private var timeout: DispatchWorkItem?
-    private func arm(_ callback: Callback?) {
+    private func arm(_ callback: Callback?, timeoutSeconds: TimeInterval = 30) {
         outstanding = callback
         timeout?.cancel()
         let expected = UUID()
@@ -36,7 +36,7 @@ final class HealthMailboxClient {
             self.fail("Health sync timed out. Reconnect the watch and try again.")
         }
         timeout = task
-        manager?.bleQueue.asyncAfter(deadline: .now()+30, execute: task)
+        manager?.bleQueue.asyncAfter(deadline: .now() + timeoutSeconds, execute: task)
     }
     private func quarantineOutstanding() {
         guard let outstanding else { return }
@@ -80,11 +80,14 @@ final class HealthMailboxClient {
               }) == true else { return nil }
         return c
     }
-    private enum Phase {case idle,confirming,discoveringService,discovering,rewinding,reading,advancing,saving,acknowledging}
+    private enum Phase {case idle,confirming,discoveringService,discovering,rewinding,reading,advancing,saving,paused,acknowledging}
     private var phase=Phase.idle, token=UUID(), cursor=HealthReadCursor()
     private var authorization:UUID?
     private var pulling = false
     private var repeatPull = false
+    private var pullDeferred = false
+    private var commandActive = false
+    private var commandSafetyTimer: DispatchWorkItem?
     private var completions: [(Bool) -> Void] = []
     private var confirmation:(Data,(Bool)->Void)?
     private var queuedProof: (Data, (Bool) -> Void)?
@@ -92,6 +95,32 @@ final class HealthMailboxClient {
     private var resume: Next = .rewind
     private var streaming = true
     private var skipped = false
+
+    /// Briefly yield background record pulls while an interactive Health command
+    /// (authorize → FeatureChannel chunks → confirm) uses the shared BLE link.
+    func beginCommand() {
+        commandActive = true
+        commandSafetyTimer?.cancel()
+        let task = DispatchWorkItem { [weak self] in
+            self?.endCommand()
+        }
+        commandSafetyTimer = task
+        manager?.bleQueue.asyncAfter(deadline: .now() + 8, execute: task)
+    }
+
+    func endCommand() {
+        commandSafetyTimer?.cancel()
+        commandSafetyTimer = nil
+        guard commandActive else { return }
+        commandActive = false
+        if phase == .paused, let p = watch, let c = ch, pulling, valid(p) {
+            perform(resume, p, c)
+        } else if phase == .idle, pulling, pullDeferred,
+                  let p = manager?.connector.watchPeripheral, p !== stalled, valid(p) {
+            pullDeferred = false
+            begin(p)
+        }
+    }
 
     // Serialize the encrypted proof with ATT operations. Keep the exact next
     // operation and cursor across both preflight and confirmation.
@@ -104,8 +133,28 @@ final class HealthMailboxClient {
         if let (proof, _) = confirmation {
             resume = next
             phase = .confirming
-            arm(.write)
+            arm(.write, timeoutSeconds: 10)
             p.writeValue(proof, for:c, type:.withResponse)
+            return
+        }
+        if commandActive, case .waitForSave = next {
+            phase = .saving
+            arm(nil)
+            return
+        }
+        if commandActive {
+            switch next {
+            case .empty:
+                if !repeatPull {
+                    finish(success: !skipped)
+                    return
+                }
+            default:
+                break
+            }
+            resume = next
+            phase = .paused
+            arm(nil, timeoutSeconds: 10)
             return
         }
         switch next {
@@ -165,9 +214,11 @@ final class HealthMailboxClient {
                 return
             }
             queuedProof = (proof,done)
-            // Disk I/O isn't an outstanding ATT operation. Use that idle interval
-            // for the proof; the durable receipt remains ordered after the save.
-            if phase == .saving, let c = ch { perform(.waitForSave,p,c) }
+            // Disk I/O or paused pull isn't an outstanding ATT operation. Use that idle interval
+            // for the proof; the durable receipt/read remains ordered after it.
+            if (phase == .saving || phase == .paused), let c = ch {
+                perform(phase == .paused ? resume : .waitForSave, p, c)
+            }
             return
         }
         confirmation = (proof,done)
@@ -228,6 +279,10 @@ final class HealthMailboxClient {
             HealthPhoneSync.shared.pullFinished(authorization, success: success)
         }
         pulling = false
+        pullDeferred = false
+        commandActive = false
+        commandSafetyTimer?.cancel()
+        commandSafetyTimer = nil
         saveID = nil
         repeatPull = false
         timeout?.cancel()
@@ -270,7 +325,10 @@ final class HealthMailboxClient {
             // A new commit can race an outstanding empty read.
             repeatPull = true
         }
-        if phase == .idle { begin(p) }
+        if phase == .idle {
+            if commandActive { pullDeferred = true }
+            else { begin(p) }
+        }
         return true
     }
     func discovered(_ p:CBPeripheral,_ s:CBService,_ error:Swift.Error?) {
@@ -304,10 +362,20 @@ final class HealthMailboxClient {
                 }
                 return
             }
+            let proofKind = confirmation?.0.first
             let done = confirmation?.1
             confirmation = nil
             let ok = valid(p)
-            if ok && pulling { perform(resume,p,c) }
+            if ok && pulling {
+                if proofKind == 5 && commandActive && queuedProof == nil {
+                    // Preflight succeeded for an interactive command; let FeatureChannel
+                    // send its frame before resuming background pull reads.
+                    phase = .paused
+                    arm(nil, timeoutSeconds: 10)
+                } else {
+                    perform(resume, p, c)
+                }
+            }
             else if ok { finish(success: true) }
             else { clear() }
             done?(ok)

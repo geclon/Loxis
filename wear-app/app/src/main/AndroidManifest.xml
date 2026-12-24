@@ -87,6 +87,7 @@
         <service android:name=".health.measure.SweatLossService" android:exported="false" android:foregroundServiceType="health" />
         <service android:name=".health.background.OvernightService" android:exported="false"
             android:foregroundServiceType="health" />
+        <service android:name=".health.background.StillHeartService" android:exported="false" android:foregroundServiceType="health" />
         <service android:name=".health.background.HealthRegistrationJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <receiver android:name=".health.background.HealthBootReceiver" android:exported="false">

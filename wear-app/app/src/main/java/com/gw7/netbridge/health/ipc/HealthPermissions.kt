@@ -25,6 +25,18 @@ object HealthPermissions {
             else -> emptySet()
         }
     }
+    /** Request foreground and background in separate interactions. A restricted grant
+     * missing from the system settings page must remain unavailable. */
+    internal fun nextHeartGrant(sdk: Int, target: Int, granted: (String) -> Boolean): String? {
+        val foreground = requiredFor(HealthTrackers.HEART_RATE_CONTINUOUS, sdk, target, SensorSource.WEAR).single()
+        if (!granted(foreground)) return foreground
+        return if (sdk >= 33) background(sdk, target).takeUnless(granted) else null
+    }
+    internal fun nextHeartGrant(context: Context) =
+        nextHeartGrant(Build.VERSION.SDK_INT, context.applicationInfo.targetSdkVersion) {
+            context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+        }
+
     fun backgroundAllowedFor(context: Context, tracker: String, source: SensorSource): Boolean {
         val required = requiredFor(context, tracker, source)
         if (required.any { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) return false

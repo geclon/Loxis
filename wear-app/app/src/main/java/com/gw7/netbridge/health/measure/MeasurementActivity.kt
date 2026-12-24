@@ -104,6 +104,7 @@ class MeasurementActivity : ComponentActivity() {
     private fun applyRemoteLaunch() {
         val key = remoteLaunchKey ?: return
         remoteLaunchKey = null
+        HealthWatchSync.dismissRemoteNotification(this)
         val target = Measure.entries.firstOrNull { it.key == key } ?: return
         choice = target
         message = null
@@ -143,7 +144,7 @@ class MeasurementActivity : ComponentActivity() {
         if (caps == null) return "Checking watch"
         return when {
             resolve(caps) == null -> "Unavailable"
-            this == Measure.RUN -> "Run at least 5 min"
+            this == Measure.RUN -> "At least 5 min and 2 km"
             else -> subtitle.ifBlank { "$seconds s" }
         }
     }
@@ -164,16 +165,36 @@ class MeasurementActivity : ComponentActivity() {
         var minutes by remember { mutableIntStateOf(1) }
         // Seeded from the last probe so reopening renders instantly; the refresh stays async.
         var caps by remember { mutableStateOf(cachedCaps) }
+        var probed by remember { mutableStateOf(false) }
+        LaunchedEffect(choice, caps, probed) {
+            if (probed && choice == Measure.MFBIA && caps?.hasMultiFrequencyBia == false) {
+                choice = null
+                message = "Multi-frequency BIA is not available on this watch."
+            }
+        }
         var consent by remember { mutableStateOf(cachedConsent == true) }
+        var consentLoaded by remember { mutableStateOf(cachedConsent != null) }
         val revision by HealthBackground.consentRevision.collectAsState()
         val remote by HealthWatchSync.pending.collectAsState()
         LaunchedEffect(revision, resumed) {
             if (!resumed) return@LaunchedEffect
-            consent = try { store.settings().enabled } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
-            cachedConsent = consent
-            if (!consent) { stop(); message = "Enable health collection on this watch first." }
-            val fresh = try { client.capabilities() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-            if (fresh != null) { cachedCaps = fresh; caps = fresh }
+            probed = false
+            coroutineScope {
+                val consentDeferred = async {
+                    try { store.settings().enabled } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+                }
+                val capsDeferred = async {
+                    try { client.capabilities() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                }
+                consent = consentDeferred.await()
+                cachedConsent = consent
+                consentLoaded = true
+                if (!consent) { stop(); message = "Enable health collection on this watch first." }
+                val fresh = capsDeferred.await()
+                cachedCaps = fresh
+                caps = fresh
+                probed = true
+            }
         }
         var profile by remember { mutableStateOf<com.gw7.netbridge.health.sync.HealthUserProfile?>(null) }
         var editing by remember { mutableStateOf(false) }
@@ -183,25 +204,26 @@ class MeasurementActivity : ComponentActivity() {
         val selected = choice
         val live = progress
         val runStatus by SweatLossService.status.collectAsState()
-        val type = selected?.let { choice -> caps?.let(choice::resolve) }
-        val missing = remember(selected, type, caps, permissionRefresh) { type?.let { HealthPermissions.missingFor(this@MeasurementActivity, it, if (caps?.samsungName(it) != null) com.gw7.netbridge.health.ipc.SensorSource.SAMSUNG else com.gw7.netbridge.health.ipc.SensorSource.WEAR) }.orEmpty() }
+        val selectedCaps = selected?.let { measure -> caps?.let(measure::sessionCapabilities) }
+        val type = selectedCaps?.let { selected?.resolve(it) }
+        val missing = remember(selected, type, selectedCaps, permissionRefresh) { type?.let { HealthPermissions.missingFor(this@MeasurementActivity, it, if (selectedCaps?.samsungName(it) != null) com.gw7.netbridge.health.ipc.SensorSource.SAMSUNG else com.gw7.netbridge.health.ipc.SensorSource.WEAR) }.orEmpty() }
         fun startSession(selected: Measure) {
             val body = selected == Measure.BODY || selected == Measure.MFBIA
             if (active?.isCompleted != false && resumed && consent) {
                 message = null
                 val warm = selected in setOf(Measure.HEART, Measure.VARIABILITY, Measure.STRESS)
-                val route = caps
+                val route = caps?.let(selected::sessionCapabilities)
                 val resolved = route?.let(selected::resolve)
                 progress = Progress(if (warm) "Warming up sensor… hold wrist still" else "Preparing measurement", if (selected == Measure.BREATHING) minutes * 60 else selected.seconds, 0f)
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 active = scope.launch {
                     try {
-                        if (keyguard.isDeviceLocked || !store.settings().enabled || !resumed) throw SessionIssue("Health collection is off.")
+                        if (keyguard.isDeviceLocked || !resumed) throw SessionIssue("Unlock the watch first.")
                         if (selected != Measure.BREATHING && resolved == null) throw SessionIssue("Sensor unavailable.")
                         val trackerProfile = if (!body) null else store.profile()?.let { com.gw7.netbridge.health.ipc.TrackerUserProfile(it.heightCm.toFloat(), it.weightKg.toFloat(), if (it.sex == "female") 0 else 1, it.age) }
                         val measured = HealthBackground.manualSession(selected != Measure.BREATHING) {
-                            // The background owner may have delayed entry. Re-check opt-in
-                            // before registering; optimistic UI state is not consent.
+                            // Authoritative opt-in check inside sensorOwner lock; avoids a
+                            // duplicate SQLite read before entering the session.
                             if (keyguard.isDeviceLocked || !resumed || !store.settings().enabled)
                                 throw SessionIssue("Unlock the watch and enable Health first.")
                             MeasurementSession(client, route, resolved, trackerProfile).run(selected, minutes) { progress = it }
@@ -269,12 +291,12 @@ class MeasurementActivity : ComponentActivity() {
             }
         }
         if (editing) {
-            val canStart = selected != null && type != null && consent && resumed && missing.isEmpty()
+            val canStart = selected != null && selected != Measure.RUN && type != null && consent && resumed && missing.isEmpty()
             BackHandler { editing = false }
             BodyProfileEditor(store, profile, { editing = false }, startAfterSave = canStart) {
                 profile = it
                 editing = false
-                if (canStart && selected != null) startSession(selected)
+                if (canStart) startSession(selected)
                 else message = "Profile saved. Tap Start when ready."
             }
             return
@@ -309,12 +331,15 @@ class MeasurementActivity : ComponentActivity() {
                     item { WatchAction("Decline") { HealthWatchSync.take(pending.id) } }
                 }
                 if (pending?.measurement != null) {
-                    val target = Measure.entries.firstOrNull { it.key == pending.measurement } ?:
-                        if (pending.measurement == "mfbia") Measure.BODY else null
+                    val target = Measure.entries.firstOrNull { it.key == pending.measurement }?.takeUnless {
+                        it == Measure.MFBIA && caps?.hasMultiFrequencyBia != true
+                    }
                     item { WatchHeading("Paired iPhone request") }
                     if (target != null) item { WatchAction("Review " + target.title) {
                         if (HealthWatchSync.take(pending.id) != null) { choice = target; message = null }
                     } }
+                    if (pending.measurement == Measure.MFBIA.key && caps?.hasMultiFrequencyBia == false)
+                        item { WatchDetail("Multi-frequency BIA is not available on this watch.") }
                     item { WatchAction("Decline request") { HealthWatchSync.take(pending.id) } }
                 }
                 item { WatchDetail("Choose a session. Opening a measurement does not start it.") }
@@ -383,33 +408,43 @@ class MeasurementActivity : ComponentActivity() {
                     item { WatchDetail("This watch does not expose the required sensor.") }
                 } else {
                     when {
+                        selected == Measure.RUN && runStatus.active -> Unit
+                        !consentLoaded -> item { WatchDetail("Checking watch…") }
                         !consent -> item { WatchDetail("Enable health collection on this watch first.") }
                         // Breathing needs no sensor: never wait on the capabilities probe.
                         selected == Measure.BREATHING -> item { WatchAction("Start", primary = true, enabled = resumed) { startSession(selected) } }
-                        caps == null -> item { WatchDetail("Checking this watch's sensors.") }
-                        missing.isNotEmpty() -> item { WatchAction("Allow sensor access", primary = true) { request.launch(missing.toTypedArray()) } }
-                        body && profile == null -> item { WatchAction("Set up body profile", primary = true) { editing = true } }
+                        caps == null -> item { WatchDetail(if (probed) "Sensor information is unavailable. Reopen this screen to retry." else "Checking this watch's sensors.") }
+                        missing.isNotEmpty() -> item { WatchAction(if (selected == Measure.RUN) "Allow sensor and activity access" else "Allow sensor access", primary = true) { request.launch(missing.toTypedArray()) } }
+                        (body || selected == Measure.RUN) && profile == null -> item { WatchAction("Set up body profile", primary = true) { editing = true } }
                         selected == Measure.RUN -> item { WatchAction("Start run", primary = true, enabled = resumed) {
                             scope.launch {
-                                if (!keyguard.isDeviceLocked && resumed && store.settings().enabled)
-                                    startForegroundService(android.content.Intent(this@MeasurementActivity, SweatLossService::class.java))
-                                else message = "Unlock the watch and enable Health first."
+                                message = null
+                                if (!keyguard.isDeviceLocked && resumed && store.settings().enabled) {
+                                    try {
+                                        startForegroundService(android.content.Intent(this@MeasurementActivity, SweatLossService::class.java).setAction(SweatLossService.START))
+                                    } catch (_: IllegalStateException) { message = "Keep Loxis open and tap Start run again." }
+                                      catch (_: SecurityException) { message = "Allow sensor and physical activity access in watch Settings." }
+                                } else message = "Unlock the watch and enable Health first."
                             }
                         } }
                         else -> item { WatchAction("Start", primary = true, enabled = resumed) { startSession(selected) } }
                     }
-                    item { MeasurePrepGuideCard(selected.key) }
+                    if (selected == Measure.RUN) {
+                        if (!runStatus.active) item { WatchDetail("Run at least 5 minutes and 2 km. The estimate also needs consistent heart rate and cadence. Cancel anytime; nothing will be saved.") }
+                    } else item { MeasurePrepGuideCard(selected.key) }
                 }
-                if (body && profile != null) item { WatchAction("Edit body profile") { editing = true } }
-                if (selected == Measure.BODY && caps?.let(Measure.MFBIA::resolve) != null) item { WatchAction("Multi-frequency BIA") { choice = Measure.MFBIA; message = null } }
+                if ((body || (selected == Measure.RUN && !runStatus.active)) && profile != null) item { WatchAction("Edit body profile") { editing = true } }
+                if (selected == Measure.BODY && caps?.hasMultiFrequencyBia == true) item { WatchAction("Multi-frequency BIA") { choice = Measure.MFBIA; message = null } }
                 if (selected == Measure.VARIABILITY) item { WatchAction("Stress check") { choice = Measure.STRESS; message = null } }
                 if (selected == Measure.BREATHING) item { WatchAction("Duration: $minutes min", detail = "Tap to change") {
                     minutes = when (minutes) { 1 -> 3; 3 -> 5; else -> 1 }
                 } }
                 if (selected == Measure.RUN) {
-                    runStatus?.let { text -> item { WatchDetail(text) } }
-                    item { WatchAction("Finish run") { startService(android.content.Intent(this@MeasurementActivity, SweatLossService::class.java).setAction("FINISH")) } }
-                    item { WatchAction("Cancel run") { stopService(android.content.Intent(this@MeasurementActivity, SweatLossService::class.java)) } }
+                    if (consentLoaded && consent && runStatus.text.isNotEmpty()) item { WatchDetail(runStatus.text, centered = true) }
+                    if (runStatus.active) {
+                        item { WatchAction("Finish run", enabled = runStatus.canFinish) { startService(android.content.Intent(this@MeasurementActivity, SweatLossService::class.java).setAction(SweatLossService.FINISH)) } }
+                        item { WatchAction("Cancel run") { startService(android.content.Intent(this@MeasurementActivity, SweatLossService::class.java).setAction(SweatLossService.CANCEL)) } }
+                    }
                 }
                 if (client.policyBlocked()) item { WatchAction("Retry Samsung sensor access") { client.retryPolicy(); scope.launch {
                     val fresh = runCatching { client.capabilities() }.getOrNull()

@@ -39,6 +39,23 @@ class PublicSensorDecoderTest {
         assertNull(decoder.decode(30, 100, high, floatArrayOf()))
     }
 
+    @Test fun publicSpotReportsContactLossWithoutInventingBpmAndIgnoresCachedOrReorderedEvents() {
+        val d = SampleDecoder(hr, 1_000_000, 100, reportHeartLoss=true)
+        fun at(ms: Long, accuracy: Int, bpm: Float) = d.decode(ms*1_000_000, 20_000_000, accuracy, floatArrayOf(bpm))
+        assertNull(at(0, high, 80f))
+        assertEquals(80, at(5, high, 80f)!!.values.first().intValue)
+        for ((ms, status, bpm) in listOf(Triple(6L, -1, 80f), Triple(7L, 0, 80f), Triple(8L, high, Float.NaN),
+            Triple(9L, high, 280f))) {
+            val loss = at(ms, status, bpm)!!
+            assertNull(loss.values.first().intValue)
+            assertNotEquals(1, loss.values[2].intValue)
+        }
+        assertNull(at(7, high, 85f))
+        assertNull(at(9, high, 72f)) // equal tick cannot revive contact
+        assertNull(at(9, -1, 85f)!!.values.first().intValue)
+        assertEquals(71, at(10, high, 71f)!!.values.first().intValue)
+    }
+
     @Test fun accelerometerPreservesSIUnitsAndDiscardsMalformedSamples() {
         val decoder = SampleDecoder(accel, 0, 0)
         assertNull(decoder.decode(0, 3, high, floatArrayOf(0f, 1f)))

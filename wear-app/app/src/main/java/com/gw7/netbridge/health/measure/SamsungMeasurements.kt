@@ -54,6 +54,25 @@ internal object SamsungMeasurements {
         else -> "Check wrist and finger contact"
     }
 
+    // Public SweatLossSet.STATUS: a failed estimate is feedback, never a measurement.
+    fun sweatIssue(sample: SensorSample): String? {
+        if (sample.trackerType != HealthTrackers.SWEAT_LOSS) return null
+        val status = sample.values.getOrNull(1)?.intValue ?: return "Missing sweat estimate status. Nothing was saved."
+        return when {
+            status == 0 -> null
+            status == -4 -> "Another app took over the sweat tracker. End its workout before retrying."
+            status < 0 -> "The watch could not read the run. Check wrist contact and try again."
+            status and 1 != 0 -> "The watch recorded less than 5 minutes of running."
+            status and 2 != 0 -> "The watch did not record enough running distance or activity for an estimate."
+            status and 4 != 0 -> "The sweat estimate was below the watch's 100 mL reporting threshold."
+            status and 8 != 0 -> "Too many heart rate readings were missing. Check wrist contact before the next run."
+            status and 16 != 0 -> "Too many cadence readings were missing during the run."
+            status and 32 != 0 -> "The sweat tracker did not initialize. End other workouts and try again."
+            status and 64 != 0 -> "Average cadence did not meet the watch's running threshold."
+            else -> "The watch could not estimate sweat loss for this run."
+        }
+    }
+
     fun terminal(sample: SensorSample): Map<String, Double>? {
         fun i(n: Int) = sample.values.getOrNull(n)?.intValue
         fun f(n: Int) = sample.values.getOrNull(n)?.floatValue?.toDouble()?.takeIf { it.isFinite() }
@@ -79,7 +98,7 @@ internal object SamsungMeasurements {
                     put("impedance${hz}KDegrees", f(k*2+1) ?: return null)
                 } }
             }
-            HealthTrackers.SWEAT_LOSS -> if (i(1) == 0) f(0)?.takeIf { it > 0 }?.let { mapOf("sweatLossMl" to it) } else null
+            HealthTrackers.SWEAT_LOSS -> if (i(1) == 0) f(0)?.takeIf { it >= 100.0 }?.let { mapOf("sweatLossMl" to it) } else null
             else -> null
         }
     }

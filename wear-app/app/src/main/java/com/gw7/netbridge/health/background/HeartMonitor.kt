@@ -26,17 +26,60 @@ internal class WristMotion {
             sum += delta*(value - mean[i])
         }
     }
-    fun still() = count >= 8 && sum/(count-1) < 0.12 && mean.sumOf { it*it } in 64.0..144.0
+    val enoughSamples get() = count >= 8
+    fun still() = enoughSamples && sum/(count-1) < 0.45 && mean.sumOf { it*it } in 64.0..144.0
 }
 
 internal suspend fun stillWrist(c: Context): Boolean {
     val motion = WristMotion()
     return try {
-        withTimeoutOrNull(4000) {
+        withTimeoutOrNull(6_000) {
             PublicSensorClient(c).samples(HealthTrackers.ACCELEROMETER_CONTINUOUS).take(12).collect { motion.add(it.values) }
-            motion.still()
-        } == true
+        }
+        motion.still()
     } catch (_: HealthClientException) { false }
+}
+
+// Android's public batching API bounds FIFO latency even when the screen is off.
+internal const val STILL_BATCH_US = 4_000_000
+internal fun validStillPulse(sample: SensorSample, start: Long, now: Long) =
+    sample.source == SensorSource.WEAR && sample.trackerType == HealthTrackers.HEART_RATE_CONTINUOUS &&
+        sample.timestampMs in start..now && now-sample.timestampMs <= 5_000L &&
+        sample.values.getOrNull(2)?.intValue == 1 &&
+        sample.values.firstOrNull()?.intValue?.let { it in 20..250 } == true
+
+internal suspend fun firstStillPulse(start: Long, now: () -> Long, read: (Int) -> Flow<SensorSample>): SensorSample =
+    read(STILL_BATCH_US).first { validStillPulse(it, start, now()) }
+
+internal suspend fun publicStillMotion(samples: Flow<SensorSample>): Boolean {
+    val motion = WristMotion()
+    var first = -1L
+    var last = -1L
+    var observed = false
+    withTimeoutOrNull(10_000L) {
+        samples.takeWhile { sample ->
+            val t = sample.timestampMs
+            if (t <= last || sample.source != SensorSource.WEAR ||
+                sample.trackerType != HealthTrackers.ACCELEROMETER_CONTINUOUS ||
+                sample.values.size != 3 || sample.values.any { it.floatValue?.isFinite() != true }) return@takeWhile true
+            if (first < 0) first = t
+            last = t
+            motion.add(sample.values)
+            observed = motion.enoughSamples && last-first >= 1200L
+            !observed
+        }.collect()
+    }
+    return observed && motion.still()
+}
+
+internal enum class StillResult(val label: String) {
+    IN_PROGRESS("Checking"), SAVED("Reading saved"), NO_READING("No valid sensor reading"),
+    NOT_STILL("No clear still-wrist signal"), UNAVAILABLE("Public sensor unavailable"),
+    PERMISSION("Sensor permission needed"), POWER("Power saving or low battery"),
+    BUSY("Manual session active"), NIGHT("Overnight capture takes priority"),
+    PAUSED("Monitoring paused"), POLICY("Sensor policy blocked"),
+    STORE_REJECTED("Local settings or record store rejected this reading"),
+    INTERRUPTED("Settings changed or check interrupted"), SYSTEM("System deferred the check")
 }
 
 internal class RestAlert(private val settings: HealthSettings) {
@@ -61,10 +104,75 @@ internal class HeartMonitor(private val context: Context, private val store: Hea
     private val client = HealthPlatformClient(context)
     private val alerts = RestAlert(settings)
 
-    suspend fun stillWindow() {
-        if (HealthBackground.manual.value || !stillWrist(context) || HealthBackground.manual.value || powerPaused(context)) return
-        val stress = settings.stressMode == StressMode.CONTINUOUS
-        withTimeoutOrNull(if (stress) 75_000 else 20_000) { collectHeart(single = true) }
+    /** Short, on-device capture. Public HR is an on-change sensor: a steady pulse need
+     * not produce five events. Store only an actual, in-session, contact-qualified value.
+     * No fallback from a denied provider and no inferred beat intervals. */
+    suspend fun stillWindow(): StillResult {
+        val tracker = HealthTrackers.HEART_RATE_CONTINUOUS
+        val public = PublicSensorClient(context)
+        suspend fun allowed() = !HealthBackground.manual.value && !powerPaused(context) &&
+            HealthPermissions.backgroundAllowedFor(context, tracker, SensorSource.WEAR) &&
+            !client.policyBlocked() && store.settings() == settings && !store.paused(System.currentTimeMillis())
+        val lock = context.getSystemService(android.os.PowerManager::class.java)
+            ?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Loxis:StillHeart")
+        return try {
+            lock?.acquire(105_000L)
+            if (!allowed()) return StillResult.INTERRUPTED
+            if (!publicStillMotion(public.samples(HealthTrackers.ACCELEROMETER_CONTINUOUS))) return StillResult.NOT_STILL
+            if (!allowed()) return StillResult.INTERRUPTED
+            val caps = public.getSupportedHealthTrackerTypes()
+            val started = System.currentTimeMillis()
+            val hr = settings.heartRateMode == HeartRateMode.EVERY_10_MIN_STILL
+            val beat = HealthTrackers.HEART_BEAT_CONTINUOUS
+            var saved = false
+            var rejected = false
+            if (hr && tracker in caps) {
+                val sample = withTimeoutOrNull(if (settings.stressMode == StressMode.CONTINUOUS) 28_000L else 43_000L) {
+                    firstStillPulse(started, System::currentTimeMillis) { latency -> public.samples(tracker, batchUs = latency) }
+                }
+                if (sample != null && allowed()) {
+                    val t = sample.timestampMs
+                    saved = store.append(HealthRecord(stableId("monitor/hr/$t"), "heartRate", t, t,
+                        mapOf("bpm" to sample.values[0].intValue!!.toDouble()), "wear", "measured"), settings)
+                    rejected = !saved
+                }
+            }
+            if (settings.stressMode == StressMode.CONTINUOUS && beat in caps && allowed()) {
+                val intervals = mutableListOf<Int?>()
+                var first = 0L
+                var last = 0L
+                val baseline = System.currentTimeMillis()
+                val result = withTimeoutOrNull(63_000L) {
+                    public.samples(beat, batchUs = STILL_BATCH_US).mapNotNull { sample ->
+                        val t = sample.timestampMs
+                        if (t !in baseline..System.currentTimeMillis() || t <= last) return@mapNotNull null
+                        val ibi = sample.values.getOrNull(4)?.intValue?.takeIf { it in 300..2000 } ?: return@mapNotNull null
+                        if (last > 0L && t-last > 2500L) intervals.add(null)
+                        if (first == 0L) first = t
+                        last = t
+                        intervals.add(ibi)
+                        Intervals.analyze(intervals)
+                    }.first()
+                }
+                if (result != null && allowed()) {
+                    val record = HealthRecord(stableId("monitor/stress/$first"), "stress", first, last,
+                        mapOf("sdnnMs" to result.sdnnMs, "rmssdMs" to result.rmssdMs), "wear", "unknown")
+                    val accepted = store.append(store.stressWithBaseline(record), settings)
+                    rejected = rejected || !accepted
+                    saved = saved || accepted
+                }
+            }
+            when {
+                saved -> StillResult.SAVED
+                rejected -> StillResult.STORE_REJECTED
+                hr && tracker !in caps -> StillResult.UNAVAILABLE
+                else -> StillResult.NO_READING
+            }
+        } catch (e: HealthClientException) {
+            if (e.reason == HealthFailure.PERMISSION_DENIED) StillResult.PERMISSION else StillResult.UNAVAILABLE
+        } finally {
+            if (lock?.isHeld == true) lock.release()
+        }
     }
 
     suspend fun continuous() = coroutineScope {
@@ -118,8 +226,13 @@ internal class HeartMonitor(private val context: Context, private val store: Hea
                 }
                 if (stress && beats.size < 512) beats.addAll(SamsungMeasurements.intervals(sample))
             }
-            val end = minOf(now,last)
-            if (end-window < (if (single && !stress) 15_000 else 60_000)) return@takeWhile true
+            val end = maxOf(window, minOf(now, last))
+            val ready = if (single && !stress) {
+                (pulses.size >= 3 && end - window >= 6_000) || pulses.size >= 5
+            } else {
+                end - window >= 60_000
+            }
+            if (!ready) return@takeWhile true
             val source = batch.source.name.lowercase()
             if (pulses.size >= 3) {
                 pulses.sort()

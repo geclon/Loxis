@@ -42,6 +42,8 @@ internal final class WearSysProxyFeatureBridge {
             return w.identifier==id && w.state == .connected
         }
         manager.featureChannel.healthSessionEnded = { [weak manager] in manager?.healthMailbox.sessionEnded() }
+        manager.featureChannel.beginHealthCommand = { [weak manager] in manager?.healthMailbox.beginCommand() }
+        manager.featureChannel.endHealthCommand = { [weak manager] in manager?.healthMailbox.endCommand() }
         manager.featureChannel.authorizeHealth = { [weak manager] id,done in
             guard let manager else {done(false);return};manager.healthMailbox.authorize(id,done:done)
         }

@@ -183,4 +183,110 @@ class HealthRecordStoreTest {
         assertNull(store.asleepSince()); assertTrue(store.pending(10).isEmpty())
         store.pauseNight(t+600); assertTrue(store.paused(t+300)); assertFalse(store.paused(t+600))
     }
+
+    private val noon get() = java.time.LocalDate.now().atTime(12,0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+    private fun grantActivity() = org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication())
+        .grantPermissions(android.Manifest.permission.ACTIVITY_RECOGNITION)
+    private fun daily(at: Long, count: Int, boot: Int) = PassivePoint("daily/$boot/$at/$count","steps",
+        at-3600_000L,at,count.toDouble(),true,
+        java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString(),bootSeq=boot)
+
+    @Test fun hardwareAnchorSurvivesRestartAndLaggedDailyCatchupDoesNotDoubleCount() = runBlocking {
+        val n = noon
+        grantActivity()
+        store.configure(HealthSettings(enabled=true,passive=true),n)
+        suspend fun shot(at: Long, h: Long) = store.ingestHardwareSteps(HardwareSteps(n+at,10,h),n+at)
+        assertFalse(shot(5,1000))  // A boot-relative counter alone isn't today's total.
+        store.ingest(listOf(daily(n+10,686,10)),n+99)
+        assertFalse(shot(100,2000)) // A late first hardware observation cannot fill the unknown gap.
+        assertEquals(686,store.todaySteps())
+        store.acknowledge(store.pending(2).map { it.id })
+        HealthRecordStore.closeForTest(ctx); store=HealthRecordStore(ctx)
+        assertTrue(shot(120,2027))
+        val hardware = store.pending(1).single()
+        assertEquals(mapOf("steps" to 27.0,"dailyTotal" to 713.0),hardware.values)
+        assertEquals(n+100,hardware.startMs)
+        assertEquals(n+120,hardware.endMs)
+        assertFalse(store.ingest(listOf(daily(n+110,710,10)),n+130))
+        assertFalse(shot(132,2027))
+        // A newer provider endpoint can still predate the last hardware refresh. Its extra
+        // provider-confirmed steps are not stale and must not be lost to the output cursor.
+        assertTrue(store.ingest(listOf(daily(n+115,720,10)),n+140))
+        val correction = store.pending(8).single { it.values["dailyTotal"] == 720.0 }
+        assertEquals(correction.endMs,correction.startMs)
+        assertFalse(shot(141,2030))
+        assertTrue(shot(145,2032))
+        assertEquals(722,store.todaySteps())
+        val raw = PassivePoint("trailing","steps",n+145,n+149,3.0,day=daily(n,0,10).day)
+        assertTrue(store.ingest(listOf(raw),n+150))
+        assertFalse(shot(151,2035))
+        assertFalse(shot(148,2031)) // out of order, not a counter reset
+        assertEquals(725,store.todaySteps())
+        assertEquals(39.0,store.pending(16).sumOf { it.values.getValue("steps") },0.0)
+    }
+
+    @Test fun stepAnchorNeedsANewBaselineAfterRebootResetAndLocalMidnight() = runBlocking {
+        grantActivity()
+        val n = noon
+        val midnight = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        store.configure(HealthSettings(enabled=true,passive=true),midnight-10_000)
+        suspend fun shot(at: Long, boot: Int, h: Long) = store.ingestHardwareSteps(HardwareSteps(at,boot,h),at)
+        store.ingest(listOf(daily(midnight-400,500,3)),midnight-300)
+        assertFalse(shot(midnight-200,3,1000))
+        assertTrue(shot(midnight-100,3,1010))
+        assertFalse(shot(midnight+1,3,1050))
+        assertEquals(0,store.todaySteps())
+        store.ingest(listOf(daily(n+1,30,3)),n+1)
+        assertFalse(shot(n+2,3,2000))
+        assertTrue(shot(n+3,3,2002))
+        assertFalse(shot(n+4,4,3000))
+        store.ingest(listOf(daily(n+5,32,4)),n+5)
+        assertFalse(shot(n+6,4,3001))
+        assertTrue(shot(n+7,4,3004))
+        assertEquals(35,store.todaySteps())
+        assertFalse(shot(n+8,4,2))
+        assertFalse(shot(n+9,4,7))
+        store.ingest(listOf(daily(n+6,33,4)),n+10) // batched before reset
+        assertFalse(shot(n+11,4,8))
+        store.ingest(listOf(daily(n+12,36,4)),n+13)
+        assertFalse(shot(n+14,4,10))
+        assertTrue(shot(n+15,4,13))
+        assertEquals(39,store.todaySteps())
+    }
+
+    @Test fun noProjectionAcrossStaleSamplesPermissionLossOrPassiveOptOut() = runBlocking {
+        grantActivity()
+        val n = noon
+        val settings = HealthSettings(enabled=true,passive=true)
+        store.configure(settings,n)
+        store.ingest(listOf(daily(n+1,42,2)),n+1)
+        assertFalse(store.ingestHardwareSteps(HardwareSteps(n+2,2,1000),n+2))
+        assertFalse(store.ingestHardwareSteps(HardwareSteps(n+3,2,1040),n+20_000))
+        assertFalse(store.ingestHardwareSteps(HardwareSteps(n+4,-1,2000),n+4))
+        val app = RuntimeEnvironment.getApplication()
+        org.robolectric.Shadows.shadowOf(app).denyPermissions(android.Manifest.permission.ACTIVITY_RECOGNITION)
+        assertFalse(store.ingestHardwareSteps(HardwareSteps(n+5,2,1050),n+5))
+        grantActivity()
+        assertFalse(store.ingestHardwareSteps(HardwareSteps(n+6,2,2000),n+6))
+        assertEquals(42,store.todaySteps())
+        store.configure(settings.copy(passive=false),n+7)
+        store.configure(settings,n+8)
+        assertFalse(store.ingestHardwareSteps(HardwareSteps(n+9,2,3000),n+9))
+        assertTrue(store.pending(8).isEmpty())
+        assertNull(store.observedStepsToday())
+        store.ingest(listOf(daily(n+10,0,2)),n+10)
+        assertEquals(0,store.observedStepsToday())
+    }
+
+    @Test fun revisedDailySnapshotAtSameTimestampKeepsHigherTotal() = runBlocking {
+        val day = java.time.LocalDate.now().toString()
+        store.configure(HealthSettings.samsungDefaults(), t)
+        val first = PassivePoint("steps-485", "steps", t - 100, t + 50, 485.0, true, day)
+        val revised = PassivePoint("steps-512", "steps", t - 100, t + 50, 512.0, true, day)
+        assertTrue(store.ingest(listOf(first, revised), t + 60))
+        assertEquals(512, store.todaySteps())
+        val rows = store.pending(10)
+        assertEquals(1, rows.size)
+        assertEquals(512.0, rows.single().values.getValue("dailyTotal"), 0.0)
+    }
 }

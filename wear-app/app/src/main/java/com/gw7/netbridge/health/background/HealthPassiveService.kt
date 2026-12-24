@@ -1,5 +1,12 @@
 package com.gw7.netbridge.health.background
 
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.health.services.client.PassiveListenerService
@@ -8,12 +15,62 @@ import com.gw7.netbridge.health.sync.HealthRecord
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.runBlocking
 
 internal data class PassivePoint(val id: String,val kind: String,val start: Long,val end: Long,
     val value: Double,val daily: Boolean=false,val day: String="",
-    val dailyTotal: Double? = if (daily && kind == "steps") value else null)
+    val dailyTotal: Double? = if (daily && kind == "steps") value else null,
+    val bootSeq: Int = -1)
+
+internal data class HardwareSteps(val at: Long, val bootSeq: Int, val count: Long)
+
+/** A cumulative hardware reading is never today's total; only a difference from a paired anchor is useful. */
+internal object StepCounterSnapshot {
+    private val gate = Mutex()
+    internal fun decode(value: Float, timestampNanos: Long, elapsedNanos: Long, wall: Long, boot: Int): HardwareSteps? {
+        if (boot < 0 || !value.isFinite() || value < 0 || value >= 16_777_216f || value != value.toInt().toFloat()) return null
+        if (timestampNanos <= 0 || timestampNanos > elapsedNanos || elapsedNanos - timestampNanos > 10_000_000_000L) return null
+        return HardwareSteps(wall - (elapsedNanos - timestampNanos) / 1_000_000, boot, value.toLong())
+    }
+
+    suspend fun refresh(context: Context) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        if (!HealthBackground.activityGranted(app) || !gate.tryLock()) return@withContext
+        try {
+            val store = HealthRecordStore(app)
+            if (!store.settings().let { it.enabled && it.passive }) return@withContext
+            val boot = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
+            if (boot < 0) return@withContext
+            val manager = app.getSystemService(SensorManager::class.java) ?: return@withContext
+            val sensor = manager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) ?: return@withContext
+            val result = CompletableDeferred<HardwareSteps>()
+            val listener = object : SensorEventListener {
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+                override fun onSensorChanged(event: SensorEvent) {
+                    val count = event.values.firstOrNull() ?: return
+                    decode(count, event.timestamp, SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis(), boot)?.let(result::complete)
+                }
+            }
+            // Never rely on delivery on the main looper: a passive service callback can be blocking it.
+            val thread = HandlerThread("LoxisStepSnapshot").apply { start() }
+            val shot = try {
+                if (manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL, Handler(thread.looper)))
+                    withTimeoutOrNull(1_500L) { result.await() } else null
+            } finally {
+                try { manager.unregisterListener(listener) } finally { thread.quitSafely() }
+            }
+            if (shot != null && HealthBackground.activityGranted(app)) store.ingestHardwareSteps(shot, System.currentTimeMillis())
+            Unit
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* Permission, hardware or storage unavailable: keep the passive baseline. */ }
+        finally { gate.unlock() }
+    }
+}
 
 /** No even spreading of a single long delta: we don't know at what times the steps occurred. */
 internal fun passiveRecords(points: List<PassivePoint>): List<HealthRecord> {
@@ -46,7 +103,7 @@ class HealthPassiveService : PassiveListenerService() {
         val store=HealthRecordStore(this); val s=store.settings()
         if(!s.enabled || !s.passive) return@callback
         val now=System.currentTimeMillis(); val boot=now-SystemClock.elapsedRealtime()
-        val bootSeq=Settings.Global.getInt(contentResolver,Settings.Global.BOOT_COUNT,0)
+        val bootSeq=Settings.Global.getInt(contentResolver,Settings.Global.BOOT_COUNT,-1)
         val zone=ZoneId.systemDefault()
         val out=mutableListOf<PassivePoint>()
         fun <T:Number> add(type: DeltaDataType<T,IntervalDataPoint<T>>,kind:String,daily:Boolean) {
@@ -55,8 +112,9 @@ class HealthPassiveService : PassiveListenerService() {
                 if(b<0 || b<a) continue
                 val t=boot+b
                 val day=if(daily || kind == "steps") Instant.ofEpochMilli(t).atZone(zone).toLocalDate().toString() else ""
-                out.add(PassivePoint(stableId("$bootSeq/$kind/$daily/$a/$b"),kind,
-                    boot+a,t,p.value.toDouble(),daily,day))
+                val idKey = if (daily) "$bootSeq/$kind/true/$a/$b/${p.value.toLong()}" else "$bootSeq/$kind/false/$a/$b"
+                out.add(PassivePoint(stableId(idKey),kind,
+                    boot+a,t,p.value.toDouble(),daily,day,bootSeq=bootSeq))
             }
         }
         if(HealthBackground.activityGranted(this)) {
@@ -66,6 +124,7 @@ class HealthPassiveService : PassiveListenerService() {
             add(DataType.CALORIES,"calories",false); add(DataType.CALORIES_DAILY,"calories",true)
         }
         store.ingest(out,now)
+        if (out.any { it.daily && it.kind == "steps" }) StepCounterSnapshot.refresh(this)
     }
     override fun onUserActivityInfoReceived(info: UserActivityInfo) = callback {
         if(!HealthBackground.activityGranted(this)) return@callback
@@ -78,7 +137,10 @@ class HealthPassiveService : PassiveListenerService() {
         store.activity(info.stateChangeTime.toEpochMilli(),state,System.currentTimeMillis())
         HealthBackground.updateOvernight(this)
     }
-    override fun onPermissionLost() { stopService(android.content.Intent(this,OvernightService::class.java)) }
+    override fun onPermissionLost() {
+        stopService(android.content.Intent(this,OvernightService::class.java))
+        callback { HealthRecordStore(this).stepPermissionLost(System.currentTimeMillis()) }
+    }
 
     private fun callback(block:suspend ()->Unit) {
         try { runBlocking(Dispatchers.IO) { block() } }

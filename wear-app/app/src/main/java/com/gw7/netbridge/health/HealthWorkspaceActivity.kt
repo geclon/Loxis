@@ -83,9 +83,16 @@ class HealthWorkspaceActivity : ComponentActivity() {
                     val current = store.settings()
                     prefs = current
                     if (current.enabled) {
-                        syncPending(store, showStatus = false)
+                        if (current.background) HealthBackground.reconcile(this@HealthWorkspaceActivity)
                         if (current.passive && HealthBackground.activityGranted(this@HealthWorkspaceActivity)) {
-                            HealthBackground.reconcile(this@HealthWorkspaceActivity)
+                            HealthBackground.flushPassive(this@HealthWorkspaceActivity)
+                            revision++
+                        }
+                        syncPending(store, showStatus = false)
+                        if (current.checkStill) scope.launch {
+                            try { HealthBackground.runStillIfDue(this@HealthWorkspaceActivity) }
+                            catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { }
                         }
                     }
                 }
@@ -96,6 +103,10 @@ class HealthWorkspaceActivity : ComponentActivity() {
     }
 
     private suspend fun syncPending(store: HealthRecordStore, showStatus: Boolean) {
+        if (showStatus && HealthWatchSync.isEnabled(this) && HealthWatchSync.candidatePeerId != null) {
+            HealthBackground.flushPassive(this)
+            revision++
+        }
         val status = when {
             !HealthWatchSync.isEnabled(this) -> "Turn on iPhone sync first."
             HealthWatchSync.candidatePeerId == null -> "Connect your paired iPhone to sync."
@@ -131,19 +142,18 @@ class HealthWorkspaceActivity : ComponentActivity() {
         var capabilities by remember { mutableStateOf<com.gw7.netbridge.health.ipc.HealthCapabilities?>(null) }
         var page by remember { mutableStateOf("Health") }
         var editing by remember { mutableStateOf(false) }
-        var todaySteps by remember { mutableIntStateOf(0) }
+        var todaySteps by remember { mutableStateOf<Int?>(null) }
         LaunchedEffect(revision, settings?.enabled) {
             profile = HealthRecordStore(this@HealthWorkspaceActivity).profile()
             capabilities = runCatching { client.capabilities() }.getOrNull()
         }
         LaunchedEffect(page, revision, settings?.enabled) {
-            todaySteps = runCatching { HealthRecordStore(this@HealthWorkspaceActivity).todaySteps() }.getOrDefault(0)
+            todaySteps = runCatching { HealthRecordStore(this@HealthWorkspaceActivity).observedStepsToday() }.getOrNull()
         }
-        val grants = remember(revision) {
-            Triple(has(Manifest.permission.ACTIVITY_RECOGNITION),
-                HealthPermissions.missingFor(this@HealthWorkspaceActivity, HealthTrackers.HEART_RATE_CONTINUOUS).isEmpty(),
-                Build.VERSION.SDK_INT < 33 || has(HealthPermissions.background(Build.VERSION.SDK_INT, applicationInfo.targetSdkVersion)))
-        }
+        val activityAllowed = remember(revision) { has(Manifest.permission.ACTIVITY_RECOGNITION) }
+        val heartGrant = remember(revision) { HealthPermissions.nextHeartGrant(this@HealthWorkspaceActivity) }
+        val backgroundGrant = HealthPermissions.background(Build.VERSION.SDK_INT, applicationInfo.targetSdkVersion)
+        var lastCheck by remember { mutableStateOf(HealthBackground.lastStillCheck(this@HealthWorkspaceActivity)) }
         fun open(title: String) { page = title; message = ""; confirmErase = false }
         if (editing) {
             BackHandler { editing = false }
@@ -160,9 +170,10 @@ class HealthWorkspaceActivity : ComponentActivity() {
         LaunchedEffect(page, revision) {
             while (true) {
                 paused = powerPaused(this@HealthWorkspaceActivity)
+                lastCheck = HealthBackground.lastStillCheck(this@HealthWorkspaceActivity)
                 candidate = HealthWatchSync.candidatePeerId
                 lastSync = HealthWatchSync.lastSync(this@HealthWorkspaceActivity)
-                if (page == "Health") todaySteps = runCatching { HealthRecordStore(this@HealthWorkspaceActivity).todaySteps() }.getOrDefault(0)
+                if (page == "Health") todaySteps = runCatching { HealthRecordStore(this@HealthWorkspaceActivity).observedStepsToday() }.getOrNull()
                 kotlinx.coroutines.delay(5000)
             }
         }
@@ -184,11 +195,32 @@ class HealthWorkspaceActivity : ComponentActivity() {
                 if (page != "Health") item { WatchAction("Back") { open("Health") } }
                 return@WatchPage
             }
+            if ((settings.checkStill || settings.continuous || settings.overnight) &&
+                page in listOf("Health", "Heart rate", "Sleep", "Stress", "Advanced") && heartGrant != null) {
+                val background = heartGrant == backgroundGrant
+                item { WatchAction(if (background) "Allow background sensors" else "Allow heart-rate access",
+                    if (background) "Automatic checks are off. Allow sensor access all the time; manual sessions still work."
+                    else "Automatic checks need sensor permission first.", primary = true) {
+                    request.launch(heartGrant)
+                } }
+                item { WatchAction("Open permission settings",
+                    if (background) "Permissions → Sensors → Allow all the time, if available." else "Review Loxis permissions on this watch.") {
+                    val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.fromParts("package", packageName, null))
+                    try { startActivity(intent) }
+                    catch (_: android.content.ActivityNotFoundException) { message = "Open watch Settings → Apps → Loxis → Permissions." }
+                } }
+            }
+            if (settings.checkStill && page in listOf("Heart rate", "Advanced")) item {
+                WatchDetail(lastCheck?.let { (time, reason) -> "Last automatic check: " +
+                    java.text.DateFormat.getDateTimeInstance().format(java.util.Date(time)) + " · " + reason }
+                    ?: "No automatic check yet. System timing is approximate.")
+            }
             if (page == "Health") item { StepsTodayCard(todaySteps) }
-            if (page == "Health" && !grants.first) item { WatchAction("Allow step counting", "Activity recognition is off, so steps stay at 0.") {
+            if (page == "Health" && !activityAllowed) item { WatchAction("Allow step counting", "Activity recognition is off. Allow it to receive step counts.") {
                 request.launch(Manifest.permission.ACTIVITY_RECOGNITION)
             } }
-            if (page == "Health" && grants.first && !settings.passive) item { WatchAction("Turn on Activity history", "Steps need activity tracking (Settings → Advanced).", enabled = !busy) {
+            if (page == "Health" && activityAllowed && !settings.passive) item { WatchAction("Turn on Activity history", "Steps need activity tracking (Settings → Advanced).", enabled = !busy) {
                 configure(settings.copy(passive = true))
             } }
             if (paused && settings.background) item { WatchDetail("Paused by Power saving mode") }
@@ -335,21 +367,17 @@ class HealthWorkspaceActivity : ComponentActivity() {
                 }
             }
             if (settings.background && page in listOf("Health", "Heart rate", "Sleep", "Stress", "Advanced")) {
-                if (!grants.first && page != "Health" && (settings.passive || settings.overnight)) item { WatchAction("Allow activity recognition", "For steps and sleep events.") { request.launch(Manifest.permission.ACTIVITY_RECOGNITION) } }
-                if (!grants.second) item { WatchAction("Allow body sensors") { request.launch(HealthPermissions.requiredFor(this@HealthWorkspaceActivity, HealthTrackers.HEART_RATE_CONTINUOUS).single()) } }
-                if (grants.second && !grants.third) item { WatchAction("Allow background sensors", "Manual sessions still work.") {
-                    request.launch(HealthPermissions.background(Build.VERSION.SDK_INT, applicationInfo.targetSdkVersion))
-                } }
+                if (!activityAllowed && page != "Health" && (settings.passive || settings.overnight)) item { WatchAction("Allow activity recognition", "For steps and sleep events.") { request.launch(Manifest.permission.ACTIVITY_RECOGNITION) } }
             }
             if (page != "Health") item { WatchAction("Back") { open(if (page == "iPhone sync" || page == "Settings") "Health" else "Settings") } }
         } }
     }
 
     /** Steps Today hero card: badge, bold count, and a subtle bar toward the 6,000-step goal. */
-    @Composable private fun StepsTodayCard(steps: Int) {
+    @Composable private fun StepsTodayCard(steps: Int?) {
         val accent = measureAccent("steps")
         val shape = RoundedCornerShape(24.dp)
-        val fraction = (steps / 6000f).coerceIn(0f, 1f)
+        val fraction = ((steps ?: 0) / 6000f).coerceIn(0f, 1f)
         Row(
             Modifier.fillMaxWidth().clip(shape)
                 .background(Color(0xFF171C20))
@@ -360,7 +388,7 @@ class HealthWorkspaceActivity : ComponentActivity() {
             MeasureIconBadge("steps", size = 34.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Steps today", style = MaterialTheme.typography.caption2, color = MaterialTheme.colors.onSurfaceVariant)
-                Text(String.format(Locale.getDefault(), "%,d steps", steps), style = MaterialTheme.typography.title2,
+                Text(steps?.let { String.format(Locale.getDefault(), "%,d steps", it) } ?: "Waiting for data", style = MaterialTheme.typography.title2,
                     fontWeight = FontWeight.Bold, color = MaterialTheme.colors.onBackground)
                 val trackColor = MaterialTheme.colors.onSurfaceVariant.copy(alpha = 0.18f)
                 Canvas(Modifier.fillMaxWidth().height(5.dp)) {
@@ -368,7 +396,7 @@ class HealthWorkspaceActivity : ComponentActivity() {
                     drawRoundRect(trackColor, cornerRadius = corner)
                     if (fraction > 0f) drawRoundRect(accent, size = Size(size.width * fraction, size.height), cornerRadius = corner)
                 }
-                Text("${(fraction * 100).toInt()}% of 6,000 goal", style = MaterialTheme.typography.caption2,
+                Text(if (steps == null) "No step count received today" else "${(fraction * 100).toInt()}% of 6,000 goal", style = MaterialTheme.typography.caption2,
                     color = MaterialTheme.colors.onSurfaceVariant)
             }
         }

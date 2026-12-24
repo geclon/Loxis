@@ -20,11 +20,11 @@ class HealthPlatformClient(context: Context) {
 
     // A snapshot selects a route, not permission. Each backend enforces live access.
     internal fun batchesResolved(caps: HealthCapabilities, trackerType: String, profile: TrackerUserProfile? = null,
-        exerciseType: String? = null): Flow<SensorBatch> = flow {
+        exerciseType: String? = null, foregroundSpot: Boolean = false): Flow<SensorBatch> = flow {
         val vendor = caps.samsungName(trackerType)
         when {
             vendor != null -> emitAll(samsung.batches(vendor, profile, exerciseType))
-            trackerType in HealthTrackers.publicTypes -> emitAll(public.samples(trackerType).map { SensorBatch(trackerType, SensorSource.WEAR, listOf(it)) })
+            trackerType in HealthTrackers.publicTypes -> emitAll(public.samples(trackerType, foregroundSpot = foregroundSpot).map { SensorBatch(trackerType, SensorSource.WEAR, listOf(it)) })
             trackerType in HealthTrackers.samsungTypes -> throw if (samsung.blocked()) HealthClientException(HealthFailure.SDK_POLICY_ERROR, SAMSUNG_POLICY_GUIDANCE)
                 else HealthClientException(HealthFailure.SENSOR_UNAVAILABLE, "This sensor is unavailable on this watch")
             else -> throw HealthClientException(HealthFailure.UNSUPPORTED_TRACKER, "Unknown measurement")

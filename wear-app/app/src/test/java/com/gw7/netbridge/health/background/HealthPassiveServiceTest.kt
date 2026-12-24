@@ -35,6 +35,37 @@ class HealthPassiveServiceTest {
         } finally { HealthRecordStore.closeForTest(app) }
     }
 
+    @Test fun hardwareDecoderUsesEventTimeAndRejectsStaleFractionalOrUnknownBootSamples() {
+        assertEquals(HardwareSteps(18_000,8,1234),StepCounterSnapshot.decode(1234f,1_000_000_000,3_000_000_000,20_000,8))
+        assertNull(StepCounterSnapshot.decode(1234f,1,12_000_000_000,20_000,8))
+        assertNull(StepCounterSnapshot.decode(1234f,2,1,20_000,8))
+        assertNull(StepCounterSnapshot.decode(1234f,1,2,20_000,-1))
+        for (v in listOf(-1f,Float.NaN,Float.POSITIVE_INFINITY,16_777_216f,12.5f))
+            assertNull(StepCounterSnapshot.decode(v,1,2,20_000,8))
+    }
+
+    @Test fun realDailyIntervalCallbackKeepsRevisedCountersWithoutAHardwareSensor() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val service = Robolectric.buildService(HealthPassiveService::class.java).create().get()
+        val store = HealthRecordStore(app)
+        val now = System.currentTimeMillis()
+        try {
+            store.configure(HealthSettings(),now-60_000)
+            store.configure(HealthSettings(enabled=true,passive=true),now-60_000)
+            shadowOf(app).grantPermissions(Manifest.permission.ACTIVITY_RECOGNITION)
+            val end = java.time.Duration.ofMillis(android.os.SystemClock.elapsedRealtime())
+            val start = java.time.Duration.ZERO
+            val batch = androidx.health.services.client.data.DataPointContainer(listOf(
+                androidx.health.services.client.data.IntervalDataPoint(androidx.health.services.client.data.DataType.STEPS_DAILY,686L,start,end),
+                androidx.health.services.client.data.IntervalDataPoint(androidx.health.services.client.data.DataType.STEPS_DAILY,713L,start,end)))
+            service.onNewDataPointsReceived(batch)
+            assertEquals(713,store.todaySteps())
+            assertEquals(713.0,store.pending(10).sumOf { it.values.getValue("steps") },0.0)
+            service.onNewDataPointsReceived(batch)
+            assertEquals(713.0,store.pending(10).sumOf { it.values.getValue("steps") },0.0)
+        } finally { HealthRecordStore.closeForTest(app); service.onDestroy() }
+    }
+
     @Test fun sleepCallbackRequiresCurrentOptInAndActivityPermission()=runBlocking {
         val app:Application=RuntimeEnvironment.getApplication()
         val now=System.currentTimeMillis()

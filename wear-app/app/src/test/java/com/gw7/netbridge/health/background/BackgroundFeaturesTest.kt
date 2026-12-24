@@ -109,4 +109,69 @@ class BackgroundFeaturesTest {
         w.add(SensorSample("PPG_CONTINUOUS",15,listOf(i(1),i(0),i(2),i(0),i(3),i(0))))
         assertTrue(w.records().isEmpty())
     }
+
+    @Test fun stillAttemptDedupPreventsDoubleSamplingAndHandlesClockRollback() {
+        assertTrue(HealthBackground.shouldRunStillAttempt(0L, 1_000_000L))
+        assertFalse(HealthBackground.shouldRunStillAttempt(1_000_000L, 1_000_000L + 479_999L))
+        assertTrue(HealthBackground.shouldRunStillAttempt(1_000_000L, 1_000_000L + 480_000L))
+        assertTrue(HealthBackground.shouldRunStillAttempt(1_000_000L, 900_000L))
+    }
+    @Test fun stillCadenceDoesNotSlideOnReopenAndRecoversInactiveOrRolledClock() {
+        val last = 100_000L
+        assertEquals(700_000L, HealthBackground.nextStillDue(last,200_000L))
+        assertEquals(700_000L, HealthBackground.nextStillDue(last,550_000L))
+        assertEquals(950_000L, HealthBackground.nextStillDue(last,950_000L))
+        assertEquals(800_000L, HealthBackground.nextStillDue(0L,800_000L))
+        assertEquals(50_000L, HealthBackground.nextStillDue(last,50_000L))
+    }
+    @Test fun publicStillHrUsesBoundedDeliveryAndOnlyAnObservedOnChangeReading() = runBlocking {
+        val tracker = com.gw7.netbridge.health.ipc.HealthTrackers.HEART_RATE_CONTINUOUS
+        fun hr(t:Long,bpm:Int,contact:Int) = SensorSample(tracker,t,listOf(i(bpm),i(0),i(contact)))
+        val good = hr(5200,67,1)
+        var closed = false
+        val result = firstStillPulse(1000L, { 6000L }) { latency ->
+            assertEquals(4_000_000, latency)
+            kotlinx.coroutines.flow.flow {
+                try {
+                    emit(hr(990,70,1)); emit(hr(2000,60,0)); emit(hr(3000,0,1)); emit(hr(6100,75,1))
+                    emit(good); fail("Listener was not released after observed on-change sample")
+                } finally { closed = true }
+            }
+        }
+        assertEquals(good, result); assertTrue(closed)
+    }
+    @Test fun publicMotionRequiresActualSpanAndRejectsWalkingOrMissingData() = runBlocking {
+        fun samples(delta: Long, movement: Float) = kotlinx.coroutines.flow.flow {
+            repeat(12) { n -> emit(SensorSample("ACCELEROMETER_CONTINUOUS", n*delta,
+                listOf(f(if(n%2==0) movement else -movement),f(.3f),f(9.75f)))) }
+        }
+        assertTrue(publicStillMotion(samples(200L, .25f)))
+        assertFalse(publicStillMotion(samples(20L,.25f)))
+        assertFalse(publicStillMotion(samples(200L,1.5f)))
+        assertFalse(publicStillMotion(kotlinx.coroutines.flow.emptyFlow()))
+    }
+}
+
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk=[34])
+class StillAlarmRecoveryTest {
+    @Test fun stalePendingIntentAndExistingJobDoNotHideMissingAlarmAndDisableCancelsBoth() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val manager = app.getSystemService(android.app.AlarmManager::class.java)
+        val alarms = org.robolectric.Shadows.shadowOf(manager)
+        val jobs = app.getSystemService(android.app.job.JobScheduler::class.java)
+        val s = HealthSettings(enabled = true)
+        HealthBackground.ensureStillScheduled(app,s)
+        val old = checkNotNull(alarms.scheduledAlarms.single().operation)
+        manager.cancel(old) // token and fallback job remain
+        assertNotNull(jobs.getPendingJob(0x4c48004))
+        HealthBackground.ensureStillScheduled(app,s)
+        assertEquals(old, alarms.scheduledAlarms.single().operation)
+        HealthBackground.ensureStillScheduled(app,s)
+        assertEquals(1, alarms.scheduledAlarms.size)
+        HealthBackground.ensureStillScheduled(app,HealthSettings())
+        assertTrue(alarms.scheduledAlarms.isEmpty())
+        assertNull(jobs.getPendingJob(0x4c48004))
+        assertNull(HealthBackground.lastStillCheck(app))
+    }
 }

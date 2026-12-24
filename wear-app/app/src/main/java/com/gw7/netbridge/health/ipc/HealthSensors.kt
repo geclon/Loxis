@@ -11,6 +11,7 @@ data class SensorSample(val trackerType: String, val timestampMs: Long, val valu
 data class SensorBatch(val trackerType: String, val source: SensorSource, val samples: List<SensorSample>)
 data class HealthCapabilities(val samsung: Set<String>, val public: Set<String>) {
     val all get() = samsung + public
+    val hasMultiFrequencyBia get() = samsungName(HealthTrackers.MFBIA_ON_DEMAND) != null
     fun samsungName(tracker: String): String? = tracker.takeIf { it in samsung } ?:
         if (tracker == HealthTrackers.MFBIA_ON_DEMAND) HealthTrackers.MF_BIA_ON_DEMAND.takeIf { it in samsung } else null
 }
@@ -48,6 +49,7 @@ internal class SampleDecoder(
     private val tracker: String,
     private val startNanos: Long,
     private val startUtcMs: Long,
+    private val reportHeartLoss: Boolean = false,
 ) {
     private var lastEvent = -1L
     private var lastPeak: Long? = null
@@ -57,15 +59,29 @@ internal class SampleDecoder(
     }
 
     fun decode(nanos: Long, nowElapsedNanos: Long, accuracy: Int, v: FloatArray): SensorSample? {
-        if (nanos < startNanos || nanos > nowElapsedNanos || nanos <= lastEvent) return null
+        if (nanos < startNanos || nanos > nowElapsedNanos || nanos < lastEvent) return null
+        if (nanos == lastEvent) {
+            // A loss and a preceding reading can share one sensor tick. Loss wins;
+            // a duplicate good value must never resurrect that same tick.
+            if (!reportHeartLoss || tracker != HealthTrackers.HEART_RATE_CONTINUOUS ||
+                (accuracy in SensorManager.SENSOR_STATUS_ACCURACY_LOW..SensorManager.SENSOR_STATUS_ACCURACY_HIGH &&
+                    v.firstOrNull()?.let { it in 20f..250f } == true)) return null
+        }
         lastEvent = nanos
         val utc = startUtcMs + (nanos - startNanos) / 1_000_000L
         if (utc < 0) return null
         val values = when (tracker) {
             HealthTrackers.HEART_RATE_CONTINUOUS -> {
-                val bpm = v.firstOrNull()?.takeIf { it.isFinite() && it >= 1f && it <= 500f } ?: return null
-                if (accuracy !in SensorManager.SENSOR_STATUS_ACCURACY_LOW..SensorManager.SENSOR_STATUS_ACCURACY_HIGH) return null
-                listOf(SensorValue(intValue = bpm.roundToInt()), SensorValue(), SensorValue(intValue = 1), SensorValue(intValue = 0))
+                val bpm = v.firstOrNull()?.takeIf { it.isFinite() && it >= 1f && it <= 500f }
+                val reliable = accuracy in SensorManager.SENSOR_STATUS_ACCURACY_LOW..SensorManager.SENSOR_STATUS_ACCURACY_HIGH
+                if (bpm == null || !reliable || (reportHeartLoss && bpm !in 20f..250f)) {
+                    // Foreground spot sessions must retract the last live value. A loss
+                    // marker has no BPM; background callers continue to ignore it.
+                    if (!reportHeartLoss) return null
+                    listOf(SensorValue(), SensorValue(), SensorValue(intValue = 0), SensorValue(intValue = 0))
+                } else {
+                    listOf(SensorValue(intValue = bpm.roundToInt()), SensorValue(), SensorValue(intValue = 1), SensorValue(intValue = 0))
+                }
             }
             HealthTrackers.HEART_BEAT_CONTINUOUS -> {
                 // Confidence and peak timestamps come from TYPE_HEART_BEAT, not averaged HR.

@@ -93,6 +93,25 @@ class HealthPlatformClientTest {
         }
     }
 
+    @Test fun foregroundSpotFlushUsesOnlyItsOwnRegisteredListenerAndDoesNotInventAReading() = runBlocking {
+        val sensor = ShadowSensor.newInstance(Sensor.TYPE_HEART_RATE)
+        manager.addSensor(sensor)
+        shadowOf(app).grantPermissions(Manifest.permission.BODY_SENSORS)
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val public = PublicSensorClient(app) { _, listener ->
+            assertTrue(manager.listeners.contains(listener))
+            calls.incrementAndGet()
+            listener.onSensorChanged(SensorEventBuilder.newBuilder().setSensor(sensor)
+                .setTimestamp(SystemClock.elapsedRealtimeNanos()).setAccuracy(3)
+                .setValues(floatArrayOf(76f)).build())
+            true
+        }
+        val sample = withTimeout(6000) { public.samples(hr, foregroundSpot=true).first() }
+        assertEquals(76, sample.values.first().intValue)
+        assertEquals(1, calls.get())
+        assertTrue(manager.listeners.isEmpty())
+    }
+
     @Test fun permissionRevocationClosesBeforeNextReading() = runBlocking {
         val s = ShadowSensor.newInstance(Sensor.TYPE_HEART_RATE)
         manager.addSensor(s)

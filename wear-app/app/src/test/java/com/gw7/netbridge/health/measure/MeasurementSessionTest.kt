@@ -1,5 +1,7 @@
 package com.gw7.netbridge.health.measure
 
+import com.gw7.netbridge.health.ipc.HealthCapabilities
+import com.gw7.netbridge.health.ipc.SensorSource
 import com.gw7.netbridge.health.ipc.HealthTrackers
 import com.gw7.netbridge.health.ipc.SensorSample
 import com.gw7.netbridge.health.ipc.SensorValue
@@ -21,13 +23,17 @@ class MeasurementSessionTest {
     }
     @Test fun heartRejectsStaleDuplicateUnlockedAndWrongTracker() {
         val c=SpotCollector(Measure.HEART,1000)
-        c.add(sample(100,10),0);c.add(sample(5_000,60,0),4000)
-        c.add(sample(1_000,200).copy(trackerType="unknown"),50)
-        c.add(sample(1_500,130),500);c.add(sample(1_500,130),500)
-        c.add(sample(12_000,70),11_000);c.add(sample(22_000,74),21_000)
-        val (start,values)=c.finish(22_000)
-        assertEquals(1500L,start);assertEquals(74.0,values["bpm"]!!,.001)
-        assertThrows(SessionIssue::class.java) { c.finish(30_000) }
+        c.add(sample(999,90),0);c.add(sample(1_200,200).copy(trackerType="unknown"),500)
+        c.add(sample(1_300,250),7_000) // In session, but now stale.
+        c.add(sample(10_000,80),7_000) // A public timestamp from the future.
+        c.add(sample(7_000,60,0),6_000)
+        c.add(sample(6_900,130),6_100) // Out of order after contact was lost.
+        assertFalse(c.heartReady)
+        c.add(sample(7_500,130),6_500);c.add(sample(7_500,180),6_500)
+        c.add(sample(8_000,70),7_000);c.add(sample(8_500,74),7_500)
+        val (start,values)=c.finish(8_800)
+        assertEquals(7500L,start);assertEquals(74.0,values["bpm"]!!,.001)
+        assertThrows(SessionIssue::class.java) { c.finish(16_000) }
     }
     @Test fun samsungBatchConsumesEveryValidIbiAndKeepsInvalidMarkers() {
         val batch = SensorSample(HealthTrackers.HEART_RATE_CONTINUOUS,1000,
@@ -38,9 +44,9 @@ class MeasurementSessionTest {
     @Test fun clockSkewAndPartialIbiArraysDoNotLoseLock() {
         for (offset in listOf(-4500L,4500L)) {
             val c = SpotCollector(Measure.HEART,10000)
-            c.add(sample(10000+offset,60,-10),0)
+            c.add(sample(10000+offset,60,-10).copy(source=SensorSource.SAMSUNG),0)
             assertNull(c.lockElapsed)
-            for (n in 0L..20L) c.add(sample(10000+offset+n*1000,72),n*1000)
+            for (n in 0L..20L) c.add(sample(10000+offset+n*1000,72).copy(source=SensorSource.SAMSUNG),n*1000)
             assertEquals(72,c.liveBpm)
             assertEquals(72.0,c.finish(30000).second.getValue("bpm"),0.0)
         }
@@ -115,16 +121,53 @@ class MeasurementSessionTest {
         assertEquals(5_000L,record.startMs);assertEquals(185_000L,record.endMs)
         assertEquals(180.0,record.values["durationSec"]!!,0.0);assertEquals(2,kinds.size)
     }
-    @Test fun finishesHeartOnlyAfterThreeSamplesAndTenSecondsWithContact() {
+    @Test fun steadyOnChangeAndBurstBothFinishWithOnlyMeasuredBpmAndTimes() = runBlocking {
+        for (reports in listOf(listOf(73), listOf(72, 75), listOf(75, 73, 77))) {
+            var now = 0L
+            var closed = false
+            val shown = mutableListOf<String>()
+            val source = if (reports.size == 3) SensorSource.SAMSUNG else SensorSource.WEAR
+            val session = MeasurementSession({ flow {
+                try {
+                    emit(sample(995, 110).copy(source=source)) // previously buffered
+                    reports.forEachIndexed { i, bpm -> emit(sample(1100L+i*100, bpm).copy(source=source)) }
+                    awaitCancellation() // steady wrist need not trigger another callback
+                } finally { closed = true }
+            } }, { now }, { 1000 }, { now += it; yield() })
+            val record = session.run(Measure.HEART, 1) { shown += it.guidance }
+            assertEquals(reports.sorted()[(reports.size-1)/2].toDouble(), record.values.getValue("bpm"), 0.0)
+            assertEquals(1100L, record.startMs)
+            assertEquals(1100L+(reports.size-1)*100, record.endMs)
+            assertEquals(source.name.lowercase(), record.source)
+            assertTrue(shown.any { it.contains("${reports.first()} bpm") })
+            assertTrue(closed && now < 3000)
+        }
+    }
+    @Test fun currentContactLossClearsWholeLockAndReorderedReportsCannotRestoreIt() {
         val c = SpotCollector(Measure.HEART, 1000)
-        c.add(sample(1000, 72), 0)
-        c.add(sample(10999, 74), 9999)
-        assertFalse(c.heartReady)
-        c.add(sample(11000, 73), 10000)
+        c.add(sample(1100, 80), 100)
+        c.add(sample(1200, 85), 200)
+        c.add(sample(1200, 0, 0), 200)
+        c.add(sample(1150, 85), 201)
+        c.add(sample(1200, 85), 201)
+        assertNull(c.liveBpm); assertFalse(c.heartReady)
+        assertThrows(SessionIssue::class.java) { c.finish(1300) }
+        c.add(sample(1400, 72), 400)
         assertTrue(c.heartReady)
-        assertEquals(73.0, c.finish(11000).second.getValue("bpm"), 0.0)
-        c.add(sample(11001, 0, 0), 10001)
+        assertEquals(1400L to mapOf("bpm" to 72.0), c.finish(1600))
+        c.add(sample(1500, 400), 500)
         assertFalse(c.heartReady)
+    }
+    @Test fun spotPrefersAdvertisedPublicSensorButBeatMeasurementsKeepTheirRoute() {
+        val hr = HealthTrackers.HEART_RATE_CONTINUOUS
+        val caps = HealthCapabilities(setOf(hr, HealthTrackers.ECG_ON_DEMAND), setOf(hr))
+        assertNull(Measure.HEART.sessionCapabilities(caps).samsungName(hr))
+        for (m in listOf(Measure.VARIABILITY, Measure.STRESS)) {
+            assertSame(caps, m.sessionCapabilities(caps))
+            assertEquals(hr, m.resolve(caps))
+        }
+        val vendorOnly = HealthCapabilities(setOf(hr), emptySet())
+        assertSame(vendorOnly, Measure.HEART.sessionCapabilities(vendorOnly))
     }
 
     @Test fun noContactTimesOutAndClosesRegistration() = runBlocking {
@@ -132,7 +175,7 @@ class MeasurementSessionTest {
         val session=MeasurementSession({flow<SensorSample>{try { awaitCancellation() } finally { closed=true }}},
             {time},{1_000},{time+=it;yield()})
         try { session.run(Measure.HEART,1){};fail("should time out") } catch(_:SessionIssue) {}
-        assertTrue(closed);assertEquals(20_000L,time)
+        assertTrue(closed);assertEquals(45_000L,time)
     }
     @Test fun cancelStopsSourceAndProducesNoRecord() = runBlocking {
         var closed=false; var completed=false

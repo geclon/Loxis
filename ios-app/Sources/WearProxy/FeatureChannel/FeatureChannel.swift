@@ -93,10 +93,14 @@ public final class FeatureChannel {
     private var quietHandler: ((FeatureQuietState, Bool, @escaping QuietCompletion) -> Void)?
     var authorizeHealth: ((UUID,@escaping(Bool)->Void)->Void)?
     var confirmHealth: ((Data,UUID,@escaping(Bool)->Void)->Void)?
+    var beginHealthCommand: (() -> Void)?
+    var endHealthCommand: (() -> Void)?
     var isHealthWatch:(UUID)->Bool = {_ in false}
     private var publishedHealthPeer:UUID?
     var healthSessionEnded: (() -> Void)?
     var healthReady: ((UUID)->Bool)?
+    private var lastAttTxTime: TimeInterval = 0
+    private var lastAttRefillLimited = false
     // A watch stages one command digest. Keep the complete preflight → chunks
     // → protected confirmation transaction together, even on consecutive taps.
     // No record transfer uses this FIFO, so a large pull cannot hold the queue.
@@ -139,7 +143,9 @@ public final class FeatureChannel {
                 }
                 guard valid() else { done(false); return }
                 self.healthCommands.append {
+                    self.beginHealthCommand?()
                     func finish(_ ok: Bool) {
+                        self.endHealthCommand?()
                         done(ok && valid())
                         self.healthCommandActive = false
                         self.pumpHealthCommands()
@@ -407,6 +413,8 @@ public final class FeatureChannel {
         wake = nil
         rxSequence = FeatureReceiveSequence()
         txSequence = 1
+        lastAttTxTime = 0
+        lastAttRefillLimited = false
         let completions = requests.clear()
         if wasActive { publishConnection() }
         for completion in completions { completion(nil) }
@@ -709,6 +717,7 @@ public final class FeatureChannel {
             }
         }
         if var current = transfer, !current.awaitingAck, !current.waitingForPlatform, let peer {
+            lastAttRefillLimited = false
             guard isAllowed(peer) else { endSession(); return }
             let length = 1 + current.frame.header.frameSize
             current.wide = agreed.contains(.clipboardParts) && current.frame.header.type == .clipboardPush
@@ -720,16 +729,26 @@ public final class FeatureChannel {
                                                           internetIsIdle: { isInternetIdle(time) }) {
                 if !current.charged { current.charged = txLimits.frame(current.frame.header, now: time) }
                 if current.charged, txLimits.att(value.count, now: time, wideClipboard: current.wide) {
+                    lastAttTxTime = time
+                    lastAttRefillLimited = false
                     current.awaitingAck = peer.indicate(value)
                     current.waitingForPlatform = !current.awaitingAck
                     if current.awaitingAck, !current.started {
                         current.started = true
                         current.window?.onStarted()
                     }
+                } else if current.charged {
+                    lastAttRefillLimited = true
                 }
             }
             if !current.awaitingAck && !current.waitingForPlatform {
-                retry = FeatureAttempt.retryAt(time, before: current.deadline)
+                if lastAttRefillLimited {
+                    // Token bucket refills 1 ATT op every 125 ms. Wake right after refill
+                    // instead of wasting a flat 250 ms retry interval per fragment.
+                    retry = min(current.deadline, max(time + 0.005, lastAttTxTime + 0.127))
+                } else {
+                    retry = FeatureAttempt.retryAt(time, before: current.deadline)
+                }
             }
             transfer = current
         }

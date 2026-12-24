@@ -1,6 +1,12 @@
 package com.gw7.netbridge.health.background
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
@@ -10,15 +16,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
+import android.os.SystemClock
 import androidx.health.services.client.HealthServices
 import androidx.health.services.client.data.DataType
 import androidx.health.services.client.data.PassiveListenerConfig
 import androidx.health.services.client.data.UserActivityState
 import com.gw7.netbridge.health.ipc.HealthPlatformClient
 import com.gw7.netbridge.health.ipc.HealthPermissions
-import com.gw7.netbridge.health.ipc.HealthTrackers
-import com.gw7.netbridge.health.ipc.SensorSource
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,10 +74,35 @@ object HealthBackground {
     private const val BOOT_JOB=0x4c48001
     private const val SCHEDULE_JOB=0x4c48002
     private const val EXPIRY_JOB=0x4c48003
+    internal const val ACTION_STILL_ALARM = "com.gw7.netbridge.health.ACTION_STILL_ALARM"
+    private const val STILL_ALARM_REQUEST = 0x4c48006
+    internal const val STILL_INTERVAL_MS = 600_000L
+    private const val STILL_DEDUP_MS = 480_000L
+    private const val STILL_PREFS = "loxis_health_sched_v1"
+    private const val KEY_LAST_STILL_ATTEMPT = "lastStillAttemptMs"
+    private const val KEY_REASON = "lastStillReason"
+    private val scheduleLock = Any()
+    internal fun lastStillCheck(c: Context): Pair<Long, String>? {
+        val p = schedPrefs(c)
+        val time = p.getLong(KEY_LAST_STILL_ATTEMPT, 0L).takeIf { it > 0 } ?: return null
+        val reason = StillResult.entries.find { it.name == p.getString(KEY_REASON, "") }
+        return time to if (reason == StillResult.IN_PROGRESS && System.currentTimeMillis()-time > 115_000L)
+            StillResult.INTERRUPTED.label else reason?.label ?: "Status unavailable"
+    }
+    internal fun reportStill(c: Context, at: Long, reason: StillResult): Unit = synchronized(scheduleLock) {
+        val p = schedPrefs(c)
+        if (at > 0L && p.getLong(KEY_LAST_STILL_ATTEMPT, 0L) == at)
+            p.edit().putString(KEY_REASON, reason.name).apply()
+    }
+    internal fun nextStillDue(last: Long, now: Long): Long =
+        if (last <= 0L || last > now || now-last >= STILL_INTERVAL_MS) now else last + STILL_INTERVAL_MS
     private fun has(c:Context,name:String) = c.checkSelfPermission(name)==PackageManager.PERMISSION_GRANTED
     internal fun activityGranted(c:Context)=has(c,Manifest.permission.ACTIVITY_RECOGNITION)
-    internal fun sensorsGranted(c:Context) = HealthPermissions.missingFor(c,HealthTrackers.HEART_RATE_CONTINUOUS).isEmpty() &&
-        (Build.VERSION.SDK_INT<33 || has(c,HealthPermissions.background(Build.VERSION.SDK_INT,c.applicationInfo.targetSdkVersion)))
+    internal fun sensorsGranted(c:Context) = HealthPermissions.nextHeartGrant(c) == null
+
+    private fun schedPrefs(c: Context) = c.applicationContext.getSharedPreferences(STILL_PREFS, Context.MODE_PRIVATE)
+    internal fun shouldRunStillAttempt(lastAttemptMs: Long, nowMs: Long, dedupMs: Long = STILL_DEDUP_MS): Boolean =
+        lastAttemptMs <= 0L || nowMs - lastAttemptMs !in 0L until dedupMs
 
     /** Local settings screen only. Never requests or grants OS permissions. */
     suspend fun configure(context:Context, settings:HealthSettings):String=withContext(Dispatchers.IO) {
@@ -125,12 +154,30 @@ object HealthBackground {
         } catch (_: IllegalStateException) { false } catch (_: SecurityException) { false }
     }
 
+    /** Flush buffered passive data from Health Services so steps stay fresh on demand and periodically. */
+    suspend fun flushPassive(c: Context): Boolean = withContext(Dispatchers.IO) {
+        val app = c.applicationContext
+        val s = HealthRecordStore(app).settings()
+        if (!s.enabled || !s.passive || !activityGranted(app)) return@withContext false
+        try { StepCounterSnapshot.refresh(app) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* The independent Health Services flush may still succeed. */ }
+        try {
+            withTimeoutOrNull(5_000) {
+                HealthServices.getClient(app).passiveMonitoringClient.flushAsync().get(4, TimeUnit.SECONDS)
+                true
+            } == true
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { false }
+    }
+
     /** Only register supported delta types; daily cumulative values use a persistent delta baseline.
      * Never run an active polling loop to manufacture passive data on unsupported watches. */
     internal suspend fun reconcile(c:Context):String=withContext(Dispatchers.IO) {
         registration.withLock {
             val store=HealthRecordStore(c); val s=store.settings()
             val activity=activityGranted(c); val body=sensorsGranted(c)
+            ensureStillScheduled(c, s)
             val night=updateOvernight(c)
             try {
                 val client=HealthServices.getClient(c).passiveMonitoringClient
@@ -183,20 +230,59 @@ object HealthBackground {
             }
         }
     }
-    // Periodic jobs have a 15-minute floor. Alternate one-shot jobs so the running job
-    // can finish normally. Doze can defer either opportunity. Never catch up missed checks.
-    private fun scheduleStill(c: Context, id: Int) {
+    private fun stillAlarmIntent(c: Context): PendingIntent =
+        PendingIntent.getBroadcast(
+            c.applicationContext, STILL_ALARM_REQUEST,
+            Intent(c.applicationContext, HealthBootReceiver::class.java).setAction(ACTION_STILL_ALARM),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+    // Periodic jobs have a 15-minute floor and Doze defers JobScheduler heavily on Wear OS.
+    // Pair an allow-while-idle alarm (no exact-alarm permission needed) with a fallback job,
+    // deduplicated by lastStillAttemptMs so the watch never double-samples.
+    private fun scheduleStill(c: Context, id: Int, due: Long, now: Long) {
+        val delay = (due - now).coerceIn(0L, STILL_INTERVAL_MS)
+        runCatching {
+            c.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delay, stillAlarmIntent(c))
+        }
         c.getSystemService(JobScheduler::class.java).schedule(
-            JobInfo.Builder(id,ComponentName(c,HealthRegistrationJob::class.java))
-                .setMinimumLatency(600_000L).setOverrideDeadline(660_000L).build())
+            JobInfo.Builder(id, ComponentName(c, HealthRegistrationJob::class.java))
+                .setMinimumLatency(delay + 60_000L).setOverrideDeadline(delay + 180_000L).build())
     }
+
+    private fun cancelStill(c: Context) = synchronized(scheduleLock) {
+        val jobs = c.getSystemService(JobScheduler::class.java)
+        jobs.cancel(STILL_JOB)
+        jobs.cancel(STILL_NEXT)
+        val alarm = stillAlarmIntent(c)
+        c.getSystemService(AlarmManager::class.java).cancel(alarm)
+        alarm.cancel()
+        schedPrefs(c).edit().clear().apply()
+        c.stopService(Intent(c, StillHeartService::class.java))
+        Unit
+    }
+
+    internal fun ensureStillScheduled(c: Context, s: HealthSettings) = synchronized(scheduleLock) {
+        if (!s.checkStill) { cancelStill(c); return@synchronized }
+        val now = System.currentTimeMillis()
+        val p = schedPrefs(c)
+        // Returning from system Settings after a grant must not wait out a denied attempt.
+        if (p.getString(KEY_REASON, "") == StillResult.PERMISSION.name && sensorsGranted(c)) {
+            p.edit().remove(KEY_LAST_STILL_ATTEMPT).remove(KEY_REASON).apply()
+        }
+        val last = p.getLong(KEY_LAST_STILL_ATTEMPT, 0L)
+        // A PendingIntent token survives delivery: it is not proof of a pending alarm.
+        // Replacing an alarm with the same deadline is idempotent, including for an
+        // upgraded installation with no previous attempt or one delayed by Doze.
+        scheduleStill(c, STILL_JOB, nextStillDue(last, now), now)
+    }
+
     private fun configureSchedule(c:Context,s:HealthSettings) {
         val jobs=c.getSystemService(JobScheduler::class.java)
         if(s.enabled) jobs.schedule(JobInfo.Builder(EXPIRY_JOB,ComponentName(c,HealthRegistrationJob::class.java))
             .setPeriodic(DAY).build()) else jobs.cancel(EXPIRY_JOB)
-        jobs.cancel(STILL_JOB)
-        jobs.cancel(STILL_NEXT)
-        if(s.checkStill) scheduleStill(c, STILL_JOB)
+        ensureStillScheduled(c,s)
         if(s.enabled && (s.overnight || s.continuous)) {
             jobs.schedule(JobInfo.Builder(SCHEDULE_JOB,ComponentName(c,HealthRegistrationJob::class.java))
                 .setPeriodic(15*60_000L).build())
@@ -206,20 +292,70 @@ object HealthBackground {
         c.getSystemService(JobScheduler::class.java).schedule(JobInfo.Builder(BOOT_JOB,
             ComponentName(c,HealthRegistrationJob::class.java)).setMinimumLatency(15_000L).build())
     }
+    private suspend fun blocked(c: Context, s: HealthSettings, store: HealthRecordStore, now: Long): StillResult? = when {
+        manual.value -> StillResult.BUSY
+        !sensorsGranted(c) -> StillResult.PERMISSION
+        powerPaused(c) -> StillResult.POWER
+        HealthPlatformClient(c).policyBlocked() -> StillResult.POLICY
+        store.paused(now) -> StillResult.PAUSED
+        OvernightService.running && shouldRun(c, s, store, now) -> StillResult.NIGHT
+        else -> null
+    }
+
+    // Receiver / JobService only dispatch; Android suppresses continuous accelerometer
+    // events in background UIDs. Capture runs in a bounded, visible health service.
+    internal suspend fun runStillCheck(c: Context, nextJobId: Int = STILL_JOB): Unit = configuration.withLock {
+        val app = c.applicationContext
+        val store = HealthRecordStore(app)
+        val s = store.settings()
+        if (!s.checkStill) return@withLock
+        val now = System.currentTimeMillis()
+        val claimed = synchronized(scheduleLock) {
+            val p = schedPrefs(app)
+            val last = p.getLong(KEY_LAST_STILL_ATTEMPT, 0L)
+            if (!shouldRunStillAttempt(last, now)) false else {
+                p.edit().putLong(KEY_LAST_STILL_ATTEMPT, now).putString(KEY_REASON, StillResult.IN_PROGRESS.name).apply()
+                scheduleStill(app, nextJobId, now + STILL_INTERVAL_MS, now)
+                true
+            }
+        }
+        if (!claimed) return@withLock
+        val stop = blocked(app, s, store, now)
+        if (stop != null) { reportStill(app, now, stop); return@withLock }
+        try {
+            if (app.startForegroundService(Intent(app, StillHeartService::class.java).putExtra("attempt", now)) == null)
+                reportStill(app, now, StillResult.SYSTEM)
+        } catch (_: IllegalStateException) { reportStill(app, now, StillResult.SYSTEM) }
+        catch (_: SecurityException) { reportStill(app, now, StillResult.PERMISSION) }
+    }
+    internal suspend fun runStillIfDue(c: Context) {
+        val now = System.currentTimeMillis()
+        if (nextStillDue(schedPrefs(c).getLong(KEY_LAST_STILL_ATTEMPT, 0L), now) == now) runStillCheck(c)
+    }
+    internal suspend fun captureStill(c: Context, at: Long) {
+        val store = HealthRecordStore(c)
+        val s = store.settings()
+        if (!s.checkStill || schedPrefs(c).getLong(KEY_LAST_STILL_ATTEMPT, 0L) != at) return
+        var result = StillResult.INTERRUPTED
+        val completed = withTimeoutOrNull(105_000L) {
+            interruptibleStillWindow({
+                val stop = blocked(c,s,store,System.currentTimeMillis())
+                if (stop != null) result = stop
+                stop == null && store.settings() == s
+            }) {
+                result = HeartMonitor(c,store,s).stillWindow()
+            }
+            true
+        }
+        reportStill(c, at, if (completed == true) result else StillResult.NO_READING)
+    }
     internal suspend fun runJob(c:Context,id:Int) {
         val store=HealthRecordStore(c); val s=store.settings()
         if(!s.enabled) return
         if(id==EXPIRY_JOB) { store.expire(); return }
         if(id == STILL_JOB || id == STILL_NEXT) {
-            if (!s.checkStill) return
-            scheduleStill(c, if (id == STILL_JOB) STILL_NEXT else STILL_JOB)
-            if (manual.value || powerPaused(c) || !sensorsGranted(c) || HealthPlatformClient(c).policyBlocked() ||
-                store.paused(System.currentTimeMillis()) || shouldRun(c,s,store,System.currentTimeMillis())) return
-            withTimeoutOrNull(85_000) {
-                interruptibleStillWindow({ !powerPaused(c) && store.settings() == s }) {
-                    if (store.settings() == s) HeartMonitor(c,store,s).stillWindow()
-                }
-            }
+            runStillCheck(c, if (id == STILL_JOB) STILL_NEXT else STILL_JOB)
+            if (s.passive && activityGranted(c)) flushPassive(c)
             return
         }
         if(id==BOOT_JOB) { configureSchedule(c,s); store.expire(); if(s.background) reconcile(c) }
@@ -229,10 +365,62 @@ object HealthBackground {
 
 class HealthBootReceiver : BroadcastReceiver() {
     override fun onReceive(context:Context,intent:Intent) {
-        if(intent.action==Intent.ACTION_BOOT_COMPLETED || intent.action==Intent.ACTION_MY_PACKAGE_REPLACED)
-            HealthBackground.boot(context)
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> HealthBackground.boot(context)
+            HealthBackground.ACTION_STILL_ALARM -> {
+                val pending = goAsync()
+                val app = context.applicationContext
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    try { withTimeoutOrNull(4_000L) { HealthBackground.runStillCheck(app) } }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { /* The scheduled fallback job is independent. */ }
+                    finally { pending.finish() }
+                }
+            }
+        }
     }
 }
+/** Never exports a sensor endpoint or remains alive between checks. */
+class StillHeartService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var runner: Job? = null
+    override fun onBind(intent: Intent?): android.os.IBinder? = null
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val at = intent?.getLongExtra("attempt", 0L) ?: 0L
+        try {
+            val manager = getSystemService(NotificationManager::class.java)
+            val channel = "loxis_health_still"
+            manager.createNotificationChannel(NotificationChannel(channel, "Automatic Health checks", NotificationManager.IMPORTANCE_LOW))
+            startForeground(0x4c4807, Notification.Builder(this, channel).setSmallIcon(android.R.drawable.ic_menu_recent_history)
+                .setContentTitle("Loxis Health").setContentText("Checking while the watch is still")
+                .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true).setOngoing(true).build())
+        } catch (_: RuntimeException) {
+            HealthBackground.reportStill(this, at, StillResult.SYSTEM)
+            stopSelf(startId); return START_NOT_STICKY
+        }
+        runner?.cancel()
+        runner = scope.launch {
+            try {
+                coroutineScope {
+                    launch { HealthBackground.flushPassive(this@StillHeartService) }
+                    HealthBackground.captureStill(this@StillHeartService, at)
+                }
+            } catch (e: CancellationException) {
+                HealthBackground.reportStill(this@StillHeartService, at, StillResult.INTERRUPTED)
+                throw e
+            }
+            catch (_: Exception) { HealthBackground.reportStill(this@StillHeartService, at, StillResult.SYSTEM) }
+            finally { stopSelf(startId) }
+        }
+        return START_NOT_STICKY
+    }
+    override fun onDestroy() {
+        scope.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+}
+
 class HealthRegistrationJob : JobService() {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val jobs=mutableMapOf<Int,Job>()

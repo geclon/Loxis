@@ -255,11 +255,74 @@ class HealthRecordStore(context: Context) {
     private fun localDay(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate().toString()
 
     /** The daily counter survives delivery and restart. ACK removes queue rows only. */
-    suspend fun todaySteps(): Int = tx { d ->
-        if (!d.settings().passive) return@tx 0
-        val day = d.key("day:steps")?.split(";") ?: return@tx 0
-        if (day[0] == localDay(System.currentTimeMillis())) day[2].toDouble().toInt() else 0
+    suspend fun observedStepsToday(): Int? = tx { d ->
+        if (!d.settings().passive) return@tx null
+        val day = d.key("day:steps")?.split(";") ?: return@tx null
+        if (day[0] == localDay(System.currentTimeMillis())) day[2].toDouble().toInt() else null
     }
+    suspend fun todaySteps(): Int = observedStepsToday() ?: 0
+
+    // The provider endpoint and the hardware observation are different times. Persist the actual
+    // day total, not the projected UI value, for the next one-shot calibration.
+    private fun rememberStepBaseline(d: SQLiteDatabase, p: PassivePoint, day: String) {
+        if (p.bootSeq < 0 || p.value > Int.MAX_VALUE || p.value != p.value.toLong().toDouble()) return
+        val old = d.key("day:stepsBaseline")?.let { JSONObject(it) }
+        if (old != null && (p.end < old.getLong("at") ||
+                (p.end == old.getLong("at") && p.value <= old.getLong("count")))) return
+        if (p.end < (d.key("day:stepsResetAt")?.toLongOrNull() ?: 0L)) return
+        if (old != null && day == old.getString("day") && p.value < old.getLong("count"))
+            d.delete("kv", "k=?", arrayOf("day:stepsAnchor"))
+        d.put("day:stepsBaseline", JSONObject().put("day",day).put("boot",p.bootSeq).put("at",p.end).put("count",p.value.toLong()))
+    }
+
+    private fun resetStepCalibration(d: SQLiteDatabase, at: Long) {
+        d.delete("kv", "k IN (?,?)", arrayOf("day:stepsAnchor","day:stepsBaseline"))
+        d.put("day:stepsResetAt",at)
+    }
+    internal suspend fun stepPermissionLost(at: Long) = tx { if (it.settings().passive) resetStepCalibration(it,at) }
+
+    internal suspend fun ingestHardwareSteps(shot: HardwareSteps, now: Long): Boolean = tx { d ->
+        val settings = d.settings()
+        if (!settings.enabled || !settings.passive) return@tx false
+        if (!HealthBackground.activityGranted(app)) { resetStepCalibration(d,now); return@tx false }
+        if (shot.bootSeq < 0 || shot.count !in 0L until 16_777_216L || shot.at !in (now - 10_000L)..now) return@tx false
+        val day = localDay(shot.at)
+        val baseline = d.key("day:stepsBaseline")?.let { JSONObject(it) } ?: return@tx false
+        val since = d.key("passiveSince")?.toLongOrNull() ?: return@tx false
+        val baselineAt = baseline.getLong("at")
+        if (day != localDay(now) || day != baseline.getString("day") || shot.bootSeq != baseline.getInt("boot") ||
+            baselineAt !in since..shot.at) return@tx false
+        val base = baseline.getLong("count")
+        val stored = d.key("day:steps")?.split(";") ?: return@tx false
+        if (stored.first() != day) return@tx false
+        val storedAt = stored[1].toLong()
+        val total = stored[2].toDouble()
+        val anchor = d.key("day:stepsAnchor")?.let { JSONObject(it) }
+            ?.takeIf { it.getString("day") == day && it.getInt("boot") == shot.bootSeq }
+        val previousAt = anchor?.getLong("lastAt") ?: shot.at
+        if (shot.at < previousAt) return@tx false
+        if (anchor != null && shot.count < anchor.getLong("lastH")) {
+            // Same-boot hardware reset. Never count its refilling range as new steps; we need a
+            // provider observation whose endpoint follows this reset, not another cached callback.
+            resetStepCalibration(d,shot.at)
+            return@tx false
+        }
+        // Each paired observation is a lower bound: steps between an old batched provider endpoint
+        // and this first hardware reading are unknown, not an interval we can fill retrospectively.
+        val projected = anchor?.let { it.getLong("s") + shot.count - it.getLong("h") }
+        val active = if (anchor == null || projected == null || base > projected)
+            JSONObject().put("day",day).put("boot",shot.bootSeq).put("s",base).put("h",shot.count)
+        else anchor
+        d.put("day:stepsAnchor",active.put("lastH",shot.count).put("lastAt",shot.at))
+        if (projected == null || projected <= total || shot.at < storedAt || projected > Int.MAX_VALUE) return@tx false
+        val delta = projected - total
+        val r = HealthRecord(stableId("steps/hardware/${shot.bootSeq}/${shot.at}/${shot.count}/$projected"),
+            "steps",maxOf(storedAt,previousAt),shot.at,mapOf("steps" to delta, "dailyTotal" to projected.toDouble()),"wear","measured")
+        purge(d,now)
+        check(insert(d,r,"passive",now)) { "Queue full" }
+        d.put("day:steps","$day;${shot.at};${projected.toDouble()}")
+        true
+    }.also { if (it) notifySync() }
 
     // Keep one monotonic total across both registrations. A daily observation
     // covers every delta through its endpoint, including already ACKed deltas.
@@ -268,17 +331,25 @@ class HealthRecordStore(context: Context) {
         val old = d.key("day:steps")?.split(";")
         val end = old?.get(1)?.toLong() ?: 0L
         val total = if (old?.first() == day) old[2].toDouble() else 0.0
-        if (point.end < end || (!point.daily && point.start < end)) return null
+        if ((!point.daily && point.start < end) || (old?.first() != day && point.end < end)) return null
+        if (point.daily) rememberStepBaseline(d,point,day)
         // On upgrade or after raw-only intervals, send one authoritative snapshot even
         // when its delta is zero. Subsequent downward counter revisions are not new steps.
         val firstSnapshot = point.daily && d.key("day:stepsSnapshot") != day
         if (point.daily && !firstSnapshot && point.value < total) return null
-        val next = if (point.daily) point.value else total + point.value
-        d.put("day:steps", "$day;${point.end};$next")
+        val next = when {
+            !point.daily -> total + point.value
+            point.end < end -> maxOf(total, point.value)
+            else -> point.value
+        }
+        val cutoff = maxOf(end, point.end)
+        d.put("day:steps", "$day;$cutoff;$next")
         if (firstSnapshot) d.put("day:stepsSnapshot", day)
         if (next <= total && !firstSnapshot) return null
+        // A late correction proves the aggregate, not the time of steps already in the past.
+        // Its observed cutoff remains monotonic; a zero-duration correction is not an exportable interval.
         val start = if (!point.daily) point.start else if (old?.first() == day) end else point.end
-        return point.copy(start=start, value=(next-total).coerceAtLeast(0.0), daily=false, day=day,
+        return point.copy(start=start, end=cutoff, value=(next-total).coerceAtLeast(0.0), daily=false, day=day,
             dailyTotal=if (point.daily) next else null)
     }
 
@@ -289,7 +360,7 @@ class HealthRecordStore(context: Context) {
         var lastHr=d.key("hrLast")?.toLongOrNull() ?: -60_000L
         val accepted = mutableListOf<PassivePoint>()
         // Keep time/delta cursors and the corresponding enqueued output in ONE transaction.
-        for (p in points.sortedWith(compareBy({it.end},{it.daily},{it.id}))) {
+        for (p in points.sortedWith(compareBy<PassivePoint>({ it.end }, { it.daily }, { -it.value }, { it.id }))) {
             if (p.end < since || p.end > now+1000L || p.end<p.start || !p.value.isFinite() || p.value<0) continue
             if (p.kind=="heartRate" && (p.value !in 20.0..250.0 || p.end-lastHr<60_000L)) continue
             if (!p.daily && p.start < since) continue

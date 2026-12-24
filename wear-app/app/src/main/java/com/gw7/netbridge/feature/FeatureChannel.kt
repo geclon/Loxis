@@ -192,6 +192,8 @@ class FeatureChannel internal constructor(
     private var nextAttempt = 0L
     private var recoveryStep = 0
     private var retryNotBefore = 0L
+    private var lastAttTxMs = 0L
+    private var attRateLimited = false
     private val wake = Runnable { pump() }
     private var receiverRegistered = false
 
@@ -623,7 +625,7 @@ class FeatureChannel internal constructor(
                 if (write(gatt, FeatureFragments.ack(nextAck.index), Kind.ACK, nextAck.deadline, now, nextAck)) {
                     ack = null
                 } else {
-                    schedule(minOf(deadline, now + FeatureLink.RETRY_MS))
+                    schedule(minOf(deadline, nextRetryAt(now)))
                 }
                 return
             }
@@ -640,7 +642,7 @@ class FeatureChannel internal constructor(
             val value = if (current.wide) byteArrayOf(0) + current.frame.bytes
                 else FeatureFragments.value(current.frame.bytes, current.cursor.index)
             if (!current.charged || !write(gatt, value, Kind.WRITE, current.deadline, now)) {
-                schedule(minOf(deadline, now + FeatureLink.RETRY_MS))
+                schedule(minOf(deadline, nextRetryAt(now)))
             } else if (!current.started) {
                 current.started = true
                 current.window?.onStarted?.invoke()
@@ -682,10 +684,23 @@ class FeatureChannel internal constructor(
         completion?.invoke(status)
     }
 
+    private fun nextRetryAt(now: Long): Long = if (attRateLimited) {
+        attRateLimited = false
+        maxOf(now + 5L, lastAttTxMs + 127L)
+    } else {
+        now + FeatureLink.RETRY_MS
+    }
+
     private fun subscribe(gatt: BluetoothGatt, now: Long, opDeadline: Long, wakeDeadline: Long) {
         val output = checkNotNull(output)
         val descriptor = checkNotNull(output.getDescriptor(CCCD))
-        if (!txLimits.att(2, now) || !gatt.setCharacteristicNotification(output, true)) {
+        if (!txLimits.att(2, now)) {
+            attRateLimited = true
+            schedule(minOf(wakeDeadline, nextRetryAt(now)))
+            return
+        }
+        lastAttTxMs = now
+        if (!gatt.setCharacteristicNotification(output, true)) {
             schedule(minOf(wakeDeadline, now + FeatureLink.RETRY_MS))
             return
         }
@@ -702,7 +717,12 @@ class FeatureChannel internal constructor(
     }
 
     private fun write(gatt: BluetoothGatt, value: ByteArray, kind: Kind, deadline: Long, now: Long, ack: Ack? = null): Boolean {
-        if (!txLimits.att(value.size, now, wideClipboard = kind == Kind.WRITE && transfer?.wide == true)) return false
+        if (!txLimits.att(value.size, now, wideClipboard = kind == Kind.WRITE && transfer?.wide == true)) {
+            attRateLimited = true
+            return false
+        }
+        lastAttTxMs = now
+        attRateLimited = false
         val input = checkNotNull(input)
         val started = if (Build.VERSION.SDK_INT >= 33) {
             gatt.writeCharacteristic(input, value, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
@@ -762,6 +782,8 @@ class FeatureChannel internal constructor(
         ack = null
         deferredRequest = null
         retryNotBefore = 0
+        lastAttTxMs = 0
+        attRateLimited = false
         fragments = FeatureFragments()
         rxSequence = FeatureReceiveSequence()
         txSequence = 1

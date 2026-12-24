@@ -58,8 +58,20 @@ object HealthWatchSync {
         pin != null && active != null && incoming != null &&
             ((pin == active && active == incoming) || (pin == sole && (active == sole || active == incoming || incoming == sole)))
 
-    fun lastSync(c: Context) = prefs(c).getLong("lastSync",0)
-    private fun synced(c:Context) { prefs(c).edit().putLong("lastSync",System.currentTimeMillis()).apply() }
+    private var lastSyncWrittenElapsed = 0L
+    @Volatile private var lastSyncCached = 0L
+    fun lastSync(c: Context) = maxOf(lastSyncCached, prefs(c).getLong("lastSync", 0))
+    private fun synced(c: Context) {
+        val now = System.currentTimeMillis()
+        lastSyncCached = now
+        val elapsed = SystemClock.elapsedRealtime()
+        // Throttle async SharedPreferences writes so confirm()'s durable commit()
+        // never stalls behind a backlog of queued apply() fsyncs during record pulls.
+        if (lastSyncWrittenElapsed == 0L || elapsed - lastSyncWrittenElapsed >= 2_000L) {
+            lastSyncWrittenElapsed = elapsed
+            prefs(c).edit().putLong("lastSync", now).apply()
+        }
+    }
     fun isEnabled(c: Context) = prefs(c).contains("peer")
     fun isRawExportEnabled(c:Context) = prefs(c).getBoolean("raw",false)
     @Synchronized fun setRawExportEnabled(c:Context,enabled:Boolean) {
@@ -81,8 +93,25 @@ object HealthWatchSync {
         }
         return true
     }
+    private const val PASSIVE_FLUSH_THROTTLE_MS = 15_000L
+    private var lastPassiveFlushElapsed = 0L
+
+    private fun requestPassiveFlush(c: Context) {
+        val app = c.applicationContext
+        val now = SystemClock.elapsedRealtime()
+        val shouldFlush = synchronized(this) {
+            if (!isEnabled(app) || (lastPassiveFlushElapsed != 0L && now - lastPassiveFlushElapsed in 0L until PASSIVE_FLUSH_THROTTLE_MS)) false
+            else { lastPassiveFlushElapsed = now; true }
+        }
+        if (!shouldFlush) return
+        scope.launch(Dispatchers.IO) {
+            val flushed = runCatching { HealthBackground.flushPassive(app) }.getOrDefault(false)
+            if (flushed) recordsAvailable(app)
+        }
+    }
+
     @Synchronized internal fun connected(c:Context, owner:Any,p:String,signal:()->Unit) {
-        reset(); link=owner; peer=p; announce=signal; recordsAvailable(c)
+        reset(); link=owner; peer=p; announce=signal; recordsAvailable(c); requestPassiveFlush(c)
     }
     @Synchronized internal fun disconnected(owner:Any) {
         if(link !== owner) return
@@ -142,6 +171,7 @@ object HealthWatchSync {
             clearBatch()
             generation
         }
+        requestPassiveFlush(c)
         val export = raw && isRawExportEnabled(c)
         val skip = synchronized(this) { rejected.toSet() }
         val rows = runBlocking { HealthRecordStore(c).pending(16, export, skip) }
@@ -256,10 +286,20 @@ object HealthWatchSync {
                     (if (request.measurement != null) requests.value?.id == request.id else applying == request.id)
             }
             if (!current) return@launch
-            request.measurement?.let { openMeasurement(c, it) }
             runCatching { c.getSystemService(Vibrator::class.java)
                 .vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE)) }
-            if (request.measurement == null) applyRequest(c, p, request)
+            val measure = request.measurement
+            if (measure != null) {
+                if (measure != "breathing") {
+                    // Warm up Samsung service discovery concurrently while waking the screen.
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { com.gw7.netbridge.health.ipc.HealthPlatformClient(c).capabilities() }
+                    }
+                }
+                openMeasurement(c, measure)
+            } else {
+                applyRequest(c, p, request)
+            }
             delay(60_000L)
             requests.compareAndSet(request, null)
         }
@@ -302,38 +342,53 @@ object HealthWatchSync {
         }
     }
 
+    private const val REMOTE_NOTIFICATION_ID = 0x4c48006
+    private const val REMOTE_CHANNEL_ID = "loxis_health_remote"
+
+    fun dismissRemoteNotification(c: Context) {
+        runCatching { c.getSystemService(NotificationManager::class.java)?.cancel(REMOTE_NOTIFICATION_ID) }
+    }
+
     @Suppress("DEPRECATION")
     @android.annotation.SuppressLint("MissingPermission", "WakelockTimeout")
     private fun openMeasurement(c: Context, kind: String) {
         // A short, bounded screen wake for the review UI, never a sensor wake.
-        // The platform may ignore wake/background launch on a locked watch.
         runCatching {
             val power = c.getSystemService(PowerManager::class.java)
             if (!power.isInteractive)
                 power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                    "Loxis:HealthReview").acquire(3_000L)
+                    "Loxis:HealthReview").acquire(5_000L)
         }
         val intent = Intent(c, MeasurementActivity::class.java)
             .putExtra(MeasurementActivity.EXTRA_REMOTE_MEASURE, kind)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        runCatching { c.startActivity(intent) }
-        // Background starts can be silently suppressed. Keep a tappable, private fallback.
+        // Post the high-priority fullScreenIntent FIRST (matching FindDeviceController):
+        // on Wear OS 5/6 (Android 14-16), CATEGORY_ALARM + bypassDnd allows immediate
+        // full-screen launch even when background activity starts are throttled.
         runCatching {
-            val channel = "loxis_health_remote"
             val manager = c.getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(channel, "Watch measurements", NotificationManager.IMPORTANCE_HIGH))
+            val channel = NotificationChannel(REMOTE_CHANNEL_ID, "Watch measurements", NotificationManager.IMPORTANCE_HIGH).apply {
+                setBypassDnd(true)
+                enableVibration(true)
+                setSound(null, null)
+            }
+            manager.createNotificationChannel(channel)
             val pending = PendingIntent.getActivity(c, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            manager.notify(0x4c48006, Notification.Builder(c, channel)
+            manager.notify(REMOTE_NOTIFICATION_ID, Notification.Builder(c, REMOTE_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setContentTitle("Loxis Health")
                 .setContentText("Open the measurement requested on your iPhone")
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setPriority(Notification.PRIORITY_HIGH)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(pending)
                 .setFullScreenIntent(pending, true)
                 .setAutoCancel(true)
                 .setTimeoutAfter(60_000L)
                 .build())
-        }
+        }.onFailure { android.util.Log.w("HealthWatchSync", "Failed to post remote measurement notification", it) }
+        runCatching { c.startActivity(intent) }
+            .onFailure { android.util.Log.w("HealthWatchSync", "startActivity suppressed for remote measurement", it) }
         // Even when the OS declines both presentation paths, leave the
         // confirmed request available for local review until its deadline.
     }
