@@ -11,6 +11,14 @@ class HealthPlatformClient(context: Context) {
         try { samsung.discover() } catch (_: HealthClientException) { emptySet() },
         public.getSupportedHealthTrackerTypes(),
     )
+    // V2 has a separate public-only route. Merely advertising an averaged heart rate
+    // (or a vendor tracker with a similar name) cannot establish measured beat timing.
+    suspend fun supportsSleepV2(): Boolean = public.getSupportedHealthTrackerTypes().containsAll(
+        listOf(HealthTrackers.ACCELEROMETER_CONTINUOUS, HealthTrackers.HEART_BEAT_CONTINUOUS))
+    internal fun sleepV2Samples(tracker: String, epochClock: (Long) -> Long): Flow<SensorSample> {
+        require(tracker == HealthTrackers.ACCELEROMETER_CONTINUOUS || tracker == HealthTrackers.HEART_BEAT_CONTINUOUS)
+        return public.samples(tracker, accelerometerPeriodUs = 20_000, epochClock = epochClock)
+    }
     suspend fun getSupportedHealthTrackerTypes(): Set<String> = capabilities().all
     fun policyBlocked() = samsung.blocked()
     fun retryPolicy() = samsung.retry()

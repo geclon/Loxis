@@ -66,11 +66,12 @@ internal class SpotCollector(private val kind: Measure, private val startUtc: Lo
         private set
     var lastStatus: Int? = null
         private set
-    fun warmupHint(elapsedSec: Long): String = when (lastStatus) {
+    fun warmupHint(elapsedSec: Long): String = liveBpm?.let { "$it bpm · Waiting for beats… (${elapsedSec}s)" } ?: when (lastStatus) {
         null -> "Starting optical sensor… (${elapsedSec}s)"
         -8, -10 -> "Adjust watch snugly against skin (${elapsedSec}s)"
         -2, -3 -> "Hold wrist still (${elapsedSec}s)"
         0 -> "Detecting pulse… (${elapsedSec}s)"
+        1 -> "Signal found · waiting for beats… (${elapsedSec}s)"
         else -> "Warming up sensor… hold wrist still (${elapsedSec}s)"
     }
     fun add(s: SensorSample, elapsed: Long) {
@@ -80,9 +81,9 @@ internal class SpotCollector(private val kind: Measure, private val startUtc: Lo
             // A manual spot cannot reuse a buffered pre-session value or restore a
             // lock with a reordered report after a newer loss of contact.
             val age = startUtc + elapsed - t
-            // The public decoder maps elapsed time to this watch's clock. Keep only a
-            // rounding margin there; the existing vendor clock can differ by seconds.
-            val aheadTolerance = if (s.source == SensorSource.WEAR) 50L else 5_000L
+            // The public decoder maps elapsed time to this watch's clock. Allow a
+            // small margin for thread-switch / NTP jitter; the vendor clock can differ by seconds.
+            val aheadTolerance = if (s.source == SensorSource.WEAR) 500L else 5_000L
             if (s.trackerType != kind.tracker || t < startUtc || age !in -aheadTolerance..5_000L ||
                 t < (heartLastObserved ?: -1L)) return
             val bpm = s.values.firstOrNull()?.intValue?.takeIf { status == 1 && it in 20..250 }
@@ -121,7 +122,11 @@ internal class SpotCollector(private val kind: Measure, private val startUtc: Lo
         when (kind) {
             Measure.VARIABILITY, Measure.STRESS -> {
                 val values = SamsungMeasurements.intervals(s)
-                if (values.isEmpty() || (lockElapsed == null && values.all { it == null })) return
+                if (values.isEmpty() || (lockElapsed == null && values.all { it == null })) {
+                    // Surface live BPM during warmup without marking beat lock early.
+                    s.values.firstOrNull()?.intValue?.takeIf { it in 20..250 }?.let { liveBpm = it }
+                    return
+                }
                 // Wear timestamps individual peaks. Samsung timestamps a report which
                 // can contain zero or several beats, with up to a beat of phase jitter.
                 val good = values.filterNotNull()
@@ -176,6 +181,7 @@ internal class MeasurementSession(
     private val monotonic: () -> Long = SystemClock::elapsedRealtime,
     private val utc: () -> Long = System::currentTimeMillis,
     private val wait: suspend (Long) -> Unit = { delay(it) },
+    private val onFlush: (suspend (String) -> Unit)? = null,
 ) {
     private var resolvedTracker: String? = null
     private var profile: TrackerUserProfile? = null
@@ -187,6 +193,13 @@ internal class MeasurementSession(
             client.batchesResolved(route, tracker, profile, foregroundSpot = publicSpot).collect { batch ->
                 batch.samples.forEach { emit(it) }
             }
+        }
+    }, onFlush = { tracker ->
+        val route = caps
+        if (route != null && route.samsungName(tracker) != null && tracker.endsWith("CONTINUOUS")) {
+            try { client.flush(tracker) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { }
         }
     }) { this.resolvedTracker = resolvedTracker; this.profile = profile }
 
@@ -262,19 +275,19 @@ internal class MeasurementSession(
             Measure.BREATHING -> breathingMinutes * 60_000L
             else -> kind.seconds * 1_000L
         }
-        val warmupLimit = if (kind == Measure.HEART) kind.seconds * 1_000L else 20_000L
+        val warmupLimit = if (kind in setOf(Measure.HEART, Measure.VARIABILITY, Measure.STRESS)) 45_000L else 20_000L
         val collector = SpotCollector(kind, startUtc)
         val tracker = if (kind == Measure.BREATHING) null else resolvedTracker ?: kind.tracker
         fun currentHint(elapsed: Long, offset: Long?): String = when {
             kind == Measure.BREATHING -> if ((elapsed/1000)%10<4) "Breathe in gently" else "Breathe out gently"
             offset == null -> collector.warmupHint(elapsed / 1000)
             kind == Measure.HEART -> collector.liveBpm?.let { "$it bpm · Hold still" } ?: "Check wrist contact"
-            else -> collector.liveBpm?.let { "$it bpm · Hold still" } ?: "${collector.beatCount} beats · Hold still"
+            else -> collector.liveBpm?.let { "$it bpm · ${collector.beatCount} beats · Hold still" } ?: "${collector.beatCount} beats · Hold still"
         }
         fun emitProgress(elapsed: Long) {
             val offset = if (kind == Measure.BREATHING) 0L else collector.lockElapsed
             val active = if (offset == null) 0L else (elapsed - offset).coerceAtLeast(0L)
-            val remaining = if (kind == Measure.HEART && offset == null) warmupLimit - elapsed else duration - active
+            val remaining = if (offset == null && kind in setOf(Measure.HEART, Measure.VARIABILITY, Measure.STRESS)) warmupLimit - elapsed else duration - active
             progress(Progress(currentHint(elapsed, offset), ((remaining + 999) / 1000).toInt().coerceAtLeast(0), active.toFloat() / duration))
         }
         emitProgress(0L)
@@ -295,6 +308,12 @@ internal class MeasurementSession(
             }
             throw SessionIssue("The sensor stopped. Nothing was saved.")
         } }
+        val flushJob = if (tracker != null && onFlush != null && tracker.endsWith("CONTINUOUS")) launch {
+            while (true) {
+                wait(if (collector.lockElapsed == null) 3_000L else 5_000L)
+                onFlush.invoke(tracker)
+            }
+        } else null
         var elapsed: Long
         try {
             while (true) {
@@ -307,6 +326,7 @@ internal class MeasurementSession(
                 wait(minOf(if (offset == null || kind == Measure.HEART) 500L else 1000L, duration-active))
             }
         } finally {
+            flushJob?.cancelAndJoin()
             sensorJob?.cancelAndJoin()
         }
         val end = startUtc+elapsed

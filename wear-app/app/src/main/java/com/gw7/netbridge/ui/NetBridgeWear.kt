@@ -91,8 +91,13 @@ internal fun WatchPage(content: ScalingLazyListScope.() -> Unit) {
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colors.background),
         timeText = {
             Box(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxWidth().height(31.dp).background(
-                    Brush.verticalGradient(listOf(bridgeColors.background, bridgeColors.background, Color.Transparent))
+                Box(Modifier.fillMaxWidth().height(38.dp).background(
+                    Brush.verticalGradient(listOf(
+                        bridgeColors.background,
+                        bridgeColors.background,
+                        bridgeColors.background.copy(alpha = 0.72f),
+                        Color.Transparent
+                    ))
                 ))
                 TimeText()
             }

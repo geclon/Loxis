@@ -16,7 +16,11 @@ data class HealthRemoteRequest(val id: String, val measurement: String? = null, 
 object HealthWire {
     const val MAX_BYTES = 40 * 1024
     val measures = setOf("heartRate","spo2","skinTemp","hrv","stress","bia","mfbia","ecg","breathing","sweatLoss")
-    private val kinds = measures + setOf("steps","distance","floors","calories","overnightWindow","ppg","sleepState")
+    internal val sleepKinds = setOf("sleepEpoch", "sleepSession")
+    private val kinds = measures + setOf("steps","distance","floors","calories","overnightWindow","ppg","sleepState") + sleepKinds
+    private const val EPOCH = 30_000L
+    private const val MAX_EPOCHS = 1_440L
+    private val epochFields = setOf("sessionMs", "accSamples", "motionVariance", "hrMedianBpm", "hrMinBpm", "sdnnMs", "rmssdMs")
     private val uuid = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
     private val key = Regex("[A-Za-z][A-Za-z0-9]{0,47}")
     private val required = setOf("id","kind","startMs","endMs","values","source","quality")
@@ -25,11 +29,51 @@ object HealthWire {
         require(uuid.matches(r.id) && r.kind in kinds && r.startMs >= 0 && r.endMs >= r.startMs)
         require(r.source in setOf("wear","samsung","estimated","manual") && r.quality in setOf("measured","estimated","unknown"))
         require(r.values.size <= 48 && r.values.all { (k,v) -> key.matches(k) && v.isFinite() })
+        if (r.kind in sleepKinds) validateSleep(r)
         r.payloadBase64?.let {
-            require(r.kind in setOf("ecg","ppg") && it.length in 4..32768)
+            require(r.kind in setOf("ecg","ppg","sleepEpoch") && it.length in 4..32768)
             val bytes = Base64.getDecoder().decode(it)
             require(Base64.getEncoder().encodeToString(bytes) == it && (r.kind != "ecg" || bytes.size % 2 == 0))
+            if (r.kind == "sleepEpoch") {
+                require(bytes.size in 4..512 && bytes.size % 4 == 0)
+                var previous = -1
+                fun u16(i: Int) = (bytes[i].toInt() and 255) or ((bytes[i + 1].toInt() and 255) shl 8)
+                for (i in bytes.indices step 4) {
+                    val offset = u16(i)
+                    require(offset > previous && offset < EPOCH && u16(i + 2) in 300..2_000)
+                    previous = offset
+                }
+            }
         }
+    }
+
+    private fun validateSleep(r: HealthRecord) {
+        fun integer(key: String, max: Long): Long {
+            val n = requireNotNull(r.values[key])
+            require(n >= 0 && n <= max.toDouble() && n % 1.0 == 0.0)
+            return n.toLong()
+        }
+        require(r.source == "wear" && r.endMs <= 9_007_199_254_740_991L && r.startMs % EPOCH == 0L)
+        val duration = r.endMs - r.startMs
+        if (r.kind == "sleepSession") {
+            val n = integer("epochs", MAX_EPOCHS)
+            require(n > 0 && duration == n * EPOCH && r.values.size == 1 &&
+                r.payloadBase64 == null && r.quality == "measured")
+            return
+        }
+        val origin = integer("sessionMs", 9_007_199_254_740_991L)
+        val samples = integer("accSamples", 750)
+        require(duration == EPOCH && origin % EPOCH == 0L &&
+            r.startMs - origin in 0L until MAX_EPOCHS * EPOCH && r.values.keys.all { it in epochFields })
+        require(r.quality == "measured" || (r.quality == "unknown" && samples == 0L &&
+            r.payloadBase64 == null && r.values.size == 2))
+        r.values["motionVariance"]?.let { require(samples >= 675 && it in 0.0..120_000.0) }
+        val median = r.values["hrMedianBpm"]
+        val minimum = r.values["hrMinBpm"]
+        require(median == null || median in 30.0..200.0)
+        require(minimum == null || minimum in 30.0..(median ?: 200.0))
+        for (key in listOf("sdnnMs", "rmssdMs")) r.values[key]?.let { require(it in 0.0..1700.0) }
+        require(r.payloadBase64 == null || r.payloadBase64.length <= 684)
     }
 
     fun encodeRecord(record: HealthRecord): String {

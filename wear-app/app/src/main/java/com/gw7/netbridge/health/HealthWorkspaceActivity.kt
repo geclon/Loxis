@@ -141,11 +141,24 @@ class HealthWorkspaceActivity : ComponentActivity() {
         var profile by remember { mutableStateOf<com.gw7.netbridge.health.sync.HealthUserProfile?>(null) }
         var capabilities by remember { mutableStateOf<com.gw7.netbridge.health.ipc.HealthCapabilities?>(null) }
         var page by remember { mutableStateOf("Health") }
+        var sleepV2Supported by remember { mutableStateOf<Boolean?>(null) }
+        LaunchedEffect(page, revision, settings?.overnight) {
+            sleepV2Supported = null
+            if (page == "Sleep" && settings?.overnight == true) {
+                sleepV2Supported = try { client.supportsSleepV2() }
+                    catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+            }
+        }
         var editing by remember { mutableStateOf(false) }
         var todaySteps by remember { mutableStateOf<Int?>(null) }
         LaunchedEffect(revision, settings?.enabled) {
             profile = HealthRecordStore(this@HealthWorkspaceActivity).profile()
-            capabilities = runCatching { client.capabilities() }.getOrNull()
+        }
+        // The V2 screen needs only its public sensor check, not vendor discovery for Advanced.
+        LaunchedEffect(page, revision, settings?.enabled) {
+            capabilities = if (page == "Advanced" && settings?.enabled == true) {
+                try { client.capabilities() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            } else null
         }
         LaunchedEffect(page, revision, settings?.enabled) {
             todaySteps = runCatching { HealthRecordStore(this@HealthWorkspaceActivity).observedStepsToday() }.getOrNull()
@@ -246,8 +259,7 @@ class HealthWorkspaceActivity : ComponentActivity() {
                             }
                         }.joinToString("\n")) }
                         item { WatchAction("Apply on watch", enabled = !busy) {
-                            if (HealthWatchSync.take(proposal.id) != null) configure(proposed.copy(
-                                enabled = settings.enabled, passive = settings.passive, rawPpg = settings.rawPpg && proposed.overnight))
+                            if (HealthWatchSync.take(proposal.id) != null) configure(proposed.withWatchConsent(settings))
                         } }
                         item { WatchAction("Decline") { HealthWatchSync.take(proposal.id) } }
                     }
@@ -312,10 +324,28 @@ class HealthWorkspaceActivity : ComponentActivity() {
                         item { StepControl("From $start:00", start, 0..23) { if (it != end) configure(settings.copy(scheduleStartHour = it)) } }
                         item { StepControl("Until $end:00", end, 0..23) { if (it != start) configure(settings.copy(scheduleEndHour = it)) } }
                     }
-                    item { WatchAction("Blood oxygen", if (settings.sleepSpo2) "On" else "Off", enabled = !busy) {
+                    if (settings.overnight) {
+                        val status = when {
+                            heartGrant != null -> "Sensor permission needed"
+                            sleepV2Supported == null -> "Checking sensors"
+                            sleepV2Supported != true -> "Unavailable on this watch"
+                            settings.sleepV2 -> "On"
+                            else -> "Off"
+                        }
+                        val canEnable = sleepV2Supported == true && heartGrant == null
+                        item { WatchAction(if (settings.sleepV2) "Turn off sleep stages V2" else "Sleep stages V2", status,
+                            enabled = !busy && (settings.sleepV2 || canEnable)) {
+                            configure(settings.copy(sleepV2 = !settings.sleepV2))
+                        } }
+                        item { WatchDetail(if (sleepV2Supported == false && heartGrant == null)
+                            "V2 needs a public beat sensor and accelerometer. Use standard sleep tracking with V2 off."
+                        else "V2 records motion and beat intervals for up to 12 hours and uses more battery. To estimate stages, enable Sleep V2 sync on your updated iPhone.") }
+                    }
+                    if (settings.sleepV2) item { WatchDetail("Spot oxygen, wrist temperature and raw PPG recording are paused. Turning V2 off erases unsynced V2 records on this watch.") }
+                    if (!settings.sleepV2) item { WatchAction("Blood oxygen", if (settings.sleepSpo2) "On" else "Off", enabled = !busy) {
                         configure(settings.copy(sleepSpo2 = !settings.sleepSpo2))
                     } }
-                    item { WatchAction("Skin temperature", if (settings.sleepSkinTemp) "On" else "Off", enabled = !busy) {
+                    if (!settings.sleepV2) item { WatchAction("Skin temperature", if (settings.sleepSkinTemp) "On" else "Off", enabled = !busy) {
                         configure(settings.copy(sleepSkinTemp = !settings.sleepSkinTemp))
                     } }
                     item { WatchDetail("Sleep tracking may use more battery.") }
@@ -350,7 +380,7 @@ class HealthWorkspaceActivity : ComponentActivity() {
                     if (synced) item { WatchAction(if (HealthWatchSync.isRawExportEnabled(this@HealthWorkspaceActivity)) "Stop raw PPG sharing" else "Share raw PPG") {
                         HealthWatchSync.setRawExportEnabled(this@HealthWorkspaceActivity, !HealthWatchSync.isRawExportEnabled(this@HealthWorkspaceActivity)); revision++
                     } }
-                    if (settings.overnight) item { WatchAction(if (settings.rawPpg) "Stop raw PPG recording" else "Record raw PPG") { configure(settings.copy(rawPpg = !settings.rawPpg)) } }
+                    if (settings.overnight && !settings.sleepV2) item { WatchAction(if (settings.rawPpg) "Stop raw PPG recording" else "Record raw PPG") { configure(settings.copy(rawPpg = !settings.rawPpg)) } }
                     if (client.policyBlocked()) {
                         item { WatchDetail(com.gw7.netbridge.health.ipc.SAMSUNG_POLICY_GUIDANCE) }
                         item { WatchAction("Retry") { client.retryPolicy(); revision++ } }

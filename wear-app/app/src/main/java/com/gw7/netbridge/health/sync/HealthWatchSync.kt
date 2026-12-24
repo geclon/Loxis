@@ -34,6 +34,8 @@ object HealthWatchSync {
     private var bytes: ByteArray? = null
     private var started = false
     private var includeRaw = false
+    // Unknown until this pinned central's first protected rewind. Announce once so it can negotiate.
+    private var includeSleepV2: Boolean? = null
     private var applying: String? = null
     // Extended rewind opts in to sequential reads and reports the central's
     // negotiated write capacity. Old clients still explicitly advance each frame.
@@ -117,7 +119,7 @@ object HealthWatchSync {
         if(link !== owner) return
         reset();link=null;peer=null;announce=null
     }
-    private fun reset() { generation++;rejected.clear();streamMtu=null;timer?.cancel();timer=null;clearBatch();applying=null;requests.value=null;partial=ByteArray(0);staged=null }
+    private fun reset() { generation++;rejected.clear();streamMtu=null;includeSleepV2=null;timer?.cancel();timer=null;clearBatch();applying=null;requests.value=null;partial=ByteArray(0);staged=null }
     private fun clearBatch(){batch=emptyList();bytes=null;pos=0;lastLength=0;started=false}
     private fun allowed(c:Context,p:String?):Boolean {
         val pin = prefs(c).getString("peer", null) ?: return false
@@ -141,7 +143,8 @@ object HealthWatchSync {
                 if (generation != epoch || timer !== coroutineContext.job) return@launch
                 timer = null
             }
-            val pending = runCatching { HealthRecordStore(c).pending(1, isRawExportEnabled(c)) }
+            val mayRequestSleep = synchronized(this@HealthWatchSync) { includeSleepV2 != false }
+            val pending = runCatching { HealthRecordStore(c).pending(1, isRawExportEnabled(c), includeSleepV2 = mayRequestSleep) }
             if (pending.getOrNull()?.isNotEmpty() == true) signal(c, epoch)
         }
     }
@@ -174,7 +177,8 @@ object HealthWatchSync {
         requestPassiveFlush(c)
         val export = raw && isRawExportEnabled(c)
         val skip = synchronized(this) { rejected.toSet() }
-        val rows = runBlocking { HealthRecordStore(c).pending(16, export, skip) }
+        val sleepV2 = synchronized(this) { includeSleepV2 == true }
+        val rows = runBlocking { HealthRecordStore(c).pending(16, export, skip, includeSleepV2 = sleepV2) }
         synchronized(this) {
             if (epoch != generation || !allowed(c, p)) return false
             includeRaw = export && isRawExportEnabled(c)
@@ -188,7 +192,7 @@ object HealthWatchSync {
     @Synchronized internal fun read(c:Context,p:String,mtu:Int?,offset:Int=0):ByteArray? {
         if(!allowed(c,p) || !started) return null
         val r=batch.firstOrNull() ?: return byteArrayOf(0)
-        if(r.kind=="ppg" && !isRawExportEnabled(c)) return null
+        if ((r.kind == "ppg" && !isRawExportEnabled(c)) || (r.kind in HealthWire.sleepKinds && includeSleepV2 != true)) return null
         val b=bytes ?: HealthWire.records(r).also { require(it.size<=HealthWire.MAX_BYTES);bytes=it }
         // Only a fresh ATT read advances. A Read Blob continuation must see
         // the same frame. Stay below MTU-1 so iOS need not probe for more.
@@ -202,15 +206,16 @@ object HealthWatchSync {
     }
     /** Protected ATT writes are <=17 bytes even on the default MTU. Runs on the dedicated GATT worker. */
     internal fun control(c:Context,p:String,b:ByteArray):Boolean {
-        if ((b.size == 2 || b.size == 4) && b[0] == 3.toByte() && b[1] in 0..1) {
+        if ((b.size == 2 || b.size == 4) && b[0] == 3.toByte() && b[1] in 0..3) {
             val hint = if (b.size == 4) (b[2].toInt() and 255) or ((b[3].toInt() and 255) shl 8) else null
             if (hint != null && hint !in 23..517) return false
             val epoch = synchronized(this) {
                 if (!allowed(c,p)) return false
+                includeSleepV2 = b[1].toInt() and 2 != 0
                 streamMtu = hint
                 generation
             }
-            return rewind(c, p, b[1] == 1.toByte(), epoch)
+            return rewind(c, p, b[1].toInt() and 1 != 0, epoch)
         }
         // Declining a fully delivered malformed/conflicting envelope never
         // deletes or ACKs it. Defer it until the next authenticated session.
@@ -325,10 +330,7 @@ object HealthWatchSync {
                 when {
                     r.profile != null -> store.saveProfile(r.profile)
                     r.settings != null -> {
-                        HealthBackground.configure(c, r.settings.copy(
-                            enabled = current.enabled, passive = current.passive,
-                            rawPpg = current.rawPpg && r.settings.overnight
-                        ))
+                        HealthBackground.configure(c, r.settings.withWatchConsent(current))
                         true
                     }
                     else -> false

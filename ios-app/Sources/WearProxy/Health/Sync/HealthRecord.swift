@@ -19,9 +19,60 @@ public struct HealthRecord: Codable, Equatable, Identifiable, Sendable {
             guard (1...48).contains(k.utf8.count), let a=k.utf8.first, HealthWire.alpha(a),
                   k.utf8.allSatisfy({ HealthWire.alpha($0) || (48...57).contains($0) }), v.isFinite else { throw HealthWire.Error.invalid }
         }
+        if isSleepFeature { try validateSleepFeature(); return }
         if let p=payloadBase64 {
-            guard kind=="ecg" || kind=="ppg", (4...32768).contains(p.utf8.count),
-                  let d=Data(base64Encoded:p),d.base64EncodedString()==p,kind != "ecg" || d.count%2==0 else { throw HealthWire.Error.invalid }
+            guard ["ecg","ppg"].contains(kind), (4...32768).contains(p.utf8.count),
+                  let d=Data(base64Encoded:p),d.count <= 24 * 1024,d.base64EncodedString()==p,
+                  kind != "ecg" || d.count%2==0 else { throw HealthWire.Error.invalid }
+        }
+    }
+    var isSleepFeature: Bool { kind == "sleepEpoch" || kind == "sleepSession" }
+    var withoutPayload: HealthRecord {
+        guard payloadBase64 != nil else { return self }
+        return .init(id:id,kind:kind,startMs:startMs,endMs:endMs,values:values,source:source,quality:quality)
+    }
+
+    // Public motion and measured intervals only. A source or duration label
+    // alone is insufficient. Decode little endian pairs without unaligned loads.
+    private func validateSleepFeature() throws {
+        let ms: Int64 = 30_000
+        guard source == "wear", startMs % ms == 0, endMs <= 9_007_199_254_740_991 else {
+            throw HealthWire.Error.invalid
+        }
+        let span = endMs - startMs
+        if kind == "sleepSession" {
+            guard quality == "measured", payloadBase64 == nil, Set(values.keys) == ["epochs"],
+                  span % ms == 0, (1...1440).contains(span / ms),
+                  values["epochs"] == Double(span / ms) else { throw HealthWire.Error.invalid }
+            return
+        }
+        let keys: Set<String> = ["sessionMs","accSamples","motionVariance","hrMedianBpm","hrMinBpm","sdnnMs","rmssdMs"]
+        guard span == ms, Set(values.keys).isSubset(of:keys),
+              let s = values["sessionMs"], let session = Int64(exactly:s),
+              session >= 0, session % ms == 0, session <= startMs, startMs - session < 1440 * ms,
+              let a = values["accSamples"], let samples = Int(exactly:a), (0...750).contains(samples),
+              quality == "measured" || (quality == "unknown" && samples == 0 && values.count == 2 && payloadBase64 == nil)
+        else { throw HealthWire.Error.invalid }
+        if let v = values["motionVariance"], !(samples >= 675 && (0...120_000).contains(v)) { throw HealthWire.Error.invalid }
+        for key in ["hrMedianBpm","hrMinBpm"] {
+            if let v = values[key], !(30...200).contains(v) { throw HealthWire.Error.invalid }
+        }
+        if let min = values["hrMinBpm"], let median = values["hrMedianBpm"], min > median {
+            throw HealthWire.Error.invalid
+        }
+        for key in ["sdnnMs","rmssdMs"] {
+            if let v = values[key], !(0...1700).contains(v) { throw HealthWire.Error.invalid }
+        }
+        guard let p = payloadBase64 else { return }
+        guard (4...684).contains(p.utf8.count), let data = Data(base64Encoded:p), data.base64EncodedString() == p,
+              (4...512).contains(data.count), data.count % 4 == 0 else { throw HealthWire.Error.invalid }
+        let bytes = [UInt8](data)
+        var previous = -1
+        for i in stride(from:0,to:bytes.count,by:4) {
+            let t = Int(bytes[i]) | Int(bytes[i+1]) << 8
+            let ibi = Int(bytes[i+2]) | Int(bytes[i+3]) << 8
+            guard t > previous, t < 30_000, (300...2000).contains(ibi) else { throw HealthWire.Error.invalid }
+            previous = t
         }
     }
 }
@@ -38,13 +89,26 @@ public struct HealthUserProfile: Codable, Equatable, Sendable {
 
 /// One record at a time. A cursor from an old transfer, inconsistent total or oversize ATT frame
 /// is not a partial record. Callers discard the entire assembly after an error/disconnect.
+enum HealthPullMode {
+    case sleepStreaming, legacyStreaming, explicitOffsets
+    var streaming: Bool { self != .explicitOffsets }
+    var sleep: Bool { self == .sleepStreaming }
+    var fallback: Self? {
+        switch self {
+        case .sleepStreaming: return .legacyStreaming
+        case .legacyStreaming: return .explicitOffsets
+        case .explicitOffsets: return nil
+        }
+    }
+}
+
 struct HealthReadCursor {
     private(set) var buffer=Data()
     private var total=0
     // Extended rewind also negotiates sequential reads. The no-response
     // capacity excludes three ATT bytes. A with-response write can be long.
-    static func rewind(raw: Bool, writeCapacity: Int?) -> Data {
-        var request = Data([3,raw ? 1 : 0])
+    static func rewind(raw: Bool, writeCapacity: Int?, sleepV2: Bool = false) -> Data {
+        var request = Data([3,(raw ? 1 : 0) | (sleepV2 ? 2 : 0)])
         if let writeCapacity {
             let mtu = min(514,max(20,writeCapacity)) + 3
             request.append(UInt8(truncatingIfNeeded: mtu))
@@ -68,7 +132,7 @@ public enum HealthWire {
     enum Error: Swift.Error { case invalid, disabled, full }
     static let maxBytes=40960
     static let measures:Set<String>=["heartRate","spo2","skinTemp","hrv","stress","bia","mfbia","ecg","breathing","sweatLoss"]
-    static let kinds=measures.union(["steps","distance","floors","calories","overnightWindow","ppg","sleepState"])
+    static let kinds=measures.union(["steps","distance","floors","calories","overnightWindow","ppg","sleepState","sleepEpoch","sleepSession"])
     static func alpha(_ x:UInt8)->Bool { (65...90).contains(x) || (97...122).contains(x) }
     static func uuid(_ s:String)->Bool { s.utf8.count == 36 && UUID(uuidString:s)?.uuidString.lowercased()==s }
     static func encode<T:Encodable>(_ value:T) throws -> Data {
@@ -109,7 +173,10 @@ public enum HealthWire {
         guard (1...maxBytes).contains(d.count), let obj=try JSONSerialization.jsonObject(with:d) as? [String:Any],
               Set(obj.keys)==["records","type","v"], let rows=obj["records"] as? [[String:Any]],rows.count==1 else { throw Error.invalid }
         let required:Set<String>=["id","kind","startMs","endMs","values","source","quality"]
-        for row in rows { guard Set(row.keys)==required || Set(row.keys)==required.union(["payloadBase64"]) else { throw Error.invalid } }
+        for row in rows {
+            guard Set(row.keys) == required || (Set(row.keys) == required.union(["payloadBase64"]) && row["payloadBase64"] is String)
+            else { throw Error.invalid }
+        }
         let msg=try JSONDecoder().decode(Records.self,from:d)
         guard msg.v==1,msg.type=="records" else { throw Error.invalid }
         try msg.records.forEach {try $0.validate()}

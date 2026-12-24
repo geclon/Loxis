@@ -139,6 +139,9 @@ class BackgroundFeaturesTest {
             }
         }
         assertEquals(good, result); assertTrue(closed)
+        // 4 s FIFO batching + screen-off wakeup lag (~7 s) must still be accepted; >15 s rejected.
+        assertTrue(validStillPulse(hr(3_000L, 64, 1), 1_000L, 10_000L))
+        assertFalse(validStillPulse(hr(3_000L, 64, 1), 1_000L, 19_000L))
     }
     @Test fun publicMotionRequiresActualSpanAndRejectsWalkingOrMissingData() = runBlocking {
         fun samples(delta: Long, movement: Float) = kotlinx.coroutines.flow.flow {

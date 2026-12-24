@@ -1,0 +1,114 @@
+import Foundation
+#if canImport(CoreML)
+import CoreML
+#endif
+
+enum CoreMLSleepStageV2 {
+    typealias Predictor = CoreMLSleepStageClassifier.Predictor
+    private static let classes: [HealthSleepStage] = [.awake, .light, .deep, .rem]
+    static let epoch: Int64 = 30_000
+
+    static func stages(records: [HealthRecord], markers: [HealthRecord], predict: Predictor = bundledPrediction)
+        -> [HealthSleepStageWindow] {
+        // A finished marker describes one exact UTC grid. Conflicting markers (including
+        // identical starts) make the affected time interval ambiguous, not two nights.
+        let valid = markers.filter { marker in
+            guard marker.kind == "sleepSession", marker.source == "wear", marker.quality == "measured",
+                  marker.startMs >= 0, marker.startMs % epoch == 0, marker.endMs > marker.startMs else { return false }
+            let span = marker.endMs - marker.startMs
+            return span % epoch == 0 && (60...1440).contains(span / epoch) &&
+                marker.values["epochs"] == Double(span / epoch)
+        }.sorted { ($0.startMs, $0.endMs) < ($1.startMs, $1.endMs) }
+        let sessions = Dictionary(grouping: records) { $0.values["sessionMs"] }
+        var result = [HealthSleepStageWindow]()
+        var latestEnd: Int64 = -1
+        for (offset, marker) in valid.enumerated() {
+            let first = marker.startMs, span = marker.endMs - first
+            let overlaps = first < latestEnd || (offset + 1 < valid.count && valid[offset + 1].startMs < marker.endMs)
+            latestEnd = max(latestEnd, marker.endMs)
+            guard !overlaps, let group = sessions[Double(first)], group.count == Int(span / epoch) else { continue }
+            let ordered = group.sorted { $0.startMs < $1.startMs }
+            var motion = [Double?](), beats = [[SleepV2Features.Beat]]()
+            for (index, record) in ordered.enumerated() {
+                guard record.kind == "sleepEpoch", record.source == "wear",
+                      record.startMs == first + Int64(index) * epoch,
+                      record.endMs == first + Int64(index + 1) * epoch,
+                      let samples = record.values["accSamples"], samples.rounded() == samples,
+                      (0...750).contains(samples),
+                      record.quality == "measured" ||
+                          (record.quality == "unknown" && samples == 0 && record.payloadBase64 == nil &&
+                           record.values.count == 2),
+                      let decoded = decode(record.payloadBase64, epochIndex: index) else { break }
+                let value = record.values["motionVariance"]
+                motion.append(samples >= 675 ? value.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } : nil)
+                beats.append(decoded)
+            }
+            guard motion.count == ordered.count, motion.compactMap({ $0 }).count >= 60 else { continue }
+            // Unlike the offline benchmark, show no label for motion-only or beat-only slots.
+            let observed = motion.indices.map { motion[$0] != nil && beats[$0].count >= 6 }
+            guard observed.contains(true) else { continue }
+            let inputs = SleepV2Features.extract(motion: motion, beats: beats)
+            guard let rows = try? predict(inputs), rows.count == ordered.count,
+                  rows.allSatisfy({ row in
+                      row.count == 4 && row.allSatisfy { $0.isFinite && (0...1).contains($0) } &&
+                          abs(row.reduce(0, +) - 1) < 0.005
+                  }) else { continue }
+            for (index, record) in ordered.enumerated() {
+                let row = rows[index]
+                let best = row.firstIndex(of: row.max() ?? 0) ?? 0
+                result.append(HealthSleepStageWindow(recordID: record.id,
+                    start: Date(timeIntervalSince1970: Double(record.startMs) / 1000),
+                    end: Date(timeIntervalSince1970: Double(record.endMs) / 1000),
+                    stage: observed[index] ? classes[best] : .unknown, isV2: true))
+            }
+        }
+        return result
+    }
+
+    private static func decode(_ payload: String?, epochIndex: Int) -> [SleepV2Features.Beat]? {
+        guard let payload else { return [] }
+        guard let data = Data(base64Encoded: payload), (4...512).contains(data.count), data.count % 4 == 0 else { return nil }
+        let bytes = [UInt8](data)
+        var beats = [SleepV2Features.Beat]()
+        var previous = -1
+        for i in stride(from: 0, to: bytes.count, by: 4) {
+            let time = Int(bytes[i]) | Int(bytes[i + 1]) << 8
+            let ibi = Int(bytes[i + 2]) | Int(bytes[i + 3]) << 8
+            guard time > previous, time < Int(epoch), (300...2000).contains(ibi) else { return nil }
+            beats.append(.init(seconds: Double(epochIndex * Int(epoch) + time) / 1000, interval: Double(ibi)))
+            previous = time
+        }
+        return beats
+    }
+
+    static func bundledPrediction(_ features: [[Float]]) throws -> [[Float]]? {
+        #if canImport(CoreML)
+        guard let model = bundled else { return nil }
+        return try CoreMLSleepStageClassifier.probabilities(features, model: model, width: 24)
+        #else
+        return nil
+        #endif
+    }
+
+    #if canImport(CoreML)
+    private static let bundled: MLModel? = {
+        guard let url = Bundle.main.url(forResource: "LoxisSleepStageNetV2", withExtension: "mlmodelc"),
+              let model = try? MLModel(contentsOf: url, configuration: MLModelConfiguration()),
+              compatible(model) else { return nil }
+        return model
+    }()
+
+    static func compatible(_ model: MLModel) -> Bool {
+        let description = model.modelDescription
+        guard let metadata = description.metadata[.creatorDefinedKey] as? [String: String],
+              metadata["feature_spec.json"] == SleepV2Features.contract,
+              description.inputDescriptionsByName.count == 1, description.outputDescriptionsByName.count == 1,
+              let input = description.inputDescriptionsByName["features"]?.multiArrayConstraint,
+              input.dataType == .float32, input.shape.count == 3, input.shape[0].intValue == 1,
+              (1...2880).contains(input.shape[1].intValue), input.shape[2].intValue == 24,
+              description.outputDescriptionsByName["stage_probs"]?.multiArrayConstraint?.dataType == .float32
+        else { return false }
+        return true
+    }
+    #endif
+}

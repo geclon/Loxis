@@ -62,11 +62,14 @@ struct HealthSleepExportSample {
     let syncID: String
 }
 enum HealthSleepExportPlan {
+    // Existing explicit consent applies to standard stage estimates only. Experimental V2
+    // windows never authorize a .sleepAnalysis request or a write, even if passed directly.
     static func samples(_ windows: [HealthSleepStageWindow], includeSleepStages: Bool = false, now: Date = Date()) -> [HealthSleepExportSample] {
         guard includeSleepStages else { return [] }
         var seen = Set<String>(), previousEnd = Date.distantPast
-        return windows.sorted { ($0.start, $0.end, $0.recordID) < ($1.start, $1.end, $1.recordID) }.compactMap { window in
-            guard window.stage != .unknown, window.start >= previousEnd, window.end > window.start, window.end <= now,
+        let eligible = windows.filter { !$0.isV2 && $0.stage != .unknown }
+        return eligible.sorted { ($0.start, $0.end, $0.recordID) < ($1.start, $1.end, $1.recordID) }.compactMap { window in
+            guard window.start >= previousEnd, window.end > window.start, window.end <= now,
                   UUID(uuidString: window.recordID) != nil, seen.insert(window.recordID).inserted else { return nil }
             previousEnd = window.end
             return HealthSleepExportSample(window: window, syncID: "com.loxis.health.v1.\(window.recordID).sleepStage")

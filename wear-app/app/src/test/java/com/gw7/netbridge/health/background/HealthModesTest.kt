@@ -34,6 +34,16 @@ class HealthModesTest {
         assertEquals(StressMode.MANUAL_ONLY, preset.stressMode)
     }
 
+    @Test fun onlyWatchCanGrantV2AndLegacyPhoneSettingsPreserveExistingConsent() {
+        assertFalse(HealthSettings().sleepV2 || HealthSettings.samsungDefaults().sleepV2)
+        val local = HealthSettings(enabled = true, overnight = true)
+        val proposal = HealthSettings(overnight = true, sleepV2 = true, rawPpg = true)
+        val merged = proposal.withWatchConsent(local)
+        assertFalse(merged.sleepV2 || merged.rawPpg)
+        assertTrue(proposal.copy(sleepV2 = false).withWatchConsent(local.copy(sleepV2 = true)).sleepV2)
+        assertFalse(proposal.copy(overnight = false).withWatchConsent(local.copy(sleepV2 = true)).sleepV2)
+    }
+
     @Test fun batteryBoundary() {
         assertTrue(powerPaused(true,90))
         assertTrue(powerPaused(false,15))

@@ -35,7 +35,9 @@ internal class PublicSensorClient(
     }
 
     @Suppress("UNUSED_PARAMETER") // Public Android sensors neither need nor transmit profile data.
-    fun samples(trackerType: String, profile: TrackerUserProfile? = null, exerciseType: String? = null, batchUs: Int = 0, foregroundSpot: Boolean = false): Flow<SensorSample> =
+    fun samples(trackerType: String, profile: TrackerUserProfile? = null, exerciseType: String? = null, batchUs: Int = 0, foregroundSpot: Boolean = false,
+        accelerometerPeriodUs: Int = SensorManager.SENSOR_DELAY_NORMAL,
+        epochClock: ((Long) -> Long)? = null): Flow<SensorSample> =
         callbackFlow {
             val type = HealthTrackers.publicTypes[trackerType] ?: throw HealthClientException(HealthFailure.UNSUPPORTED_TRACKER, "Unknown public sensor.")
             val required = HealthPermissions.requiredFor(app, trackerType, SensorSource.WEAR)
@@ -46,9 +48,12 @@ internal class PublicSensorClient(
             val sensor = sensors.getDefaultSensor(type)
                 ?: throw HealthClientException(HealthFailure.SENSOR_UNAVAILABLE, "This watch does not expose this sensor.")
             val spot = foregroundSpot && trackerType == HealthTrackers.HEART_RATE_CONTINUOUS
-            val decoder = SampleDecoder(trackerType, SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis(), reportHeartLoss = spot)
+            val registeredNs = SystemClock.elapsedRealtimeNanos()
+            val decoder = SampleDecoder(trackerType, registeredNs, epochClock?.invoke(registeredNs) ?: System.currentTimeMillis(), reportHeartLoss = spot)
+            var hadValidHeart = false
             fun offer(sample: SensorSample?) {
                 if (sample == null) return
+                if (spot) hadValidHeart = sample.values.getOrNull(2)?.intValue == 1 && sample.values.firstOrNull()?.intValue != null
                 val offered = trySend(sample)
                 if (offered.isFailure && !offered.isClosed) close(HealthClientException(HealthFailure.SENSOR_FAILURE, "Sensor data could not be delivered in time."))
             }
@@ -62,8 +67,9 @@ internal class PublicSensorClient(
                     if (sensor?.type != type) return
                     if (!granted()) { close(denied()); return }
                     decoder.onAccuracyChanged(accuracy)
-                    if (spot && accuracy <= SensorManager.SENSOR_STATUS_UNRELIABLE) {
-                        // An accuracy-only callback can invalidate the displayed BPM; it is not a reading.
+                    // Avoid advancing lastEvent with wall time during warmup: real sensor-hub
+                    // timestamps can lag callback delivery slightly and would be dropped.
+                    if (spot && accuracy <= SensorManager.SENSOR_STATUS_UNRELIABLE && hadValidHeart) {
                         val now = SystemClock.elapsedRealtimeNanos()
                         offer(decoder.decode(now, now, accuracy, floatArrayOf()))
                     }
@@ -71,8 +77,9 @@ internal class PublicSensorClient(
             }
             var flushJob: Job? = null
             try {
-                // Normal rate (~5 Hz when honored) is sufficient for wrist motion; HR/beat are on-change.
-                if (!sensors.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL, if (spot) 0 else batchUs)) {
+                // Only V2 requests 50 Hz motion; the driver may deliver fewer samples.
+                // HR and beat events retain their normal reporting mode.
+                if (!sensors.registerListener(listener, sensor, if (type == Sensor.TYPE_ACCELEROMETER) accelerometerPeriodUs else SensorManager.SENSOR_DELAY_NORMAL, if (spot) 0 else batchUs)) {
                     throw HealthClientException(HealthFailure.SENSOR_FAILURE, "Sensor registration was declined.")
                 }
                 // Drain only this foreground registration. No flush can create a BPM;

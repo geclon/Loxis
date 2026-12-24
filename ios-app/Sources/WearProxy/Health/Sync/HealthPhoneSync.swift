@@ -75,29 +75,70 @@ final class HealthInbox {
         return try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey])
             .filter { $0.pathExtension == "json" && HealthWire.uuid($0.deletingPathExtension().lastPathComponent) }
     }
-    private func summary(_ r: HealthRecord) -> HealthRecord {
-        .init(id:r.id,kind:r.kind,startMs:r.startMs,endMs:r.endMs,values:r.values,source:r.source,quality:r.quality)
+    // Read only the index fields into persistent UI summaries. A cold cache may
+    // need to scan protected JSON files, but does not decode/retain ECG, PPG or
+    // beat buffers on that path.
+    private struct Header: Decodable {
+        let id, kind, source, quality: String
+        let startMs, endMs: Int64
+        let values: [String:Double]
+        var record: HealthRecord {
+            .init(id:id,kind:kind,startMs:startMs,endMs:endMs,values:values,source:source,quality:quality)
+        }
     }
-    func record(_ id: String) throws -> HealthRecord? {
+    func record(_ id: String, headerOnly:Bool = false) throws -> HealthRecord? {
         guard HealthWire.uuid(id) else { throw HealthWire.Error.invalid }
         guard !(try deletedIDs()).contains(id) else { return nil }
         do {
-            let row = try JSONDecoder().decode(HealthRecord.self, from: Data(contentsOf: file(id)))
+            let handle = try FileHandle(forReadingFrom:file(id))
+            defer { try? handle.close() }
+            guard let data = try handle.read(upToCount: HealthWire.maxBytes + 1), (1...HealthWire.maxBytes).contains(data.count) else {
+                throw HealthWire.Error.invalid
+            }
+            let decoder = JSONDecoder()
+            let row = headerOnly ? try decoder.decode(Header.self,from:data).record : try decoder.decode(HealthRecord.self,from:data)
+            // Unshipped experimental V2 records may have a different provenance
+            // or shape. Quarantine them without hiding unrelated legacy records.
+            do { try row.validate() } catch { if row.isSleepFeature { return nil }; throw error }
             guard row.id == id else { throw HealthWire.Error.invalid }
             return row
         }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
     }
     func summaries() throws -> [HealthRecord] {
         if summaryCache == nil {
             var result = [String: HealthRecord]()
             for url in try recordFiles() {
-                if let r = try record(url.deletingPathExtension().lastPathComponent) { result[r.id] = summary(r) }
+                if let r = try record(url.deletingPathExtension().lastPathComponent,headerOnly:true) { result[r.id] = r }
             }
             summaryCache = result
         }
         return summaryCache!.values.sorted { ($0.startMs, $0.id) > ($1.startMs, $1.id) }
     }
+    // Reopen only complete contiguous nights for the model. Headers for an
+    // incomplete night still prevent misleading legacy stage fallback. Never
+    // load ECG / PPG payloads for this computation or put raw beats in UI state.
+    func dashboardRecords(_ rows: [HealthRecord], stillAllowed: () -> Bool) throws -> [HealthRecord] {
+        let markers = Dictionary(grouping:rows.filter { $0.kind == "sleepSession" }, by:{ $0.startMs })
+        let groups = Dictionary(grouping:rows.filter { $0.kind == "sleepEpoch" }, by:{ $0.values["sessionMs"] })
+        var full = [String:HealthRecord]()
+        for (start, entries) in markers {
+            guard stillAllowed() else { return rows.filter { !$0.isSleepFeature } }
+            guard entries.count == 1, let marker = entries.first, let group = groups[Double(start)],
+                  marker.values["epochs"] == Double(group.count), (1...1440).contains(group.count) else { continue }
+            let ordered = group.sorted { $0.startMs < $1.startMs }
+            guard ordered.enumerated().allSatisfy({ $0.element.startMs == start + Int64($0.offset) * 30_000 }) else { continue }
+            var complete = [HealthRecord]()
+            for r in ordered {
+                guard stillAllowed() else { return rows.filter { !$0.isSleepFeature } }
+                guard let value = try record(r.id), value.withoutPayload == r else { break }
+                complete.append(value)
+            }
+            if complete.count == ordered.count { for r in complete { full[r.id] = r } }
+        }
+        return rows.map { full[$0.id] ?? $0 }
+    }
+
     func records() throws -> [HealthRecord] {
         try recordFiles().compactMap { try record($0.deletingPathExtension().lastPathComponent) }
             .sorted { ($0.startMs, $0.id) > ($1.startMs, $1.id) }
@@ -105,15 +146,17 @@ final class HealthInbox {
 
     // Stage and fsync off the session lock. Only the final same-directory rename is
     // serialized with consent changes; a revoked generation cannot publish staged bytes.
-    func commit(_ row: HealthRecord, publish: (() throws -> Void) throws -> Void = { try $0() }) throws {
+    @discardableResult func commit(_ row: HealthRecord, publish: (() throws -> Void) throws -> Void = { try $0() }) throws -> Bool {
         try row.validate()
-        if try deletedIDs().contains(row.id) { try syncFile(tombstones); try syncDirectory(consentDirectory); return } // replay after local deletion: ACK, don't import
+        if try deletedIDs().contains(row.id) { try syncFile(tombstones); try syncDirectory(consentDirectory); return false } // replay after local deletion: ACK, don't import
         try prepare(dir)
         let target = file(row.id)
+        var changed = summaryCache != nil && summaryCache?[row.id] == nil
         if let existing = try record(row.id) {
             guard existing == row else { throw HealthWire.Error.invalid }
             try syncFile(target)
         } else {
+            guard !fm.fileExists(atPath:target.path) else { throw HealthWire.Error.invalid }
             if usage == nil {
                 let files = try recordFiles()
                 usage = (files.count, try files.reduce(0) { try $0 + ($1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) })
@@ -125,10 +168,12 @@ final class HealthInbox {
             try durableWrite(data, to: staging)
             beforePublish?()
             try publish { try self.fm.moveItem(at: staging, to: target) }
+            changed = true
             usage = (used.count + 1, used.bytes + data.count)
         }
         try syncDirectory(dir)
-        summaryCache?[row.id] = summary(row)
+        summaryCache?[row.id] = row.withoutPayload
+        return changed
     }
     func delete(id: String) throws {
         guard HealthWire.uuid(id) else { throw HealthWire.Error.invalid }
@@ -186,6 +231,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
     // takes this gate. In particular no state lock is held during data writes/fsync.
     private let publicationGate = NSRecursiveLock()
     private var approvedPeer: String?
+    private var approvedSleepPeer: String?
     private var erasing = false
     private var dataObservers: [NSObjectProtocol] = []
     private let disk=DispatchQueue(label:"loxis.health.inbox",qos:.utility)
@@ -246,13 +292,16 @@ public final class HealthPhoneSync: @unchecked Sendable {
     private let inbox:HealthInbox
     private let consentDirectory:URL
     private var epoch=UUID()
+    private var contentRevision=UUID()
     private static let key="loxis_health_consented_peer_v1"
+    private static let sleepKey="loxis_health_sleep_features_peer_v2"
     init(defaults:UserDefaults = .standard, root:URL?=nil, beforePublish: (() -> Void)? = nil) {
         self.defaults=defaults
         let base=root ?? FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
         consentDirectory=base.appendingPathComponent("LoxisHealthConsent",isDirectory:true)
         inbox=HealthInbox(base.appendingPathComponent("LoxisHealthRecords",isDirectory:true), consentDirectory:consentDirectory, beforePublish:beforePublish)
         approvedPeer = persistedPin()
+        approvedSleepPeer = persistedSleepPeer(approvedPeer)
         #if os(iOS)
         let center = NotificationCenter.default
         dataObservers.append(center.addObserver(forName: Notification.Name("UIApplicationProtectedDataWillBecomeUnavailable"), object: nil, queue: nil) { [weak self] _ in self?.refreshPin(available: false) })
@@ -266,7 +315,8 @@ public final class HealthPhoneSync: @unchecked Sendable {
     private func refreshPin(available: Bool) {
         gate {
             let pin = available ? persistedPin() : nil
-            locked { approvedPeer = pin; epoch = UUID(); pulling = nil }
+            let sleep = persistedSleepPeer(pin)
+            locked { approvedPeer = pin; approvedSleepPeer = sleep; epoch = UUID(); pulling = nil }
         }
         changed()
     }
@@ -281,6 +331,16 @@ public final class HealthPhoneSync: @unchecked Sendable {
         #endif
         return pin
     }
+    private var sleepReceipt:URL { consentDirectory.appendingPathComponent("sleep-features-peer") }
+    private func persistedSleepPeer(_ pin:String?) -> String? {
+        guard let pin, defaults.string(forKey:Self.sleepKey) == pin,
+              (try? String(contentsOf:sleepReceipt,encoding:.utf8)) == pin else { return nil }
+        return pin
+    }
+    private func forgetSleepPeer() {
+        defaults.removeObject(forKey:Self.sleepKey)
+        try? FileManager.default.removeItem(at:sleepReceipt)
+    }
     private func pin(_ peer:UUID)throws {
         #if os(iOS)
         try FileManager.default.createDirectory(at:consentDirectory,withIntermediateDirectories:true,
@@ -289,7 +349,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
         try dir.setResourceValues(resources)
         try Data(peer.uuidString.utf8).write(to:receipt,options:[.atomic,.completeFileProtection])
         #endif
-        if defaults.string(forKey:Self.key) != peer.uuidString {defaults.removeObject(forKey:"loxis_health_raw")}
+        if defaults.string(forKey:Self.key) != peer.uuidString { defaults.removeObject(forKey:"loxis_health_raw"); forgetSleepPeer() }
         defaults.set(peer.uuidString,forKey:Self.key)
     }
     public var isEnabled: Bool { locked { approvedPeer != nil } }
@@ -299,9 +359,11 @@ public final class HealthPhoneSync: @unchecked Sendable {
             if enabled {
                 guard let peer = locked({ erasing ? nil : live }), peer.uuidString == expectedPeerId else { return false }
                 do { try pin(peer) } catch { return false }
-                locked { approvedPeer = peer.uuidString; epoch = UUID(); pulling = nil }
+                let sleep = persistedSleepPeer(peer.uuidString)
+                locked { approvedPeer = peer.uuidString; approvedSleepPeer = sleep; epoch = UUID(); pulling = nil }
             } else {
-                locked { approvedPeer = nil; lastSuccess = nil; epoch = UUID(); pulling = nil }
+                locked { approvedPeer = nil; approvedSleepPeer = nil; lastSuccess = nil; epoch = UUID(); pulling = nil }
+                forgetSleepPeer()
                 defaults.removeObject(forKey: Self.key)
                 defaults.removeObject(forKey: "loxis_health_raw")
                 try? FileManager.default.removeItem(at: receipt)
@@ -321,6 +383,47 @@ public final class HealthPhoneSync: @unchecked Sendable {
             changed()
         }
     }
+    public var sleepFeaturesEnabled: Bool {
+        locked { approvedPeer != nil && approvedSleepPeer == approvedPeer }
+    }
+    /// A separate, default-off opt-in for timed heartbeat features, not raw PPG.
+    /// Revocation invalidates an in-flight ATT pull before staged bytes can publish.
+    @discardableResult public func setSleepFeaturesEnabled(_ enabled:Bool, expectedPeerId:String?) -> Bool {
+        let changedConsent = gate { () -> Bool in
+            if enabled {
+                guard let peer = locked({ erasing ? nil : live }), peer.uuidString == expectedPeerId,
+                      allowed(peer), persistedPin() == peer.uuidString else { return false }
+                do {
+                    #if os(iOS)
+                    // The containing consent directory is backup-excluded by pin().
+                    try Data(peer.uuidString.utf8).write(to:sleepReceipt,options:[.atomic,.completeFileProtection])
+                    #else
+                    try FileManager.default.createDirectory(at:consentDirectory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+                    try Data(peer.uuidString.utf8).write(to:sleepReceipt,options:.atomic)
+                    #endif
+                } catch { return false }
+                defaults.set(peer.uuidString,forKey:Self.sleepKey)
+                locked { approvedSleepPeer = peer.uuidString; epoch = UUID(); pulling = nil }
+            } else {
+                locked { approvedSleepPeer = nil; epoch = UUID(); pulling = nil }
+                forgetSleepPeer()
+            }
+            return true
+        }
+        if changedConsent { changed(); syncNow() }
+        return changedConsent
+    }
+    public var dashboardAuthorization: UUID { locked { epoch } }
+    public var dashboardContentRevision:UUID { locked { contentRevision } }
+    public func dashboardSnapshot() throws -> (summaries:[HealthRecord], analyticsRecords:[HealthRecord], contentRevision:UUID) {
+        let revision = dashboardAuthorization
+        return try disk.sync {
+            let rows = try inbox.summaries()
+            func permitted() -> Bool { locked { revision == epoch && sleepFeaturesEnabled } }
+            let analytics = permitted() ? try inbox.dashboardRecords(rows,stillAllowed:permitted) : []
+            return (rows,permitted() ? analytics : rows.filter { !$0.isSleepFeature }, dashboardContentRevision)
+        }
+    }
     private static let settingsKey = "loxis_health_settings_proposal_v1"
     public func loadSavedSettingsProposal() -> HealthSettingsProposal {
         guard let bytes = defaults.data(forKey: Self.settingsKey),
@@ -331,12 +434,23 @@ public final class HealthPhoneSync: @unchecked Sendable {
         if let bytes = try? JSONEncoder().encode(proposal) { defaults.set(bytes, forKey: Self.settingsKey) }
     }
     public func deleteRecord(id: String) throws {
-        try disk.sync { try inbox.delete(id: id) }
+        try disk.sync {
+            defer { locked { contentRevision = UUID() } }
+            try inbox.delete(id: id)
+        }
         changed()
     }
     public func summaries()throws->[HealthRecord]{try disk.sync{try inbox.summaries()}}
-    public func record(id:String)throws->HealthRecord?{try disk.sync{try inbox.record(id)}}
-    public func records()throws->[HealthRecord]{try disk.sync{try inbox.records()}}
+    public func record(id:String)throws->HealthRecord? {
+        let revision = dashboardAuthorization
+        return try disk.sync {
+            guard let row = try inbox.record(id) else { return nil }
+            return row.isSleepFeature && (revision != dashboardAuthorization || !sleepFeaturesEnabled) ? row.withoutPayload : row
+        }
+    }
+    public func records()throws->[HealthRecord] {
+        try disk.sync { try inbox.records().map { $0.isSleepFeature ? $0.withoutPayload : $0 } }
+    }
     private var profileURL: URL { consentDirectory.appendingPathComponent("body-profile.json") }
 
     public func localProfile() throws -> HealthUserProfile? {
@@ -369,6 +483,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
         defaults.removeObject(forKey: Self.settingsKey)
         try disk.sync {
             if FileManager.default.fileExists(atPath: profileURL.path) { try FileManager.default.removeItem(at: profileURL) }
+            defer { locked { contentRevision = UUID() } }
             try inbox.erase()
         }
         changed()
@@ -389,25 +504,33 @@ public final class HealthPhoneSync: @unchecked Sendable {
         }
     }
 
-    func receive(_ data: Data, from peer: UUID, completion: @escaping (Delivery) -> Void) {
-        guard let gen = authorizationToken(peer) else { completion(.unavailable); return }
+    func receive(_ data: Data, from peer: UUID, expectedAuthorization:UUID? = nil, negotiatedSleep:Bool = false, completion: @escaping (Delivery) -> Void) {
+        guard let gen = authorizationToken(peer), expectedAuthorization == nil || gen == expectedAuthorization else { completion(.unavailable); return }
         // No decoded payload or file operation is performed under the state lock.
         disk.async(execute: DispatchWorkItem {
-            func current(_ kind: String? = nil) -> Bool {
-                self.locked { self.epoch == gen && self.allowed(peer) && (kind != "ppg" || self.rawExportEnabled) }
+            func current(_ row: HealthRecord? = nil) -> Bool {
+                self.locked {
+                    self.epoch == gen && self.allowed(peer) &&
+                    (row?.kind != "ppg" || self.rawExportEnabled) &&
+                    (row?.isSleepFeature != true || (negotiatedSleep && self.sleepFeaturesEnabled))
+                }
             }
             guard current(), self.persistedPin() == peer.uuidString else { completion(.unavailable); return }
             guard let row = try? HealthWire.decodeRecords(data).first else { completion(.rejected); return }
-            guard current(row.kind) else { completion(.unavailable); return }
+            guard current() else { completion(.unavailable); return }
+            // No receipt for an unsolicited V2 record. A streaming peer may skip
+            // it (without deleting it) and continue with ordinary health rows.
+            if row.isSleepFeature && (!negotiatedSleep || !self.sleepFeaturesEnabled) { completion(.rejected); return }
+            guard current(row) else { completion(.unavailable); return }
             do {
-                try self.inbox.commit(row) { publish in
+                let inserted = try self.inbox.commit(row) { publish in
                     try self.gate {
-                        guard current(row.kind) else { throw HealthWire.Error.disabled }
+                        guard current(row) else { throw HealthWire.Error.disabled }
                         try publish()
                     }
                 }
-                guard current(row.kind) else { completion(.unavailable); return }
-                self.changed()
+                if inserted { self.locked { self.contentRevision = UUID() }; self.changed() }
+                guard current(row) else { completion(.unavailable); return }
                 completion(.saved(row.id))
             } catch HealthWire.Error.invalid { completion(.rejected) }
             catch { completion(.unavailable) }

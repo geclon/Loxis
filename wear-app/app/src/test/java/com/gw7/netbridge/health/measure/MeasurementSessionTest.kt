@@ -185,4 +185,67 @@ class MeasurementSessionTest {
         val job=launch {session.run(Measure.VARIABILITY,1){};completed=true}
         registered.await();job.cancelAndJoin();assertTrue(closed);assertFalse(completed)
     }
+
+    @Test fun stressAndVariabilitySurfaceLiveBpmBeforeIbiLockAndAllow45sWarmup() = runBlocking {
+        for (kind in listOf(Measure.STRESS, Measure.VARIABILITY)) {
+            val c = SpotCollector(kind, 10_000)
+            // status=1 with BPM but no IBIs yet: show BPM without setting beat lock.
+            val hrOnly = SensorSample(HealthTrackers.HEART_RATE_CONTINUOUS, 15_000,
+                listOf(68, 0, 1, 0).map { SensorValue(intValue = it) }, SensorSource.SAMSUNG)
+            c.add(hrOnly, 5_000)
+            assertNull(c.lockElapsed)
+            assertEquals(68, c.liveBpm)
+            assertTrue(c.warmupHint(5).contains("68 bpm"))
+            // Timeout must allow 45 s warmup before failing (not 20 s).
+            var time = 0L
+            var closed = false
+            val session = MeasurementSession({ flow<SensorSample> { try { awaitCancellation() } finally { closed = true } } },
+                { time }, { 1_000 }, { time += it; yield() })
+            try { session.run(kind, 1) {}; fail("should time out") } catch (_: SessionIssue) {}
+            assertTrue(closed)
+            assertEquals(45_000L, time)
+        }
+    }
+
+    @Test fun heartAllowsSmallPublicClockJitterAndRejectsFarFutureOrReorderedLoss() {
+        val c = SpotCollector(Measure.HEART, 1_000)
+        // Far future (-2000 ms) is rejected.
+        c.add(sample(3_100, 74), 100)
+        assertFalse(c.heartReady)
+        // Slight public clock lead (-300 ms) is accepted.
+        c.add(sample(1_400, 71), 100)
+        assertTrue(c.heartReady)
+        assertEquals(71, c.liveBpm)
+        // Real loss at t=1500 clears lock and rejects out-of-order t=1450.
+        c.add(sample(1_500, 0, 0), 500)
+        c.add(sample(1_450, 72), 550)
+        assertFalse(c.heartReady)
+        assertNull(c.liveBpm)
+    }
+
+    @Test fun continuousSessionCallsFlushWhileActiveAndStopsOnExit() = runBlocking {
+        var now = 0L
+        var flushes = 0
+        val flushed = CompletableDeferred<Unit>()
+        val session = MeasurementSession(
+            samples = { flow {
+                flushed.await()
+                emit(sample(1_000L + now, 72).copy(source = SensorSource.SAMSUNG))
+                awaitCancellation()
+            } },
+            monotonic = { now },
+            utc = { 1_000L },
+            wait = { delayMs ->
+                now += delayMs
+                yield()
+            },
+            onFlush = {
+                flushes++
+                flushed.complete(Unit)
+            },
+        )
+        val record = session.run(Measure.HEART, 1) {}
+        assertEquals(72.0, record.values.getValue("bpm"), 0.0)
+        assertTrue(flushes >= 1)
+    }
 }

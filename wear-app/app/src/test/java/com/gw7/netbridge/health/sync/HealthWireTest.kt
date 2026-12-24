@@ -50,6 +50,67 @@ class HealthWireTest {
         for (bad in listOf(json.replace("120","90"),json.replace("23","7"),json.replace("120","120,\"raw\":1")))
             assertThrows(IllegalArgumentException::class.java) { HealthWire.remote(bad.toByteArray()) }
     }
+    @Test fun sleepWireChecksTimelineOriginMetricBoundsAndLittleEndianBeatTuples() {
+        fun b64(vararg v: Int) = java.util.Base64.getEncoder().encodeToString(v.map { it.toByte() }.toByteArray())
+        val values = mapOf("sessionMs" to 60_000.0, "accSamples" to 675.0, "motionVariance" to 0.1)
+        val ep = row.copy(kind = "sleepEpoch", startMs = 90_000, endMs = 120_000, values = values,
+            payloadBase64 = b64(0, 0, 44, 1, 47, 117, 208, 7))
+        val end = row.copy(kind = "sleepSession", startMs = 60_000, endMs = 120_000, values = mapOf("epochs" to 2.0))
+        val gap = ep.copy(quality = "unknown", values = mapOf("sessionMs" to 60_000.0, "accSamples" to 0.0), payloadBase64 = null)
+        for (r in listOf(ep, end, gap)) assertEquals(r, HealthWire.decodeRecord(HealthWire.encodeRecord(r)))
+        for (bad in listOf(
+            ep.copy(startMs = 90_001), ep.copy(endMs = 120_001), ep.copy(values = values + ("sessionMs" to 120_000.0)),
+            ep.copy(values = values + ("sessionMs" to 60_000.5)), ep.copy(values = values + ("accSamples" to 674.0)),
+            ep.copy(values = values + ("accSamples" to 751.0)), ep.copy(values = values + ("hrMinBpm" to 29.0)),
+            ep.copy(values = values + ("motionVariance" to 120_001.0)),
+            end.copy(startMs = 9_007_199_254_770_000, endMs = 9_007_199_254_830_000),
+            ep.copy(values = values + ("sdnnMs" to -1.0)), ep.copy(values = values + ("fakeMetric" to 1.0)),
+            ep.copy(source = "samsung"), ep.copy(quality = "estimated"), gap.copy(payloadBase64 = ep.payloadBase64),
+            ep.copy(payloadBase64 = b64(48, 117, 44, 1)), ep.copy(payloadBase64 = b64(1, 0, 43, 1)),
+            ep.copy(payloadBase64 = b64(1, 0, 44, 1, 1, 0, 44, 1)), ep.copy(payloadBase64 = "AAAA"),
+            ep.copy(payloadBase64 = java.util.Base64.getEncoder().encodeToString(ByteArray(516))),
+            end.copy(values = mapOf("epochs" to 1.0)), end.copy(endMs = 60_000 + 1_441L * 30_000, values = mapOf("epochs" to 1441.0)),
+            end.copy(payloadBase64 = ep.payloadBase64)
+        )) assertTrue("invalid: $bad", runCatching { HealthWire.encodeRecord(bad) }.isFailure)
+    }
+
+    @Test fun onlyNegotiatedPinnedRewindExposesSleepRecordsAndLocalRevocationInvalidatesCursor() {
+        val c: Context = RuntimeEnvironment.getApplication()
+        val store = HealthRecordStore(c)
+        val owner = Any()
+        val start = (System.currentTimeMillis() / 30_000 - 2) * 30_000
+        val cfg = HealthSettings(enabled = true, overnight = true, sleepV2 = true)
+        val ep = row.copy(kind = "sleepEpoch", startMs = start, endMs = start + 30_000,
+            values = mapOf("sessionMs" to start.toDouble(), "accSamples" to 0.0), quality = "unknown")
+        runBlocking { store.configure(HealthSettings(), start); store.configure(cfg, start); assertTrue(store.append(ep, cfg)) }
+        HealthWatchSync.connected(c, owner, "phone") {}
+        try {
+            assertTrue(HealthWatchSync.setEnabled(c, true, "phone"))
+            fun rewind(flags: Int) = HealthWatchSync.control(c, "phone", byteArrayOf(3, flags.toByte(), 23, 0))
+            assertFalse(HealthWatchSync.control(c, "other", byteArrayOf(3, 2)))
+            assertFalse(rewind(4))
+            for (legacy in 0..1) {
+                assertTrue(rewind(legacy))
+                assertArrayEquals(byteArrayOf(0), HealthWatchSync.read(c, "phone", 23))
+            }
+            for (v2 in 2..3) {
+                assertTrue(rewind(v2))
+                assertEquals(1, HealthWatchSync.read(c, "phone", 23)!!.first().toInt())
+            }
+            HealthWatchSync.disconnected(owner)
+            HealthWatchSync.connected(c, owner, "phone") {}
+            assertNull(HealthWatchSync.read(c, "phone", 23))
+            assertTrue(rewind(0))
+            assertArrayEquals(byteArrayOf(0), HealthWatchSync.read(c, "phone", 23))
+            assertTrue(rewind(2))
+            assertEquals(1, HealthWatchSync.read(c, "phone", 23)!!.first().toInt())
+            runBlocking { store.configure(cfg.copy(sleepV2 = false), System.currentTimeMillis()) }
+            assertNull(HealthWatchSync.read(c, "phone", 23))
+            assertTrue(rewind(2))
+            assertArrayEquals(byteArrayOf(0), HealthWatchSync.read(c, "phone", 23))
+        } finally { HealthWatchSync.setEnabled(c, false); HealthWatchSync.disconnected(owner) }
+    }
+
     @Test fun rejectsBadData(){
         for(r in listOf(row.copy(id="watch"),row.copy(values=mapOf("x" to Double.NaN)),
             row.copy(startMs=10),row.copy(payloadBase64="AA=="),row.copy(kind="ecg",payloadBase64="AA=="),

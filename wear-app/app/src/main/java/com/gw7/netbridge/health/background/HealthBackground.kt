@@ -109,13 +109,16 @@ object HealthBackground {
         configuration.withLock {
             val c=context.applicationContext; val store=HealthRecordStore(c)
             var rawDenied=false
-            if(settings.enabled && settings.overnight && settings.rawPpg) {
+            if(settings.enabled && settings.overnight && settings.rawPpg && !settings.sleepV2) {
                 val caps=try { HealthPlatformClient(c).getSupportedHealthTrackerTypes() }
                     catch(e:CancellationException){ throw e } catch(_:Exception){ emptySet() }
                 rawDenied="PPG_CONTINUOUS" !in caps
             }
             val previous=store.settings()
-            val next=if(settings.enabled) settings.copy(rawPpg=settings.rawPpg && settings.overnight && !rawDenied) else HealthSettings()
+            val next=if(settings.enabled) settings.copy(
+                // V2 pauses a previously selected raw mode; it cannot grant raw consent or erase it.
+                rawPpg=settings.overnight && if (settings.sleepV2) previous.rawPpg else settings.rawPpg && !rawDenied,
+                sleepV2=settings.sleepV2 && settings.overnight) else HealthSettings()
             store.configure(next,System.currentTimeMillis())
             changes.value+=1
             if(previous!=next) c.stopService(Intent(c,OvernightService::class.java))
@@ -130,15 +133,14 @@ object HealthBackground {
 
     internal suspend fun shouldRun(c:Context, s:HealthSettings, store:HealthRecordStore, now:Long):Boolean {
         if(!s.enabled || !s.overnight || powerPaused(c) || HealthPlatformClient(c).policyBlocked() || store.paused(now)) return false
-        val hour=Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).hour
-        if (s.scheduleStartHour != null) {
-            if (!s.insideSchedule(hour)) return false
-        } else {
-            if (!activityGranted(c)) return false
-            val since = store.asleepSince() ?: return false
-            if (since < now-android.os.SystemClock.elapsedRealtime() || now-since !in 0 until 12L*60*60_000) return false
-        }
-        return sensorsGranted(c)
+        if (s.scheduleStartHour == null && !activityGranted(c)) return false
+        return sensorsGranted(c) && inNightWindow(s, store, now)
+    }
+    /** Only the time/observed activity transition, never permission, power or consent. */
+    internal suspend fun inNightWindow(s: HealthSettings, store: HealthRecordStore, now: Long): Boolean {
+        if (s.scheduleStartHour != null) return s.insideSchedule(Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).hour)
+        val since = store.asleepSince() ?: return false
+        return since >= now - SystemClock.elapsedRealtime() && now - since in 0 until 12L * 60 * 60_000
     }
     internal suspend fun updateOvernight(c:Context):Boolean {
         val store=HealthRecordStore(c)

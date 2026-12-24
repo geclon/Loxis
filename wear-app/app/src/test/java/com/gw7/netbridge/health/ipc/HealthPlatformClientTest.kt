@@ -112,6 +112,27 @@ class HealthPlatformClientTest {
         assertTrue(manager.listeners.isEmpty())
     }
 
+    @Test fun warmupAccuracyUnreliableDoesNotDropSlightlyOlderFirstHeartReading() = runBlocking {
+        val sensor = ShadowSensor.newInstance(Sensor.TYPE_HEART_RATE)
+        manager.addSensor(sensor)
+        shadowOf(app).grantPermissions(Manifest.permission.BODY_SENSORS)
+        val public = PublicSensorClient(app) { _, _ -> false }
+        withTimeout(4000) {
+            val pending = async { public.samples(hr, foregroundSpot = true).first() }
+            while (manager.listeners.isEmpty()) delay(10)
+            val listener = manager.listeners.single()
+            val earlierTs = SystemClock.elapsedRealtimeNanos()
+            delay(25)
+            // Fires with wall time > earlierTs; must not advance lastEvent before first lock.
+            listener.onAccuracyChanged(sensor, SensorManager.SENSOR_STATUS_UNRELIABLE)
+            listener.onSensorChanged(SensorEventBuilder.newBuilder().setSensor(sensor)
+                .setTimestamp(earlierTs).setAccuracy(SensorManager.SENSOR_STATUS_ACCURACY_HIGH)
+                .setValues(floatArrayOf(73f)).build())
+            assertEquals(73, pending.await().values.first().intValue)
+            assertTrue(manager.listeners.isEmpty())
+        }
+    }
+
     @Test fun permissionRevocationClosesBeforeNextReading() = runBlocking {
         val s = ShadowSensor.newInstance(Sensor.TYPE_HEART_RATE)
         manager.addSensor(s)

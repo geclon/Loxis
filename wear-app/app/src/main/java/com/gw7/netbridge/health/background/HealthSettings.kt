@@ -29,7 +29,8 @@ data class HealthSettings(
     val highAlert: Boolean = false,
     val lowAlert: Boolean = false,
     val highBpm: Int = 120,
-    val lowBpm: Int = 40
+    val lowBpm: Int = 40,
+    val sleepV2: Boolean = false
 ) {
     init {
         require(highBpm in 100..200 && lowBpm in 30..60)
@@ -44,9 +45,15 @@ data class HealthSettings(
     internal val background get() = enabled && (passive || overnight || continuous || checkStill)
     internal val alerts get() = continuous && (highAlert || lowAlert)
 
+    /** Phone proposals use the legacy schema. Only the wearer can enable capture or sharing. */
+    internal fun withWatchConsent(current: HealthSettings) = copy(
+        enabled = current.enabled, passive = current.passive,
+        rawPpg = overnight && current.rawPpg, sleepV2 = overnight && current.sleepV2
+    )
+
     internal fun json() = JSONObject().put("on", enabled).put("passive", passive).put("night", overnight)
         .put("raw", rawPpg).put("start", scheduleStartHour ?: -1).put("end", scheduleEndHour ?: -1)
-        .put("hrMode",heartRateMode.name).put("stressMode",stressMode.name)
+        .put("sleepV2", sleepV2).put("hrMode",heartRateMode.name).put("stressMode",stressMode.name)
         .put("sleepSpo2",sleepSpo2).put("sleepTemp",sleepSkinTemp)
         .put("highAlert",highAlert).put("lowAlert",lowAlert).put("highBpm",highBpm).put("lowBpm",lowBpm)
 
@@ -65,7 +72,8 @@ data class HealthSettings(
                 StressMode.valueOf(j.optString("stressMode",StressMode.MANUAL_ONLY.name)),
                 j.optBoolean("sleepSpo2",!night), j.optBoolean("sleepTemp",true),
                 j.optBoolean("highAlert"), j.optBoolean("lowAlert"),
-                j.optInt("highBpm",120), j.optInt("lowBpm",40))
+                j.optInt("highBpm",120), j.optInt("lowBpm",40),
+                j.getBoolean("on") && night && j.opt("sleepV2") == true)
         }
     }
 

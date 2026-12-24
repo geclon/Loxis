@@ -297,3 +297,193 @@ final class HealthWireTests:XCTestCase {
         XCTAssertNil(try sync.record(id:id)); XCTAssertTrue(try sync.records().isEmpty)
     }
 }
+
+extension HealthWireTests {
+    private func sleepEpoch(_ start:Int64 = 60_000, session:Double = 60_000, samples:Double = 750,
+                            extra:[String:Double] = [:], payload:String? = nil,
+                            quality:String = "measured", source:String = "wear", duration:Int64 = 30_000,
+                            id:String = UUID().uuidString.lowercased()) -> HealthRecord {
+        .init(id:id,kind:"sleepEpoch",startMs:start,endMs:start+duration,
+              values:["sessionMs":session,"accSamples":samples].merging(extra) { _,last in last },
+              source:source,quality:quality,payloadBase64:payload)
+    }
+    private func marker(_ start:Int64 = 60_000, until:Int64 = 120_000, count:Double = 2) -> HealthRecord {
+        .init(id:UUID().uuidString.lowercased(),kind:"sleepSession",startMs:start,endMs:until,
+              values:["epochs":count],source:"wear",quality:"measured")
+    }
+    private func beatPairs(_ pairs:[(Int,Int)]) -> String {
+        var data = Data()
+        for (offset, ibi) in pairs {
+            for value in [offset,ibi] {
+                data.append(UInt8(truncatingIfNeeded:value))
+                data.append(UInt8(truncatingIfNeeded:value >> 8))
+            }
+        }
+        return data.base64EncodedString()
+    }
+
+    func testSleepWireAcceptsOnlyPublicAlignedEpochsAndBoundedMeasuredFeatures() throws {
+        let valid = sleepEpoch(extra:["motionVariance":0.02,"hrMedianBpm":75,"hrMinBpm":75],
+                              payload:beatPairs([(0,800),(800,800)]))
+        XCTAssertEqual(try HealthWire.decodeRecords(HealthWire.records(valid)),[valid])
+        XCTAssertNoThrow(try sleepEpoch(samples:0,quality:"unknown").validate())
+        XCTAssertNoThrow(try sleepEpoch(payload:beatPairs((0..<128).map { ($0*200,300) })).validate())
+        for bad in [
+            sleepEpoch(60_001), sleepEpoch(duration:29_999), sleepEpoch(session:30_000.2), sleepEpoch(session:90_000),
+            sleepEpoch(43_260_000), sleepEpoch(samples:675.5), sleepEpoch(samples:751),
+            sleepEpoch(samples:674,extra:["motionVariance":0]), sleepEpoch(extra:["motionVariance":120_001]),
+            sleepEpoch(extra:["hrMinBpm":201]), sleepEpoch(extra:["hrMinBpm":80,"hrMedianBpm":70]),
+            sleepEpoch(extra:["rmssdMs":1701]), sleepEpoch(extra:["sdnnMs":-1]), sleepEpoch(extra:["invented":1]),
+            sleepEpoch(source:"samsung"), sleepEpoch(quality:"estimated"), sleepEpoch(quality:"unknown"),
+            sleepEpoch(samples:0,payload:beatPairs([(0,800)]),quality:"unknown"),
+            sleepEpoch(payload:beatPairs([(30000,800)])), sleepEpoch(payload:beatPairs([(0,299)])),
+            sleepEpoch(payload:beatPairs([(0,2001)])), sleepEpoch(payload:beatPairs([(1,800),(1,800)])),
+            sleepEpoch(payload:beatPairs([(1000,800),(0,800)])), sleepEpoch(payload:"AAAA"),
+            sleepEpoch(payload:Data(repeating:0,count:516).base64EncodedString()),
+            marker(until:120_001), marker(count:3), marker(until:43_290_000,count:1441)
+        ] { XCTAssertThrowsError(try bad.validate()) }
+        let null = String(decoding:try HealthWire.records(sleepEpoch()),as:UTF8.self)
+            .replacingOccurrences(of:"\"quality\":",with:"\"payloadBase64\":null,\"quality\":")
+        XCTAssertThrowsError(try HealthWire.decodeRecords(Data(null.utf8)))
+    }
+
+
+    func testGoldenSleepRecordBytesAndMarker() throws {
+        let r = sleepEpoch(payload:beatPairs([(0,800),(800,800)]),id:id)
+        let epoch = #"{"records":[{"endMs":90000,"id":"00000000-0000-4000-8000-000000000001","kind":"sleepEpoch","payloadBase64":"AAAgAyADIAM=","quality":"measured","source":"wear","startMs":60000,"values":{"accSamples":750,"sessionMs":60000}}],"type":"records","v":1}"#
+        XCTAssertEqual(try HealthWire.records(r),Data(epoch.utf8))
+        XCTAssertEqual(try HealthWire.decodeRecords(Data(epoch.utf8)),[r])
+        let end = #"{"records":[{"endMs":120000,"id":"00000000-0000-4000-8000-000000000002","kind":"sleepSession","quality":"measured","source":"wear","startMs":60000,"values":{"epochs":2}}],"type":"records","v":1}"#
+        XCTAssertEqual(try HealthWire.records(XCTUnwrap(HealthWire.decodeRecords(Data(end.utf8)).first)),Data(end.utf8))
+    }
+
+    func testAmbiguousSessionNeverUnsealsBeatPayloadsAndUnshippedRowsDoNotBlockLegacy() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let inbox = HealthInbox(root)
+        try inbox.commit(row)
+        let a = sleepEpoch(payload:beatPairs([(0,800)])), b = sleepEpoch(90_000,payload:beatPairs([(0,800)]))
+        try inbox.commit(a); try inbox.commit(b); try inbox.commit(marker())
+        let old = sleepEpoch(source:"samsung")
+        try HealthWire.encode(old).write(to:root.appendingPathComponent(old.id).appendingPathExtension("json"))
+        let loaded = HealthInbox(root), headers = try loaded.summaries()
+        XCTAssertNil(try loaded.record(old.id))
+        XCTAssertTrue(headers.contains(row))
+        XCTAssertFalse(headers.contains { $0.id == old.id })
+        XCTAssertTrue(headers.allSatisfy { $0.payloadBase64 == nil })
+        XCTAssertEqual(try loaded.dashboardRecords(headers,stillAllowed:{true}).filter { $0.payloadBase64 != nil }.count,2)
+        let duplicate = sleepEpoch(payload:beatPairs([(0,800)]))
+        try loaded.commit(duplicate)
+        XCTAssertTrue(try loaded.dashboardRecords(loaded.summaries(),stillAllowed:{true}).allSatisfy { $0.payloadBase64 == nil })
+        try loaded.delete(id:duplicate.id)
+        try loaded.commit(marker())
+        XCTAssertTrue(try loaded.dashboardRecords(loaded.summaries(),stillAllowed:{true}).allSatisfy { $0.payloadBase64 == nil })
+    }
+
+    func testSleepCapabilityFallbackNeverExposesNewKindsToLegacyPeer() {
+        for raw in [false,true] {
+            var mode:HealthPullMode? = .sleepStreaming
+            var requests = [Data]()
+            while let m = mode {
+                requests.append(HealthReadCursor.rewind(raw:raw,writeCapacity:m.streaming ? 182 : nil,sleepV2:m.sleep))
+                mode = m.fallback
+            }
+            let bit:UInt8 = raw ? 1 : 0
+            XCTAssertEqual(requests,[Data([3,bit|2,185,0]),Data([3,bit,185,0]),Data([3,bit])])
+        }
+    }
+
+    func testSleepSharingIsPeerPinnedSeparatelyNegotiatedAndSummariesNeverHaveRawBeats() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let name = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName:name))
+        defer { defaults.removePersistentDomain(forName:name) }
+        let peer = UUID(), other = UUID(), sync = HealthPhoneSync(defaults:defaults,root:root)
+        let a = sleepEpoch(payload:beatPairs([(0,800)])), b = sleepEpoch(90_000,payload:beatPairs([(100,801)]))
+        let end = marker()
+        func deliver(_ r:HealthRecord, to s:HealthPhoneSync, as device:UUID, flag:Bool, token:UUID? = nil, _ want:HealthPhoneSync.Delivery) throws {
+            let done = expectation(description:"persist \(r.kind)")
+            s.receive(try HealthWire.records(r),from:device,expectedAuthorization:token,negotiatedSleep:flag) { result in
+                XCTAssertEqual(result,want); done.fulfill()
+            }
+            wait(for:[done],timeout:5)
+        }
+        sync.connected(peer)
+        XCTAssertFalse(sync.setSleepFeaturesEnabled(true,expectedPeerId:peer.uuidString))
+        XCTAssertTrue(sync.setEnabled(true,expectedPeerId:peer.uuidString))
+        let oldEpoch = sync.dashboardAuthorization
+        sync.rawExportEnabled = true
+        XCTAssertFalse(sync.sleepFeaturesEnabled)
+        XCTAssertFalse(sync.setSleepFeaturesEnabled(true,expectedPeerId:other.uuidString))
+        try deliver(a,to:sync,as:peer,flag:true,.rejected)
+        XCTAssertTrue(sync.setSleepFeaturesEnabled(true,expectedPeerId:peer.uuidString))
+        try deliver(a,to:sync,as:other,flag:true,.unavailable)
+        try deliver(a,to:sync,as:peer,flag:true,token:oldEpoch,.unavailable)
+        try deliver(a,to:sync,as:peer,flag:false,.rejected)
+        try deliver(a,to:sync,as:peer,flag:true,.saved(a.id))
+        try deliver(end,to:sync,as:peer,flag:true,.saved(end.id))
+        XCTAssertTrue(try sync.dashboardSnapshot().analyticsRecords.allSatisfy { $0.payloadBase64 == nil })
+        try deliver(b,to:sync,as:peer,flag:true,.saved(b.id))
+        let snapshot = try sync.dashboardSnapshot()
+        XCTAssertEqual(snapshot.contentRevision,sync.dashboardContentRevision)
+        try deliver(a,to:sync,as:peer,flag:true,.saved(a.id))
+        XCTAssertEqual(snapshot.contentRevision,sync.dashboardContentRevision)
+        XCTAssertTrue(snapshot.summaries.allSatisfy { $0.payloadBase64 == nil })
+        XCTAssertEqual(snapshot.analyticsRecords.filter { $0.payloadBase64 != nil }.count,2)
+        XCTAssertTrue(try sync.records().allSatisfy { $0.payloadBase64 == nil })
+        XCTAssertEqual(try sync.record(id:a.id),a)
+        let restarted = HealthPhoneSync(defaults:defaults,root:root)
+        restarted.connected(peer)
+        XCTAssertTrue(restarted.sleepFeaturesEnabled)
+        try restarted.deleteRecord(id:a.id)
+        try deliver(a,to:restarted,as:peer,flag:true,.saved(a.id))
+        XCTAssertNil(try restarted.record(id:a.id))
+        XCTAssertTrue(try restarted.dashboardSnapshot().analyticsRecords.allSatisfy { $0.payloadBase64 == nil })
+        XCTAssertTrue(restarted.setSleepFeaturesEnabled(false,expectedPeerId:nil))
+        XCTAssertTrue(try restarted.dashboardSnapshot().analyticsRecords.isEmpty)
+        XCTAssertNil(try restarted.record(id:b.id)?.payloadBase64)
+        try deliver(b,to:restarted,as:peer,flag:true,.rejected)
+        restarted.connected(other)
+        XCTAssertTrue(restarted.setEnabled(true,expectedPeerId:other.uuidString))
+        XCTAssertFalse(restarted.sleepFeaturesEnabled)
+    }
+    func testSleepReceiptRequiredEvenWithRestoredDefaultsAndRawOptIn() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let name = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName:name))
+        defer { defaults.removePersistentDomain(forName:name) }
+        let sync = HealthPhoneSync(defaults:defaults,root:root), peer = UUID()
+        sync.connected(peer); XCTAssertTrue(sync.setEnabled(true,expectedPeerId:peer.uuidString))
+        XCTAssertTrue(sync.setSleepFeaturesEnabled(true,expectedPeerId:peer.uuidString))
+        let cookie = root.appendingPathComponent("LoxisHealthConsent/sleep-features-peer")
+        try FileManager.default.removeItem(at:cookie)
+        let restored = HealthPhoneSync(defaults:defaults,root:root)
+        restored.connected(peer)
+        XCTAssertTrue(restored.canSync)
+        XCTAssertFalse(restored.sleepFeaturesEnabled)
+    }
+    func testRevokingOnlySleepConsentBeforePublishDoesNotAcknowledgeOrStoreBeats() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let name = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName:name))
+        defer { defaults.removePersistentDomain(forName:name) }
+        let staged = expectation(description:"staged"), done = expectation(description:"not saved")
+        let unblock = DispatchSemaphore(value:0)
+        let sync = HealthPhoneSync(defaults:defaults,root:root) {
+            staged.fulfill(); XCTAssertEqual(unblock.wait(timeout:.now()+5),.success)
+        }
+        let peer = UUID(), r = sleepEpoch(payload:beatPairs([(0,800)]))
+        sync.connected(peer)
+        XCTAssertTrue(sync.setEnabled(true,expectedPeerId:peer.uuidString))
+        XCTAssertTrue(sync.setSleepFeaturesEnabled(true,expectedPeerId:peer.uuidString))
+        sync.receive(try HealthWire.records(r),from:peer,expectedAuthorization:sync.dashboardAuthorization,negotiatedSleep:true) {
+            XCTAssertEqual($0,.unavailable); done.fulfill()
+        }
+        wait(for:[staged],timeout:5)
+        XCTAssertTrue(sync.setSleepFeaturesEnabled(false,expectedPeerId:nil))
+        XCTAssertTrue(sync.canSync)
+        unblock.signal()
+        wait(for:[done],timeout:5)
+        XCTAssertNil(try sync.record(id:r.id))
+    }
+}

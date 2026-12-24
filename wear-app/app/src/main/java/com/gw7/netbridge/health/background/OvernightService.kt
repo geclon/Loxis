@@ -25,10 +25,11 @@ class OvernightService : Service() {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var runner:Job?=null
     private var stopping=false
+    @Volatile private var userOrPowerStop=false
     private val night = MutableStateFlow(false)
     private val power = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (powerPaused(context)) { runner?.cancel(); stopSelf() }
+            if (powerPaused(context)) { userOrPowerStop=true; runner?.cancel(); stopSelf() }
         }
     }
     override fun onCreate() {
@@ -40,6 +41,7 @@ class OvernightService : Service() {
     override fun onBind(intent:Intent?):IBinder?=null
 
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
+        if (intent?.action == STOP) userOrPowerStop=true
         night.value = intent?.getBooleanExtra("night",false) == true
         val notifications=getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel(CHANNEL,"Loxis Health",NotificationManager.IMPORTANCE_LOW))
@@ -89,9 +91,15 @@ class OvernightService : Service() {
         val store=HealthRecordStore(this)
         val start=SystemClock.elapsedRealtime()
         val client=HealthPlatformClient(this)
+        val settings = store.settings()
+        if (settings.sleepV2) {
+            // V2 never falls through to spot/raw or to the legacy sensor route.
+            SleepV2Capture(this, store, client, settings) { userOrPowerStop }.run()
+            return
+        }
         while(currentCoroutineContext().isActive && !HealthBackground.manual.value && SystemClock.elapsedRealtime()-start < 12*60*60_000L) {
             val config=store.settings()
-            if(!HealthBackground.shouldRun(this,config,store,System.currentTimeMillis())) return
+            if(config.sleepV2 || !HealthBackground.shouldRun(this,config,store,System.currentTimeMillis())) return
             val cycle=DutyCycle(120_000L,780_000L)
             val elapsed=SystemClock.elapsedRealtime()-start
             val rest=cycle.toNextActive(elapsed)

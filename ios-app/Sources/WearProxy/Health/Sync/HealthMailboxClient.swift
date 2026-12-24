@@ -93,7 +93,7 @@ final class HealthMailboxClient {
     private var queuedProof: (Data, (Bool) -> Void)?
     private enum Next { case rewind, read, advance, receipt(Data), waitForSave, empty }
     private var resume: Next = .rewind
-    private var streaming = true
+    private var pullMode: HealthPullMode = .legacyStreaming
     private var skipped = false
 
     /// Briefly yield background record pulls while an interactive Health command
@@ -160,8 +160,8 @@ final class HealthMailboxClient {
         switch next {
         case .rewind:
             cursor = HealthReadCursor()
-            let capacity = streaming ? p.maximumWriteValueLength(for:.withoutResponse) : nil
-            let request = HealthReadCursor.rewind(raw: HealthPhoneSync.shared.rawExportEnabled, writeCapacity: capacity)
+            let capacity = pullMode.streaming ? p.maximumWriteValueLength(for:.withoutResponse) : nil
+            let request = HealthReadCursor.rewind(raw: HealthPhoneSync.shared.rawExportEnabled, writeCapacity: capacity, sleepV2: pullMode.sleep)
             phase = .rewinding
             arm(.write)
             p.writeValue(request, for:c, type:.withResponse)
@@ -230,6 +230,7 @@ final class HealthMailboxClient {
     }
     private func begin(_ p: CBPeripheral) {
         watch = p
+        pullMode = HealthPhoneSync.shared.sleepFeaturesEnabled ? .sleepStreaming : .legacyStreaming
         authorization = HealthPhoneSync.shared.authorizationToken(p.identifier)
         guard authorization != nil else { fail("Health sync is off on the iPhone."); return }
         if let c = verifiedMailbox(for: p) { start(p,c) }
@@ -289,7 +290,7 @@ final class HealthMailboxClient {
         timeout = nil
         outstanding = nil
         resume = .rewind
-        streaming = true
+        pullMode = .legacyStreaming
         skipped = false
         let done = confirmation?.1
         let queued = queuedProof?.1
@@ -382,10 +383,12 @@ final class HealthMailboxClient {
             return
         }
         guard valid(p) else { clear(); return }
-        if phase == .rewinding, streaming, let error = e as NSError?,
-           error.domain == CBATTErrorDomain, error.code == CBATTError.Code.unlikelyError.rawValue {
-            // A v1 watch rejects the four-byte rewind. Retry once in explicit-offset mode.
-            streaming = false
+        if phase == .rewinding, let fallback = pullMode.fallback, let error = e as NSError?,
+           error.domain == CBATTErrorDomain,
+           [CBATTError.Code.unlikelyError, .requestNotSupported, .invalidAttributeValueLength].contains(where: { $0.rawValue == error.code }) {
+            // A framing downgrade never changes the protected transport or pin.
+            // Never retry an authorization/encryption error as legacy framing.
+            pullMode = fallback
             perform(.rewind,p,c)
             return
         }
@@ -404,15 +407,15 @@ final class HealthMailboxClient {
         repeatPull = false
         guard let complete = try? cursor.accept(frame) else { fail("Invalid health transfer. Retry sync."); return }
         if !complete {
-            perform(streaming ? .read : .advance,p,c)
+            perform(pullMode.streaming ? .read : .advance,p,c)
             return
         }
         phase = .saving
         arm(nil)
         let t = UUID()
         saveID = t
-        guard let queue = manager?.bleQueue else { clear(); return }
-        HealthPhoneSync.shared.receive(cursor.buffer,from:p.identifier) { [weak self,weak p,weak c] result in
+        guard let queue = manager?.bleQueue, let authorization else { clear(); return }
+        HealthPhoneSync.shared.receive(cursor.buffer,from:p.identifier,expectedAuthorization:authorization,negotiatedSleep:pullMode.sleep) { [weak self,weak p,weak c] result in
             queue.async(execute: DispatchWorkItem { [weak self,weak p,weak c] in
                 guard let self, let p, let c, self.saveID == t, self.watch === p, self.ch === c else { return }
                 self.saveID = nil
@@ -425,7 +428,7 @@ final class HealthMailboxClient {
                     receipt = Data([2]) + withUnsafeBytes(of:&bytes) { Data($0) }
                 case .rejected:
                     HealthPhoneSync.shared.report("A rejected record was left on the watch.")
-                    guard self.streaming else { self.clear(); return }
+                    guard self.pullMode.streaming else { self.clear(); return }
                     self.skipped = true
                     receipt = Data([6]) + Data(SHA256.hash(data:self.cursor.buffer).prefix(16))
                 case .unavailable:

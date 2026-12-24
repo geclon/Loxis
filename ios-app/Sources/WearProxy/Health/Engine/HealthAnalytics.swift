@@ -14,6 +14,7 @@ protocol HealthWindowClassifying {
 }
 struct MotionWindowClassifier: HealthWindowClassifying {
     func activity(for record: HealthRecord) -> HealthWindowActivity {
+        if record.kind == "sleepEpoch", (record.values["accSamples"] ?? 0) < 675 { return .unknown }
         guard let variance = record.values["motionVariance"], variance.isFinite, variance >= 0,
               record.endMs - record.startMs >= 30_000 else { return .unknown }
         // Variance of acceleration magnitude in (m/s²)². For display only; not a sleep stage.
@@ -38,6 +39,7 @@ struct HealthSleepStageWindow {
     let start: Date
     let end: Date
     let stage: HealthSleepStage
+    var isV2 = false
 }
 protocol HealthSleepStageClassifying {
     func classify(_ windows: [HealthSleepFeatures]) -> [HealthSleepStage]
@@ -74,6 +76,10 @@ struct HealthNightSummary {
     let meanRespiratoryRate: Double?
     let sleepEfficiencyPercent: Double?
     let stageWindows: [HealthSleepStageWindow]
+    // Coalesced purely for plotting; independent export decisions use the original windows.
+    let chartRuns: [HealthSleepStageWindow]
+    let hasV2Capture: Bool
+    fileprivate let completeForReadiness: Bool
     fileprivate let pairedValues: [(Date, Double, Double)]
     let meanSpO2: Double?
     let medianSDNNMs: Double?
@@ -84,7 +90,7 @@ struct HealthNightSummary {
     fileprivate let pairedMinutes: Double
     fileprivate let pairedSpan: TimeInterval
     fileprivate var usableForBaseline: Bool {
-        pairedWindows >= 8 && pairedMinutes >= 20 && pairedSpan >= 3 * 3600
+        completeForReadiness && pairedWindows >= 8 && pairedMinutes >= 20 && pairedSpan >= 3 * 3600
     }
 }
 
@@ -97,10 +103,42 @@ struct HealthDashboardSummary {
     let nights: [HealthNightSummary]
 }
 
+// Per-dashboard, in-memory cache. Stored health records are immutable by ID. Include payload
+// presence because an incomplete transfer can expose only headers until its final row arrives.
+// Retain stage outputs only, never raw beat data. The caller replaces this cache every snapshot.
+struct HealthV2NightCache {
+    private struct Entry {
+        let records, markers, withBeats: Set<String>
+        let stages: [HealthSleepStageWindow]
+    }
+    private var entries = [Int64: Entry]()
+
+    mutating func stages(records: [HealthRecord], markers: [HealthRecord], reusing previous: Self,
+                         predict: ([HealthRecord], [HealthRecord]) -> [HealthSleepStageWindow] = {
+                             CoreMLSleepStageV2.stages(records: $0, markers: $1)
+                         }) -> [HealthSleepStageWindow] {
+        guard let key = records.map(\.startMs).min(), !markers.isEmpty else { return [] }
+        let ids = Set(records.map(\.id)), markerIDs = Set(markers.map(\.id))
+        let withBeats = Set(records.lazy.filter { $0.payloadBase64 != nil }.map(\.id))
+        if let hit = previous.entries[key], hit.records == ids, hit.markers == markerIDs, hit.withBeats == withBeats {
+            entries[key] = hit
+            return hit.stages
+        }
+        let result = predict(records, markers)
+        if !result.isEmpty {
+            entries[key] = Entry(records: ids, markers: markerIDs, withBeats: withBeats, stages: result)
+        }
+        return result
+    }
+}
+
 enum HealthAnalytics {
     static func dashboard(records: [HealthRecord], now: Date = Date(), calendar: Calendar = .current,
                           classifier: any HealthWindowClassifying = MotionWindowClassifier(),
-                          stageClassifier: any HealthSleepStageClassifying = HeuristicSleepStageClassifier()) -> HealthDashboardSummary {
+                          stageClassifier: any HealthSleepStageClassifying = CoreMLSleepStageClassifier(),
+                          v2Stages: ([HealthRecord], [HealthRecord]) -> [HealthSleepStageWindow] = {
+                              CoreMLSleepStageV2.stages(records: $0, markers: $1)
+                          }) -> HealthDashboardSummary {
         // Calendar noon splits overnight sessions, without breaking a night at midnight or DST.
         func nightKey(_ date: Date) -> Date {
             let day = calendar.startOfDay(for: date)
@@ -112,15 +150,28 @@ enum HealthAnalytics {
         let lower = calendar.date(byAdding: .day, value: -16, to: now) ?? now
         let startMs = Int64(lower.timeIntervalSince1970 * 1000), endMs = Int64(now.timeIntervalSince1970 * 1000)
         var seen = Set<String>(), groups = [Date: [HealthRecord]]()
-        for r in records where r.kind == "overnightWindow" && ["wear","samsung"].contains(r.source) && r.quality == "measured" {
-            guard (try? r.validate()) != nil, r.startMs >= max(0, startMs), r.endMs > r.startMs, r.endMs <= endMs,
-                  r.endMs - r.startMs <= 300_000, seen.insert(r.id).inserted else { continue }
+        var markers = [Date: [HealthRecord]]()
+        for r in records where ["overnightWindow", "sleepEpoch", "sleepSession"].contains(r.kind) && ["wear","samsung"].contains(r.source) {
+            // An explicitly empty V2 epoch is part of the completed transfer, not an observation.
+            guard r.quality == "measured" || (r.kind == "sleepEpoch" && r.quality == "unknown"),
+                  (try? r.validate()) != nil, r.startMs >= max(0, startMs), r.endMs > r.startMs, r.endMs <= endMs,
+                  r.endMs - r.startMs <= (r.kind == "sleepSession" ? 43_200_000 : 300_000), seen.insert(r.id).inserted else { continue }
             let start = Date(timeIntervalSince1970: Double(r.startMs) / 1000)
-            groups[nightKey(start), default: []].append(r)
+            if r.kind == "sleepSession" {
+                markers[nightKey(start), default: []].append(r)
+            } else {
+                let key = r.kind == "sleepEpoch" ? r.values["sessionMs"].flatMap { Int64(exactly: $0) } : nil
+                let session = key.flatMap { $0 >= startMs && $0 <= r.startMs && r.startMs - $0 < 43_200_000 ? $0 : nil }
+                let date = session.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? start
+                groups[nightKey(date), default: []].append(r)
+            }
         }
 
-        let keys = groups.keys.sorted()
-        var nights = keys.compactMap { groups[$0].flatMap { summarize($0, classifier: classifier, stageClassifier: stageClassifier) } }
+        let keys = Set(groups.keys).union(markers.keys).sorted()
+        var nights = keys.map { key in
+            summarize(groups[key] ?? [], markers: markers[key] ?? [], classifier: classifier,
+                      stageClassifier: stageClassifier, v2Stages: v2Stages)
+        }
         guard let key = keys.last, var latest = nights.last else {
             return .init(readiness: nil, readinessIsProvisional: false, baselineNights: 0, latestNight: nil, nights: [])
         }
@@ -149,13 +200,60 @@ enum HealthAnalytics {
         return .init(readiness: readiness, readinessIsProvisional: readiness != nil && prior.count < 7, baselineNights: prior.count, latestNight: latest, nights: nights)
     }
 
-    private static func summarize(_ records: [HealthRecord], classifier: any HealthWindowClassifying, stageClassifier: any HealthSleepStageClassifying) -> HealthNightSummary? {
+    // Readiness is based on measured HR and SDNN, never the model's output. Incomplete
+    // transfers may display observations, but never enter the baseline or readiness score.
+    private static func completeTransfers(_ capture: [HealthRecord], markers: [HealthRecord]) -> Bool {
+        let sessions = Dictionary(grouping: capture) { $0.values["sessionMs"] ?? -1 }
+        let ends = Dictionary(grouping: markers, by: \.startMs)
+        guard !sessions.isEmpty, sessions.count == ends.count else { return false }
+        var lastEnd: Int64 = -1
+        for key in ends.keys.sorted() {
+            guard let list = ends[key], list.count == 1, let mark = list.first, key >= lastEnd,
+                  let epochs = sessions[Double(key)], (60...1440).contains(epochs.count),
+                  mark.values["epochs"] == Double(epochs.count),
+                  mark.endMs - key == Int64(epochs.count) * 30_000 else { return false }
+            for (i, epoch) in epochs.sorted(by: { $0.startMs < $1.startMs }).enumerated() {
+                if epoch.startMs != key + Int64(i) * 30_000 || epoch.endMs - epoch.startMs != 30_000 { return false }
+            }
+            lastEnd = mark.endMs
+        }
+        return true
+    }
+
+    private static func chartRuns(_ stages: [HealthSleepStageWindow]) -> [HealthSleepStageWindow] {
+        var runs = [HealthSleepStageWindow]()
+        for window in stages {
+            if let last = runs.last, last.stage == window.stage, last.isV2 == window.isV2, last.end == window.start {
+                runs[runs.count - 1] = .init(recordID: last.recordID, start: last.start, end: window.end,
+                                              stage: last.stage, isV2: last.isV2)
+            } else {
+                runs.append(window)
+            }
+        }
+        return runs
+    }
+
+    private static func summarize(_ records: [HealthRecord], markers: [HealthRecord], classifier: any HealthWindowClassifying,
+                                  stageClassifier: any HealthSleepStageClassifying,
+                                  v2Stages: ([HealthRecord], [HealthRecord]) -> [HealthSleepStageWindow]) -> HealthNightSummary {
         var hr = [Double](), sdnn = [Double](), temp = [Double](), oxygen = [Double]()
         var features = [HealthSleepFeatures](), oxygenMin = [Double](), hrMin = [Double](), rmssd = [Double](), respiratory = [Double](), paired = [(Date, Double, Double)]()
         var windows = [HealthActivityWindow](), coverage = 0.0, pairedMinutes = 0.0, pairedCount = 0
         var pairedFirst: Date?, pairedLast: Date?
         var previousEnd: Int64 = -1
-        for r in records.sorted(by: { ($0.startMs, $0.endMs, $0.id) < ($1.startMs, $1.endMs, $1.id) }) {
+        let capture = records.filter { $0.kind == "sleepEpoch" }
+        let hasV2 = !capture.isEmpty || !markers.isEmpty
+        // Keep legacy measured intervals outside V2 observations on mixed nights. Never count
+        // both sampling modes for the same interval and never treat empty V2 slots as coverage.
+        let observedCapture = capture.filter {
+            (($0.values["accSamples"] ?? 0) >= 675 && $0.values["motionVariance"] != nil) || $0.values["hrMedianBpm"] != nil
+        }.sorted { $0.startMs < $1.startMs }
+        var cursor = 0
+        let legacy = records.filter { $0.kind == "overnightWindow" }.sorted { $0.startMs < $1.startMs }.filter { old in
+            while cursor < observedCapture.count && observedCapture[cursor].endMs <= old.startMs { cursor += 1 }
+            return cursor == observedCapture.count || observedCapture[cursor].startMs >= old.endMs
+        }
+        for r in (legacy + observedCapture).sorted(by: { ($0.startMs, $0.endMs, $0.id) < ($1.startMs, $1.endMs, $1.id) }) {
             // Do not fill unobserved minutes or count a repeated/overlapping window twice.
             guard r.startMs >= previousEnd else { continue }
             previousEnd = r.endMs
@@ -182,22 +280,27 @@ enum HealthAnalytics {
             if let v = field("hrMinBpm", 20...250) { hrMin.append(v) }
             let rm = field("rmssdMs", 0...2000), resp = field("respiratoryEstimatePerMin", 6...24)
             if let rm { rmssd.append(rm) }; if let resp { respiratory.append(resp) }
-            features.append(.init(recordID: r.id, start: start, end: end, motionVariance: field("motionVariance", 0...Double.greatestFiniteMagnitude), hr: heart, sdnn: variability, rmssd: rm, respiratoryEstimate: resp, wristTemperature: field("skinTempCelsius", 10...45)))
-            windows.append(.init(start: start, end: end, activity: classifier.activity(for: r)))
-            coverage += minutes
+            if !hasV2 { features.append(.init(recordID: r.id, start: start, end: end, motionVariance: field("motionVariance", 0...Double.greatestFiniteMagnitude), hr: heart, sdnn: variability, rmssd: rm, respiratoryEstimate: resp, wristTemperature: field("skinTempCelsius", 10...45))) }
+            let activity = classifier.activity(for: r)
+            windows.append(.init(start: start, end: end, activity: activity))
+            if r.kind == "overnightWindow" || activity != .unknown || heart != nil { coverage += minutes }
         }
-        guard let last = windows.last else { return nil }
-        let classified = stageClassifier.classify(features)
-        let stageWindows = features.enumerated().map { index, feature in
+        let lastMs = max(records.map(\.endMs).max() ?? 0, markers.map(\.endMs).max() ?? 0)
+        let end = Date(timeIntervalSince1970: Double(lastMs) / 1000)
+        let classified = features.isEmpty ? [] : stageClassifier.classify(features)
+        let legacyStages = features.enumerated().map { index, feature in
             HealthSleepStageWindow(recordID: feature.recordID, start: feature.start, end: feature.end, stage: index < classified.count ? classified[index] : .unknown)
         }
+        let stageWindows = !hasV2 ? legacyStages : v2Stages(capture, markers)
         let observed = stageWindows.filter { $0.stage != .unknown }
         let duration = observed.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
         let sleeping = observed.filter { $0.stage != .awake }.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
-        return .init(end: last.end, windows: windows, coverageMinutes: coverage,
+        return .init(end: end, windows: windows, coverageMinutes: coverage,
                      minSpO2: oxygenMin.min(), medianRMSSDMs: median(rmssd), minHR: hrMin.min(),
                      meanRespiratoryRate: respiratory.isEmpty ? nil : respiratory.reduce(0,+)/Double(respiratory.count),
-                     sleepEfficiencyPercent: duration > 0 ? 100 * sleeping / duration : nil, stageWindows: stageWindows, pairedValues: paired,
+                     sleepEfficiencyPercent: duration > 0 ? 100 * sleeping / duration : nil, stageWindows: stageWindows,
+                     chartRuns: chartRuns(stageWindows), hasV2Capture: hasV2,
+                     completeForReadiness: !hasV2 || completeTransfers(capture, markers: markers), pairedValues: paired,
                      meanSpO2: oxygen.isEmpty ? nil : oxygen.reduce(0, +) / Double(oxygen.count),
                      medianSDNNMs: median(sdnn), medianWristCelsius: median(temp), medianHR: median(hr),
                      wristDeltaCelsius: nil, pairedWindows: pairedCount, pairedMinutes: pairedMinutes,

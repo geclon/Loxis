@@ -305,15 +305,39 @@ class MeasurementActivity : ComponentActivity() {
         BackHandler { back() }
         key(selected, live != null, message, remote?.id) { WatchPage {
             if (selected != null && live == null) {
+                val hasMessage = message != null
                 item {
-                    Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
-                        MeasureIconBadge(selected.key, size = 44.dp)
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = if (hasMessage) 2.dp else 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(if (hasMessage) 3.dp else 4.dp)
+                    ) {
+                        MeasureIconBadge(selected.key, size = if (hasMessage) 30.dp else 36.dp)
+                        Text(
+                            selected.title,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            style = if (hasMessage) MaterialTheme.typography.title3 else MaterialTheme.typography.title2,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colors.onBackground
+                        )
+                        if (!hasMessage) {
+                            Text(
+                                measureGuide(selected.key).subtitle,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                maxLines = 2,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.caption2,
+                                color = MaterialTheme.colors.onSurfaceVariant
+                            )
+                        }
                     }
                 }
-            }
-            item { WatchHeading(selected?.title ?: "Measure", pageTitle = true) }
-            if (selected != null && live == null) {
-                item { WatchDetail(measureGuide(selected.key).subtitle, centered = true) }
+            } else {
+                item { WatchHeading(selected?.title ?: "Measure", pageTitle = true) }
             }
             message?.let { note -> item { WatchDetail(note, centered = true) } }
             if (selected == null) {

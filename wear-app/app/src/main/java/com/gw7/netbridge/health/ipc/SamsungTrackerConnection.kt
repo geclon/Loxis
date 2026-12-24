@@ -196,6 +196,7 @@ internal class SamsungTrackerConnection(
     suspend fun flush(tracker: String) = withContext(Dispatchers.IO) {
         require(tracker.endsWith("CONTINUOUS"))
         val session = mutex.withLock { active[tracker] } ?: return@withContext
+        if (!session.ready.isCompleted) return@withContext
         session.link.binder.flush(tracker)
         withTimeout(2000) { session.flush.await() }
     }

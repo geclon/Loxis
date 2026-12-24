@@ -100,7 +100,8 @@ class HealthRecordStore(context: Context) {
         if (!settings.enabled) HealthWatchSync.setEnabled(app,false) else HealthWatchSync.invalidateLocalData(app)
         tx { d ->
         val before = d.settings()
-        val s = if (!settings.enabled) HealthSettings() else settings.copy(rawPpg=settings.rawPpg && settings.overnight)
+        val s = if (!settings.enabled) HealthSettings() else settings.copy(rawPpg=settings.rawPpg && settings.overnight,
+            sleepV2=settings.sleepV2 && settings.overnight)
         if (!s.enabled) {
             d.delete("queue", null, null); d.delete("seen", null, null); d.delete("kv", null, null)
         } else {
@@ -113,6 +114,13 @@ class HealthRecordStore(context: Context) {
             if (before.overnight != s.overnight) {
                 d.put("nightSince",now); d.put("sleepAt",0); d.put("asleep",false)
                 if (!s.overnight) d.delete("queue","mode=?",arrayOf("overnight"))
+            }
+            if (before.sleepV2 != s.sleepV2 || (s.sleepV2 && d.key("v2Since") == null)) {
+                d.put("v2Since", now)
+                // Revoke buffered samples from the previous capture mode without deleting its history.
+                d.put("nightSince", now)
+                if (s.rawPpg) d.put("rawSince", now)
+                if (!s.sleepV2) d.delete("queue", "mode=?", arrayOf("sleepV2"))
             }
             if (before.rawPpg != s.rawPpg) {
                 d.put("rawSince",now); if(!s.rawPpg) d.delete("queue","mode=?",arrayOf("raw"))
@@ -140,7 +148,12 @@ class HealthRecordStore(context: Context) {
         val bytes = json.toByteArray(Charsets.UTF_8).size
         d.rawQuery("SELECT count(*),coalesce(sum(bytes),0) FROM queue",null).use {
             it.moveToFirst()
-            if (it.getLong(0) >= 8192 || it.getLong(1)+bytes > 8L*1024*1024) return false
+            // An unsynced epoch every 30 s must not consume the last space for manual readings,
+            // legacy peers, or a session marker. Never evict another record to admit an epoch.
+            val epoch = r.kind == "sleepEpoch"
+            val rowLimit = if (epoch) 7_168 else 8_192
+            val byteLimit = (if (epoch) 7L else 8L) * 1024 * 1024
+            if (it.getLong(0) >= rowLimit || it.getLong(1) + bytes > byteLimit) return false
         }
         d.insertOrThrow("queue",null, ContentValues().apply {
             put("id",r.id); put("mode",mode); put("created",now); put("bytes",bytes); put("record",json)
@@ -151,10 +164,17 @@ class HealthRecordStore(context: Context) {
     suspend fun append(record: HealthRecord, monitoring: HealthSettings? = null): Boolean = tx { d ->
         val s = d.settings()
         if (monitoring != null && (s != monitoring || record.startMs < (d.key("monitorSince")?.toLongOrNull() ?: 0L))) return@tx false
-        val mode = when (record.kind) { "overnightWindow" -> "overnight"; "ppg" -> "raw"; else -> "manual" }
-        if (!s.enabled || (mode == "overnight" && !s.overnight) || (mode == "raw" && !s.rawPpg)) return@tx false
-        val since = d.key(when(mode) { "manual" -> "masterSince"; "raw" -> "rawSince"; else -> "nightSince" })?.toLongOrNull() ?: return@tx false
+        val mode = when (record.kind) { "overnightWindow" -> "overnight"; "sleepEpoch", "sleepSession" -> "sleepV2"; "ppg" -> "raw"; else -> "manual" }
+        if (!s.enabled || (mode == "overnight" && (!s.overnight || s.sleepV2)) ||
+            (mode == "sleepV2" && (!s.overnight || !s.sleepV2)) || (mode == "raw" && (!s.rawPpg || s.sleepV2))) return@tx false
+        val since = d.key(when(mode) { "manual" -> "masterSince"; "raw" -> "rawSince"; "sleepV2" -> "v2Since"; else -> "nightSince" })?.toLongOrNull() ?: return@tx false
         val now = System.currentTimeMillis()
+        if (mode == "sleepV2") {
+            // Check the session origin too: after clear or opt-out/in, a late callback can have a
+            // new epoch timestamp but still belong to an old, now-revoked collection session.
+            val origin = if (record.kind == "sleepEpoch") record.values["sessionMs"]?.toLong() ?: return@tx false else record.startMs
+            if (origin < since || now < (d.key("pauseUntil")?.toLongOrNull() ?: 0L)) return@tx false
+        }
         if (record.startMs < since || record.endMs !in (now-14*DAY)..(now+1000)) return@tx false
         purge(d,now)
         val inserted = insert(d,record,mode,now)
@@ -171,13 +191,17 @@ class HealthRecordStore(context: Context) {
         }
         inserted
     }.also { if(it) notifySync() }
-    suspend fun pending(limit: Int, includeRaw: Boolean = true, skip: Set<String> = emptySet()): List<HealthRecord> = tx { d ->
+    suspend fun pending(limit: Int, includeRaw: Boolean = true, skip: Set<String> = emptySet(), includeSleepV2: Boolean = true): List<HealthRecord> = tx { d ->
         if (!d.settings().enabled || limit <= 0) return@tx emptyList()
         purge(d,System.currentTimeMillis())
-        val where=if(includeRaw) "" else " WHERE mode != 'raw'"
+        val filters = buildList {
+            if (!includeRaw) add("mode != 'raw'")
+            if (!includeSleepV2) add("mode != 'sleepV2'")
+        }
+        val where = if (filters.isEmpty()) "" else filters.joinToString(" AND ", " WHERE ")
         // Sort across the whole backlog, including pre-upgrade ECG rows. Keep
         // FIFO within each class. Do not let a corrupt row poison the page.
-        val order = """ ORDER BY CASE WHEN mode='raw' THEN 2
+        val order = """ ORDER BY CASE WHEN mode='raw' THEN 3 WHEN mode='sleepV2' THEN 2
             WHEN instr(record,'"kind":"ecg"') > 0 THEN 1 ELSE 0 END, rowid"""
         d.rawQuery("SELECT id,record FROM queue"+where+order,null).use { c ->
             buildList {
@@ -186,7 +210,8 @@ class HealthRecordStore(context: Context) {
                     if (id in skip) continue
                     val json = c.getString(1)
                     val row = try { HealthWire.decodeRecord(json) } catch (_: Exception) { continue }
-                    if (row.id != id || (row.kind == "ppg" && !includeRaw)) continue
+                    if (row.id != id || (row.kind == "ppg" && !includeRaw) ||
+                        (!includeSleepV2 && row.kind in HealthWire.sleepKinds)) continue
                     if (row.kind == "ecg" || row.kind == "ppg") {
                         if (HealthWire.records(row).size > HealthWire.MAX_BYTES) continue
                         // Requery after each waveform so new vitals go next.
@@ -224,7 +249,7 @@ class HealthRecordStore(context: Context) {
         d.delete("queue",null,null); d.delete("seen",null,null)
         d.execSQL("DELETE FROM kv WHERE k LIKE 'day:%' OR k LIKE 'rawEnd:%' OR k LIKE 'dayEnd:%' OR k IN ('hrLast','asleep','sleepAt','pauseUntil','ackPeer','ackId','profile.v1','hrv.baseline.v1')")
         // Reject buffered observations from before the wipe.
-        val now=System.currentTimeMillis(); listOf("masterSince","passiveSince","nightSince","rawSince").forEach { d.put(it,now) }
+        val now=System.currentTimeMillis(); listOf("masterSince","passiveSince","nightSince","rawSince","v2Since").forEach { d.put(it,now) }
         }
         HealthWatchSync.invalidateLocalData(app)
     }
@@ -234,12 +259,16 @@ class HealthRecordStore(context: Context) {
     internal suspend fun asleepSince(): Long? = tx { d ->
         if (d.key("asleep") == "true") d.key("sleepAt")?.toLongOrNull() else null
     }
+    /** An absent/unsupported activity event stops capture but does not certify a completed session. */
+    internal suspend fun observedWakeSince(session: Long): Boolean = tx { d ->
+        d.key("asleep") == "false" && (d.key("sleepAt")?.toLongOrNull() ?: return@tx false) >= session
+    }
     internal suspend fun activity(at: Long, asleep: Boolean?, now: Long) = tx { d ->
         val s=d.settings()
         if (!s.enabled || (!s.passive && !s.overnight) || at < now-14*DAY || at > now+1000L) return@tx false
         if (s.overnight && at >= (d.key("nightSince")?.toLongOrNull() ?: now) &&
             at > (d.key("sleepAt")?.toLongOrNull() ?: 0L)) {
-            d.put("asleep",asleep == true); d.put("sleepAt",at)
+            d.put("asleep", asleep?.toString() ?: "unknown"); d.put("sleepAt",at)
         }
         if (!s.passive || asleep == null || at < (d.key("passiveSince")?.toLongOrNull() ?: now)) return@tx false
         val id=stableId("sleep:"+at+":"+asleep)

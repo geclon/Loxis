@@ -16,7 +16,13 @@ struct HealthDashboardView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var records = [HealthRecord]()
+    @State private var records = [HealthRecord]()  // Headers only; history can still delete individual records.
+    @State private var measurements = [HealthRecord]()  // Ordinary vitals, without thousands of V2 transport rows.
+    @State private var stageCache = HealthV2NightCache()
+    @State private var loadedAuthorization: UUID?
+    @State private var loadedContentRevision: UUID?
+    @State private var loadedDay: Date?
+    @State private var snapshotGeneration = UUID()
     @State private var dashboard: HealthDashboardSummary?
     @State private var peer: String?
     @State private var enabled = false
@@ -62,7 +68,7 @@ struct HealthDashboardView: View {
             }
         }
         .sheet(isPresented: $showSettings) {
-            HealthSharingSettings(records: records, dashboard: dashboard)
+            HealthSharingSettings(records: measurements, dashboard: dashboard)
         }
         .navigationDestination(for: HealthRoute.self) { route in
             switch route {
@@ -110,6 +116,10 @@ struct HealthDashboardView: View {
         .task { await refresh(); await pull(manual: false) }
         .onChange(of: scenePhase) { phase in
             if phase == .active { Task { await refresh(); await pull(manual: false) } }
+            else { clearSnapshot() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.didChange)) { _ in
+            if let loadedAuthorization, loadedAuthorization != sync.dashboardAuthorization { clearSnapshot() }
         }
         .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.didChange)
             .debounce(for: .milliseconds(200), scheduler: RunLoop.main)) { _ in
@@ -184,9 +194,9 @@ struct HealthDashboardView: View {
 
     private var todayActivity: some View {
         let goal = 6_000.0
-        let stepsToday = HealthVitalCatalog.todayTotal(for: "steps", in: records)
-        let distanceToday = HealthVitalCatalog.todayTotal(for: "distance", in: records)
-        let caloriesToday = HealthVitalCatalog.todayTotal(for: "calories", in: records)
+        let stepsToday = HealthVitalCatalog.todayTotal(for: "steps", in: measurements)
+        let distanceToday = HealthVitalCatalog.todayTotal(for: "distance", in: measurements)
+        let caloriesToday = HealthVitalCatalog.todayTotal(for: "calories", in: measurements)
         let count = stepsToday?.value ?? 0
         let progress = min(max(count / goal, 0), 1)
         let distanceLabel = distanceToday.map { total in
@@ -194,7 +204,7 @@ struct HealthDashboardView: View {
             return meters >= 1_000 ? String(format: "%.1f km", meters / 1_000) : "\(Int(meters).formatted()) m"
         }
         // Older records don't distinguish resting energy. Never attribute an unclassified total to walking.
-        let totalBurn = HealthVitalCatalog.caloriesIncludeBmr(in: records) ? caloriesToday : nil
+        let totalBurn = HealthVitalCatalog.caloriesIncludeBmr(in: measurements) ? caloriesToday : nil
         let hasExtras = distanceLabel != nil || totalBurn != nil
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 16) {
@@ -253,12 +263,17 @@ struct HealthDashboardView: View {
     /// The shared confirmation or ECG viewer has already committed the deletion.
     private func didDelete(_ id: String) {
         records.removeAll { $0.id == id }
+        measurements.removeAll { $0.id == id }
+        dashboard = nil
+        stageCache = HealthV2NightCache()
+        loadedContentRevision = nil
+        snapshotGeneration = UUID()
         Task { await refresh() }
     }
 
     private var vitals: some View {
         HealthVitalsGridView(
-            records: records,
+            records: measurements,
             canMeasure: enabled,
             sending: sending,
             onMeasure: { kind in
@@ -336,6 +351,7 @@ struct HealthDashboardView: View {
 
     private func pull(manual: Bool) async {
         guard !Task.isCancelled, scenePhase == .active else { return }
+        if manual { loadedContentRevision = nil }
         guard sync.canSync else {
             if manual { await refresh() }
             return
@@ -370,18 +386,45 @@ struct HealthDashboardView: View {
         } while needsRead && scenePhase == .active && !Task.isCancelled
     }
 
+    private func clearSnapshot() {
+        snapshotGeneration = UUID()
+        records = []; measurements = []; dashboard = nil
+        stageCache = HealthV2NightCache()
+        loadedAuthorization = nil; loadedContentRevision = nil; loadedDay = nil
+    }
+
     private func loadSnapshot() async {
         updateLink()
+        guard scenePhase == .active, !Task.isCancelled else { return }
+        let authorization = sync.dashboardAuthorization
+        if let loadedAuthorization, authorization != loadedAuthorization { clearSnapshot() }
+        let now = Date(), calendar = Calendar.current
+        let day = calendar.startOfDay(for: now)
+        // Connection-status notifications need a light link update, not another disk read and inference.
+        if loadedAuthorization == authorization, loadedContentRevision == sync.dashboardContentRevision, loadedDay == day { return }
+        let generation = snapshotGeneration
+        let previousCache = stageCache
         do {
-            let loaded = try await Task.detached {
-                let records = try HealthPhoneSync.shared.summaries().sorted { $0.endMs > $1.endMs }
-                return (records, HealthAnalytics.dashboard(records: records))
+            // Storage, sorting, feature extraction, inference and chart coalescing all run off-main.
+            let loaded = try await Task.detached(priority: .utility) {
+                let snapshot = try HealthPhoneSync.shared.dashboardSnapshot()
+                let headers = snapshot.summaries.sorted { $0.endMs > $1.endMs }
+                let ordinary = headers.filter { $0.kind != "sleepEpoch" && $0.kind != "sleepSession" }
+                var nextCache = HealthV2NightCache()
+                let result = HealthAnalytics.dashboard(records: snapshot.analyticsRecords, now: now, calendar: calendar) { epochs, markers in
+                    nextCache.stages(records: epochs, markers: markers, reusing: previousCache)
+                }
+                return (headers, ordinary, result, nextCache, snapshot.contentRevision)
             }.value
-            guard !Task.isCancelled else { return }
-            records = loaded.0; dashboard = loaded.1
+            guard !Task.isCancelled, scenePhase == .active, generation == snapshotGeneration,
+                  authorization == sync.dashboardAuthorization else { return }
+            guard loaded.4 == sync.dashboardContentRevision else { needsRead = true; return }
+            records = loaded.0; measurements = loaded.1; dashboard = loaded.2; stageCache = loaded.3
+            loadedAuthorization = authorization; loadedContentRevision = loaded.4; loadedDay = day
         } catch {
-            guard !Task.isCancelled else { return }
-            records = []; dashboard = nil
+            guard !Task.isCancelled, scenePhase == .active, generation == snapshotGeneration,
+                  authorization == sync.dashboardAuthorization else { return }
+            clearSnapshot()
             failure = "Health storage is unavailable. Unlock your phone and try again."
         }
     }
@@ -445,6 +488,8 @@ private struct HealthMetric {
         ("floors", "Floors climbed", "stairs", .orange),
         ("sleepState", "Sleep", "bed.double.fill", .indigo),
         ("overnightWindow", "Overnight readings", "moon.fill", .indigo),
+        ("sleepEpoch", "V2 sleep interval", "moon.fill", .indigo),
+        ("sleepSession", "V2 session boundary", "moon.stars.fill", .indigo),
         ("ppg", "Raw PPG", "waveform", .pink)
     ]
 }
@@ -469,7 +514,8 @@ private extension HealthRecord {
         ("hrMinBpm", "Minimum heart rate", "bpm"), ("hrMedianBpm", "Median heart rate", "bpm"),
         ("respiratoryEstimatePerMin", "Breathing rate", "/min"), ("motionVariance", "Motion variance", ""),
         ("skinTempCelsius", "Wrist temperature", "°C"), ("spo2Percent", "Blood oxygen", "%"),
-        ("spo2MinPercent", "Minimum blood oxygen", "%")
+        ("spo2MinPercent", "Minimum blood oxygen", "%"), ("epochs", "Recorded intervals", ""),
+        ("accSamples", "Observed motion bins", "")
     ]
 
     func reading(_ key: String) -> String? {
@@ -558,9 +604,15 @@ private struct HealthSleepDetails: View {
             Section {
                 LabeledContent("Night ending", value: night.end.formatted(date: .abbreviated, time: .shortened))
                 LabeledContent("Recorded coverage", value: "\(Int(night.coverageMinutes)) min")
-                if !night.stageWindows.isEmpty {
+                if night.hasV2Capture {
+                    Text(night.stageWindows.isEmpty
+                         ? "No V2 estimate yet. A completed watch session must finish syncing with enough measured motion and beat intervals."
+                         : "SleepStageNet V2 estimates stages from watch motion and beat intervals. These are not stages measured by a sleep study.")
+                        .font(.footnote)
+                }
+                if !night.chartRuns.isEmpty {
                     Chart {
-                        ForEach(Array(night.stageWindows.enumerated()), id: \.offset) { _, window in
+                        ForEach(night.chartRuns, id: \.recordID) { window in
                             RectangleMark(xStart: .value("Start", window.start), xEnd: .value("End", window.end),
                                     y: .value("Stage", window.stage == .rem ? "REM" : window.stage.rawValue.capitalized))
                                 .foregroundStyle(window.stage == .unknown ? Color.gray : Color.teal)
@@ -572,12 +624,12 @@ private struct HealthSleepDetails: View {
                 metric("Median RMSSD", night.medianRMSSDMs, "ms")
                 metric("Minimum heart rate", night.minHR, "bpm")
                 metric("Estimated respiratory rate", night.meanRespiratoryRate, "/min")
-                metric("Estimated sleep efficiency during recorded intervals", night.sleepEfficiencyPercent, "%")
+                metric("Estimated time asleep (% of classified intervals)", night.sleepEfficiencyPercent, "%")
                 metric("Median HRV (SDNN)", night.medianSDNNMs, "ms")
                 metric("Median wrist temperature", night.medianWristCelsius, "°C")
                 metric("Temperature vs baseline", night.wristDeltaCelsius, "°C")
             } header: { Text("Estimated overnight stages") } footer: {
-                Text("Gaps indicate unobserved intervals.")
+                Text("Unknown and blank intervals are not counted as awake or asleep. These wellness estimates are not for diagnosis.")
             }
             if dashboard.nights.count > 1 {
                 let nights = dashboard.nights
@@ -615,6 +667,7 @@ private struct HealthSharingSettings: View {
     @State private var pulling = false
     @State private var lastSync: Date?
     @State private var rawEnabled = false
+    @State private var sleepFeaturesEnabled = false
     @State private var includeSleepStages = false
     @State private var confirmSleepExport = false
     @State private var candidatePeerID: String?
@@ -650,6 +703,7 @@ private struct HealthSharingSettings: View {
         pulling = sync.isSyncing
         lastSync = sync.lastSync
         rawEnabled = sync.rawExportEnabled
+        sleepFeaturesEnabled = sync.sleepFeaturesEnabled
     }
 
     private func loadLocalProfile() {
@@ -740,6 +794,7 @@ private struct HealthSharingSettings: View {
                 syncEnabled = false
                 canSync = false
                 rawEnabled = false
+                sleepFeaturesEnabled = false
                 Task {
                     do {
                         try await Task.detached { try HealthPhoneSync.shared.erase() }.value
@@ -921,7 +976,8 @@ private struct HealthSharingSettings: View {
 
     private var appleHealthSection: some View {
         Section {
-            Toggle("Include estimated sleep stages", isOn: $includeSleepStages)
+            Toggle("Include standard sleep stage estimates", isOn: $includeSleepStages)
+                .disabled(!(dashboard?.nights.contains { !$0.hasV2Capture && $0.stageWindows.contains { $0.stage != .unknown } } ?? false))
             Button("Export to Apple Health") {
                 if includeSleepStages { confirmSleepExport = true } else { export() }
             }
@@ -932,12 +988,26 @@ private struct HealthSharingSettings: View {
         } header: {
             Text("Apple Health")
         } footer: {
-            Text("Only eligible records are exported. Readiness stays on this iPhone.")
+            Text("Export is manual. SleepStageNet V2 estimates, beat intervals and readiness stay in Loxis and are never exported to Apple Health.")
         }
     }
 
     private var advancedDataSection: some View {
         Section {
+            Toggle("Receive V2 sleep features", isOn: Binding(get: { sleepFeaturesEnabled }, set: { enabled in
+                guard sync.setSleepFeaturesEnabled(enabled, expectedPeerId: enabled ? candidatePeerID : nil) else {
+                    message = "The watch changed or disconnected. Reconnect it and try again."
+                    updateLink()
+                    return
+                }
+                updateLink()  // The accepted consent change starts a single sync.
+            }))
+            .disabled(!sleepFeaturesEnabled && (!canSync || pulling))
+            if let peer = candidatePeerID {
+                LabeledContent("Paired watch ID", value: peer).font(.footnote)
+            }
+            Text("Allows this iPhone to receive overnight motion summaries and timed beat intervals from your paired watch. Enable V2 capture on the watch separately. It requires public motion and heartbeat sensors; not every Wear OS or Galaxy Watch exposes them. Turning this off stops new transfers, not existing storage.")
+                .font(.footnote).foregroundStyle(.secondary)
             Toggle("Accept raw PPG", isOn: Binding(get: { rawEnabled }, set: {
                 sync.rawExportEnabled = $0
                 updateLink()
@@ -978,8 +1048,8 @@ private struct HealthSharingSettings: View {
 
     private func export() {
         let snapshot = records
-        let stages = dashboard?.nights.flatMap(\.stageWindows) ?? []
         let sleepConsent = includeSleepStages
+        let stages = sleepConsent ? (dashboard?.nights.filter { !$0.hasV2Capture }.flatMap(\.stageWindows) ?? []) : []
         busy = true
         Task {
             defer { busy = false }

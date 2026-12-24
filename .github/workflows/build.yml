@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 env:
-  RELEASE_TAG: v1.0.0-beta.3-test.20
-  IOS_BUILD: '46481'
+  RELEASE_TAG: v1.0.0-beta.3-test.21
+  IOS_BUILD: '46482'
 
 jobs:
   installer:
@@ -108,6 +108,7 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Info.plist")" = "$IOS_BUILD"
           test "$(/usr/libexec/PlistBuddy -c 'Print LoxisReleaseTag' "$app/Info.plist")" = "$RELEASE_TAG"
           test "$(/usr/libexec/PlistBuddy -c 'Print LoxisGitSHA' "$app/Info.plist")" = "$GITHUB_SHA"
+          test -d "$app/LoxisSleepStageNetV2.mlmodelc"
           shopt -s nullglob
           extensions=("$app"/PlugIns/*.appex)
           test "${#extensions[@]}" -eq 3
@@ -151,7 +152,7 @@ jobs:
           if-no-files-found: error
 
   package:
-    if: github.ref != 'refs/heads/ci/loxis-integration-check-20'
+    if: github.ref != 'refs/heads/ci/loxis-integration-check-21'
     needs: [ios, wear, installer]
     runs-on: ubuntu-latest
     steps:

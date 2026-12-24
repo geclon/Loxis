@@ -188,6 +188,101 @@ final class HealthEngineTests: XCTestCase {
         XCTAssertEqual(result.first?.window.recordID, id)
     }
 
+    private func v2Fixture(count: Int) -> (rows: [HealthRecord], marker: HealthRecord) {
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let start = (nowMs / 30_000 - Int64(count + 1)) * 30_000
+        var bytes = Data(), time = 0
+        for i in 0..<32 {
+            let ibi = i.isMultiple(of: 2) ? 780 : 820
+            time += ibi
+            bytes.append(contentsOf: [UInt8(truncatingIfNeeded: time), UInt8(time >> 8),
+                                      UInt8(truncatingIfNeeded: ibi), UInt8(ibi >> 8)])
+        }
+        let payload = bytes.base64EncodedString()
+        let rows = (0..<count).map { i in
+            let slot = start + Int64(i) * 30_000
+            return record("sleepEpoch", ["sessionMs": Double(start), "accSamples": 750, "motionVariance": 0.01,
+                                         "hrMedianBpm": 75, "hrMinBpm": 60_000.0/820, "sdnnMs": 20.32],
+                          start: slot, end: slot + 30_000, payload: payload)
+        }
+        return (rows, record("sleepSession", ["epochs": Double(count)], start: start, end: start + Int64(count) * 30_000))
+    }
+
+    func testIncompleteV2NightPreservesLegacyMeasurementsButNeverProducesLegacyStagesOrReadiness() throws {
+        let data = v2Fixture(count: 362)
+        let oldStart = data.marker.startMs - 300_000
+        let outside = record("overnightWindow", ["spo2Percent": 97, "motionVariance": 0.02],
+                             start: oldStart, end: oldStart + 180_000)
+        let overlap = record("overnightWindow", ["spo2Percent": 81], start: data.marker.startMs, end: data.marker.startMs + 300_000)
+        // One middle epoch is missing even though both measured coverage and apparent span exceed the readiness thresholds.
+        var partial = data.rows; partial.remove(at: 20)
+        let summary = HealthAnalytics.dashboard(records: partial + [overlap, outside, data.marker], now: now, calendar: utc)
+        let night = try XCTUnwrap(summary.latestNight)
+        XCTAssertTrue(night.hasV2Capture)
+        XCTAssertTrue(night.stageWindows.isEmpty)
+        XCTAssertEqual(night.coverageMinutes, 183.5, accuracy: 0.00001)
+        XCTAssertEqual(night.meanSpO2, 97)
+        XCTAssertNil(summary.readiness)
+        XCTAssertNil(night.sleepEfficiencyPercent)
+    }
+
+    func testCompleteV2ReadinessUsesObservedPairsNotModelPredictions() throws {
+        let fixture = v2Fixture(count: 362)
+        let output = HealthAnalytics.dashboard(records: fixture.rows + [fixture.marker], now: now, calendar: utc,
+                                              v2Stages: { _, _ in [] })  // Bundled model unavailable.
+        let night = try XCTUnwrap(output.latestNight)
+        XCTAssertEqual(night.coverageMinutes, 181)
+        XCTAssertTrue(night.stageWindows.isEmpty)
+        XCTAssertNil(night.sleepEfficiencyPercent)
+        XCTAssertEqual(output.readiness, 50)
+        XCTAssertTrue(output.readinessIsProvisional)
+    }
+
+    func testV2StageChartMergesOnlyTouchingEqualStagesAndKeepsRawWindowsOutOfExport() throws {
+        let fixture = v2Fixture(count: 61)
+        let output = HealthAnalytics.dashboard(records: fixture.rows + [fixture.marker], now: now, calendar: utc) { rows, markers in
+            XCTAssertEqual(markers.map(\.id), [fixture.marker.id])
+            return rows.enumerated().map { index, record in
+                .init(recordID: record.id, start: Date(timeIntervalSince1970: Double(record.startMs) / 1000),
+                      end: Date(timeIntervalSince1970: Double(record.endMs) / 1000),
+                      stage: index == 19 ? .unknown : (index < 40 ? .light : .awake), isV2: true)
+            }
+        }
+        let night = try XCTUnwrap(output.latestNight)
+        XCTAssertEqual(night.stageWindows.count, 61)
+        XCTAssertEqual(night.chartRuns.map(\.stage), [.light, .unknown, .light, .awake])
+        XCTAssertEqual(try XCTUnwrap(night.sleepEfficiencyPercent), 100.0 * 39 / 60, accuracy: 0.00001)
+        XCTAssertTrue(HealthSleepExportPlan.samples(night.stageWindows, includeSleepStages: true, now: now).isEmpty)
+        XCTAssertTrue(HealthExportPlan.samples(fixture.rows[0], now: now).isEmpty)
+        XCTAssertTrue(HealthExportPlan.samples(fixture.marker, now: now).isEmpty)
+    }
+
+    func testMarkerOnlyNeverStagesLegacyData() throws {
+        let fixture = v2Fixture(count: 61)
+        let blank = try XCTUnwrap(HealthAnalytics.dashboard(records: [fixture.marker], now: now, calendar: utc).latestNight)
+        XCTAssertTrue(blank.hasV2Capture)
+        XCTAssertEqual(blank.coverageMinutes, 0)
+        XCTAssertEqual(blank.end.timeIntervalSince1970, Double(fixture.marker.endMs) / 1000)
+        XCTAssertTrue(blank.chartRuns.isEmpty)
+        let mixed = try XCTUnwrap(HealthAnalytics.dashboard(records: night(0) + [fixture.marker], now: now, calendar: utc).latestNight)
+        XCTAssertTrue(mixed.hasV2Capture)
+        XCTAssertEqual(mixed.coverageMinutes, 24, accuracy: 0.00001)
+        XCTAssertTrue(mixed.stageWindows.isEmpty)
+    }
+
+    func testV2CacheReusesOnlyIdenticalImmutableRecordsAndPayloadPresence() {
+        let fixture = v2Fixture(count: 61), row = fixture.rows[0]
+        let stage = HealthSleepStageWindow(recordID: row.id, start: now.addingTimeInterval(-30), end: now, stage: .light, isV2: true)
+        var first = HealthV2NightCache(), second = HealthV2NightCache(), third = HealthV2NightCache(), calls = 0
+        let predictor: ([HealthRecord], [HealthRecord]) -> [HealthSleepStageWindow] = { _, _ in calls += 1; return [stage] }
+        _ = first.stages(records: fixture.rows, markers: [fixture.marker], reusing: .init(), predict: predictor)
+        _ = second.stages(records: fixture.rows.reversed(), markers: [fixture.marker], reusing: first, predict: predictor)
+        XCTAssertEqual(calls, 1)
+        let header = record(row.kind, row.values, id: row.id, start: row.startMs, end: row.endMs)
+        _ = third.stages(records: [header] + fixture.rows.dropFirst(), markers: [fixture.marker], reusing: second, predict: predictor)
+        XCTAssertEqual(calls, 2)
+    }
+
     private func ecg(seconds: Int) -> HealthRecord {
         var bytes = Data()
         for _ in 0..<(250 * seconds / 2) { bytes.append(contentsOf: [0xE8, 0x03, 0x18, 0xFC]) }

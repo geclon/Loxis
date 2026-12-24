@@ -44,7 +44,7 @@ internal suspend fun stillWrist(c: Context): Boolean {
 internal const val STILL_BATCH_US = 4_000_000
 internal fun validStillPulse(sample: SensorSample, start: Long, now: Long) =
     sample.source == SensorSource.WEAR && sample.trackerType == HealthTrackers.HEART_RATE_CONTINUOUS &&
-        sample.timestampMs in start..now && now-sample.timestampMs <= 5_000L &&
+        sample.timestampMs in start..now && now-sample.timestampMs <= 15_000L &&
         sample.values.getOrNull(2)?.intValue == 1 &&
         sample.values.firstOrNull()?.intValue?.let { it in 20..250 } == true
 

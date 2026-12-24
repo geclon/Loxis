@@ -34,6 +34,8 @@ class HealthRecordStoreTest {
         val old = HealthSettings.fromJson(legacy)
         assertEquals(HeartRateMode.MANUAL_ONLY,old.heartRateMode)
         assertFalse(old.sleepSpo2)
+        assertFalse(old.sleepV2)
+        assertFalse(HealthSettings.fromJson(legacy.put("sleepV2", "true")).sleepV2)
         assertTrue(old.sleepSkinTemp && old.insideSchedule(2))
         for (hr in HeartRateMode.entries) for (stress in StressMode.entries) {
             val current = old.copy(heartRateMode=hr,stressMode=stress,sleepSpo2=true,sleepSkinTemp=false,
@@ -41,6 +43,80 @@ class HealthRecordStoreTest {
             store.configure(current,t)
             assertEquals(current,store.settings())
         }
+    }
+
+    @Test fun sleepV2IsLocalOptInAndEachNewConsentRejectsEarlierSessions() = runBlocking {
+        val start = t - t % 30_000 + 30_000
+        val legacy = HealthSettings(enabled = true, overnight = true, rawPpg = true)
+        val v2 = legacy.copy(sleepV2 = true)
+        fun epoch(origin: Long, at: Long = origin) = HealthRecord(stableId("epoch/$at"), "sleepEpoch", at, at + 30_000,
+            mapOf("sessionMs" to origin.toDouble(), "accSamples" to 0.0), "wear", "unknown")
+        val raw = HealthRecord(stableId("raw"), "ppg", start, start, emptyMap(), "wear", "measured", "AA==")
+        store.configure(legacy, start)
+        assertTrue(store.append(raw))
+        assertFalse(store.append(epoch(start)))
+        store.configure(v2, start + 30_000)
+        assertEquals(v2, store.settings())
+        assertFalse(store.append(raw.copy(startMs = start + 30_000, endMs = start + 30_000)))
+        assertFalse(store.append(epoch(start, start + 30_000), v2))
+        val saved = epoch(start + 30_000)
+        assertTrue(store.append(saved, v2))
+        val marker = HealthRecord(stableId("end"), "sleepSession", saved.startMs, saved.endMs,
+            mapOf("epochs" to 1.0), "wear", "measured")
+        assertTrue(store.append(marker, v2))
+        assertEquals(listOf(raw), store.pending(8, includeSleepV2 = false))
+        assertEquals(listOf(saved, marker), store.pending(8, includeRaw = false))
+        store.configure(legacy, start + 60_000)
+        assertEquals(listOf(raw), store.pending(8))
+        store.configure(v2, start + 90_000)
+        assertFalse(store.append(epoch(start + 30_000, start + 120_000), v2))
+        assertFalse(store.append(marker, v2))
+        val fresh = epoch(start + 90_000)
+        assertTrue(store.append(fresh, v2))
+        store.pauseNight(Long.MAX_VALUE)
+        assertFalse(store.append(epoch(start + 90_000, start + 120_000), v2))
+        store.clear()
+        assertTrue(store.pending(8).isEmpty())
+        assertFalse(store.append(fresh, v2))
+        assertTrue(store.settings().sleepV2)
+        store.configure(v2.copy(overnight = false), start + 150_000)
+        assertFalse(store.settings().sleepV2)
+        store.configure(HealthSettings(), start + 180_000)
+        assertFalse(store.settings().enabled)
+    }
+
+    @Test fun onlyAnExplicitWakeObservedDuringSessionCanCompleteAnAutomaticNight() = runBlocking {
+        store.configure(HealthSettings(enabled = true, overnight = true, sleepV2 = true), t)
+        assertFalse(store.observedWakeSince(t))
+        store.activity(t + 1, true, t + 1)
+        assertEquals(t + 1, store.asleepSince())
+        store.activity(t + 2, null, t + 2)
+        assertNull(store.asleepSince())
+        assertFalse(store.observedWakeSince(t))
+        store.activity(t + 3, false, t + 3)
+        assertTrue(store.observedWakeSince(t))
+        assertFalse(store.observedWakeSince(t + 4))
+        store.clear()
+        assertFalse(store.observedWakeSince(t))
+    }
+
+    @Test fun fullEpochBudgetReservesSpaceForLegacyReadingsAndEndMarker() = runBlocking {
+        val start = t - t % 30_000
+        val cfg = HealthSettings(enabled = true, overnight = true, sleepV2 = true)
+        store.configure(cfg, start - 30_000)
+        assertTrue(store.append(record(1)))
+        HealthRecordStore.closeForTest(ctx)
+        SQLiteDatabase.openDatabase(File(ctx.noBackupFilesDir,"loxis-health-v1.db").absolutePath,
+            null,SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("UPDATE queue SET bytes=? WHERE id=?", arrayOf(7*1024*1024, record(1).id))
+        }
+        store = HealthRecordStore(ctx)
+        val epoch = HealthRecord(stableId("capped"), "sleepEpoch", start, start + 30_000,
+            mapOf("sessionMs" to start.toDouble(), "accSamples" to 0.0), "wear", "unknown")
+        assertFalse(store.append(epoch, cfg))
+        assertTrue(store.append(record(2)))
+        assertTrue(store.append(HealthRecord(stableId("marker"), "sleepSession", start - 30_000, start,
+            mapOf("epochs" to 1.0), "wear", "measured"), cfg))
     }
 
     @Test fun profileRequiresConsentAndIsErased() = runBlocking {
