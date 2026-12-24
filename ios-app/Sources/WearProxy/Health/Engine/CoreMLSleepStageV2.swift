@@ -93,10 +93,18 @@ enum CoreMLSleepStageV2 {
     #if canImport(CoreML)
     private static let bundled: MLModel? = {
         guard let url = Bundle.main.url(forResource: "LoxisSleepStageNetV2", withExtension: "mlmodelc"),
-              let model = try? MLModel(contentsOf: url, configuration: MLModelConfiguration()),
+              let model = try? MLModel(contentsOf: url, configuration: configuration()),
               compatible(model) else { return nil }
         return model
     }()
+
+    // Use the CPU's predictable float32 execution path for this small flexible-shape
+    // mixed-precision model; no dependence on a GPU or Neural Engine being available.
+    static func configuration() -> MLModelConfiguration {
+        let config = MLModelConfiguration()
+        config.computeUnits = .cpuOnly
+        return config
+    }
 
     static func compatible(_ model: MLModel) -> Bool {
         let description = model.modelDescription

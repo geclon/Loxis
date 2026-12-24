@@ -175,7 +175,7 @@ final class SleepV2Tests: XCTestCase {
         let source = repository.appendingPathComponent("ios-app/Models/LoxisSleepStageNetV2.mlpackage")
         let compiled = try MLModel.compileModel(at: source)
         defer { try? FileManager.default.removeItem(at: compiled) }
-        let model = try MLModel(contentsOf: compiled, configuration: MLModelConfiguration())
+        let model = try MLModel(contentsOf: compiled, configuration: CoreMLSleepStageV2.configuration())
         XCTAssertTrue(CoreMLSleepStageV2.compatible(model))
         let ref = try reference()
         let night = fixture()
@@ -184,6 +184,8 @@ final class SleepV2Tests: XCTestCase {
         XCTAssertEqual(y.count, ref.probabilities.count)
         for (a, b) in zip(y, ref.probabilities) {
             XCTAssertEqual(a.count, 4)
+            XCTAssertTrue(a.allSatisfy { $0.isFinite && (0...1).contains($0) })
+            XCTAssertEqual(a.reduce(0, +), 1, accuracy: 0.001)
             for (u, v) in zip(a, b) { XCTAssertEqual(u, v, accuracy: 0.001) }
         }
     }

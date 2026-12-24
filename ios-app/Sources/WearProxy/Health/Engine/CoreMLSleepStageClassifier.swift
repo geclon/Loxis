@@ -59,16 +59,27 @@ struct CoreMLSleepStageClassifier: HealthSleepStageClassifying {
         guard n > 0, width > 0, rows.allSatisfy({ $0.count == width && $0.allSatisfy(\.isFinite) })
         else { return nil }
         let input = try MLMultiArray(shape: [1, NSNumber(value: n), NSNumber(value: width)], dataType: .float32)
-        for (i, row) in rows.enumerated() {
-            for (j, x) in row.enumerated() { input[i * width + j] = NSNumber(value: x) }
+        let filled = input.withUnsafeMutableBufferPointer(ofType: Float.self) { values, strides -> Bool in
+            guard strides.count == 3, strides[1] > 0, strides[2] > 0,
+                  (n - 1) * strides[1] + (width - 1) * strides[2] < values.count else { return false }
+            for (i, row) in rows.enumerated() {
+                for (j, x) in row.enumerated() { values[i * strides[1] + j * strides[2]] = x }
+            }
+            return true
         }
+        guard filled else { return nil }
         let provider = try MLDictionaryFeatureProvider(dictionary: ["features": MLFeatureValue(multiArray: input)])
         let prediction = try model.prediction(from: provider)
         guard let output = prediction.featureValue(for: "stage_probs")?.multiArrayValue,
               output.dataType == .float32,
               output.shape.map({ $0.intValue }) == [1, n, 4] else { return nil }
-        return (0..<n).map { i in
-            (0..<4).map { j in output[[0, NSNumber(value: i), NSNumber(value: j)]].floatValue }
+        return output.withUnsafeBufferPointer(ofType: Float.self) { values -> [[Float]]? in
+            let strides = output.strides.map(\.intValue)
+            guard strides.count == 3, strides[1] > 0, strides[2] > 0,
+                  (n - 1) * strides[1] + 3 * strides[2] < values.count else { return nil }
+            return (0..<n).map { i in
+                (0..<4).map { j in values[i * strides[1] + j * strides[2]] }
+            }
         }
     }
     #endif

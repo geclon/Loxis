@@ -3805,6 +3805,7 @@ extension ProtocolTests {
         let stateLock = NSLock()
         var logs: [String] = []
         var step1Exp: XCTestExpectation?
+        var step1Action: (() -> Void)?
         var stoppedExp: XCTestExpectation?
         var poweredOffExp: XCTestExpectation?
 
@@ -3824,7 +3825,16 @@ extension ProtocolTests {
                     stateLock.lock()
                     logs.append(msg)
                     let lExp = msg.contains("⚡ Sent RESET to Watch (7A1F0011); disconnecting ACL...") ? step1Exp : nil
+                    let action: (() -> Void)? = lExp == nil ? nil : step1Action
+                    if lExp != nil {
+                        step1Exp = nil
+                        step1Action = nil
+                    }
                     stateLock.unlock()
+                    // Enqueue cancellation from the actual Step 1 log before the BLE
+                    // queue installs its timers. Waiting on the XCTest thread first
+                    // made this race with the 250-ms teardown deadline under CI load.
+                    action?()
                     lExp?.fulfill()
                 }
             )
@@ -3843,13 +3853,12 @@ extension ProtocolTests {
         let expStopped = expectation(description: "stop() completes")
         stateLock.lock()
         step1Exp = expResetStop
+        step1Action = { manager.stop() }
         stoppedExp = expStopped
         stateLock.unlock()
 
         manager.renegotiateWatchCentral15ms()
         wait(for: [expResetStop], timeout: 2.0)
-
-        manager.stop()
         wait(for: [expStopped], timeout: 2.0)
 
         let postStopDelayExp = expectation(description: "wait past cancelled Step 2/3 timers after stop()")
@@ -3880,14 +3889,13 @@ extension ProtocolTests {
         let expBtOff = expectation(description: ".poweredOff processed")
         stateLock.lock()
         step1Exp = expResetBtOff
+        step1Action = { manager2.simulateCentralBluetoothStateForTesting(.poweredOff) }
         stoppedExp = nil
         poweredOffExp = expBtOff
         stateLock.unlock()
 
         manager2.renegotiateWatchCentral15ms()
         wait(for: [expResetBtOff], timeout: 2.0)
-
-        manager2.simulateCentralBluetoothStateForTesting(.poweredOff)
         wait(for: [expBtOff], timeout: 2.0)
 
         let postBtOffDelayExp = expectation(description: "wait past cancelled Step 2/3 timers after .poweredOff")
