@@ -1,0 +1,950 @@
+//
+// HealthVitalsGridView.swift — customizable "Latest Vitals" grid (Slot 3).
+//
+// Self-contained by design: the only imports are Foundation, SwiftUI and
+// UniformTypeIdentifiers, and the only external type referenced is the public
+// HealthRecord. Watch-measurement state (canMeasure, sending, onMeasure) is
+// injected by HealthDashboardView, which owns HealthPhoneSync. Tile order
+// persists in UserDefaults.standard under "loxis_health_vitals_order_v1".
+//
+
+import Foundation
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Vital catalog (all 14 watch metrics)
+
+/// Central registry of every vital the Loxis watch can record: titles, icons, tints,
+/// daily-total aggregation, and the persisted tile order.
+enum HealthVitalCatalog {
+    static let allKinds: [String] = [
+        "steps", "heartRate", "bia", "spo2", "hrv", "stress",
+        "skinTemp", "ecg", "breathing", "mfbia", "sweatLoss",
+        "distance", "calories", "floors",
+    ]
+
+    static let defaultOrder: [String] = [
+        "steps", "heartRate", "bia", "spo2", "hrv", "skinTemp", "ecg", "breathing",
+    ]
+
+    /// Kinds the watch can measure on demand (mirrors the wire protocol's `measures` set).
+    static let measurableKinds: Set<String> = [
+        "heartRate", "bia", "mfbia", "spo2", "skinTemp", "ecg", "hrv", "stress", "breathing", "sweatLoss",
+    ]
+
+    /// Kinds shown as a running total for the current day rather than a point-in-time reading.
+    static let dailyTotalKinds: Set<String> = ["steps", "distance", "calories", "floors"]
+
+    static func metricTitle(for kind: String) -> String {
+        switch kind {
+        case "steps": return "Steps"
+        case "heartRate": return "Heart Rate"
+        case "bia": return "Body Composition"
+        case "spo2": return "Blood Oxygen"
+        case "hrv": return "HRV"
+        case "stress": return "Stress"
+        case "skinTemp": return "Wrist Temp"
+        case "ecg": return "ECG"
+        case "breathing": return "Guided Breathing"
+        case "mfbia": return "Multi-Freq BIA"
+        case "sweatLoss": return "Run Sweat"
+        case "distance": return "Distance"
+        case "calories": return "Calories"
+        case "floors": return "Floors"
+        default: return "Measurement"
+        }
+    }
+
+    static func metricIcon(for kind: String) -> String {
+        switch kind {
+        case "steps": return "figure.walk"
+        case "heartRate": return "heart.fill"
+        case "bia": return "figure.stand"
+        case "spo2": return "lungs.fill"
+        case "hrv": return "waveform.path.ecg.rectangle"
+        case "stress": return "brain.head.profile"
+        case "skinTemp": return "thermometer.medium"
+        case "ecg": return "waveform.path.ecg"
+        case "breathing": return "wind"
+        case "mfbia": return "bolt.horizontal.circle.fill"
+        case "sweatLoss": return "drop.fill"
+        case "distance": return "figure.run"
+        case "calories": return "flame.fill"
+        case "floors": return "stairs"
+        default: return "waveform"
+        }
+    }
+
+    static func metricTint(for kind: String) -> Color {
+        switch kind {
+        case "steps": return .orange
+        case "heartRate": return .red
+        case "bia": return .indigo
+        case "spo2": return .blue
+        case "hrv": return .teal
+        case "stress": return .mint
+        case "skinTemp": return .orange
+        case "ecg": return .pink
+        case "breathing": return .cyan
+        case "mfbia": return .purple
+        case "sweatLoss": return .cyan
+        case "distance": return .green
+        case "calories": return .orange
+        case "floors": return .yellow
+        default: return .indigo
+        }
+    }
+
+    /// Daily snapshots already include prior interval deltas. Resume summing only after the last snapshot.
+    static func todayTotal(for kind: String, in records: [HealthRecord], now: Date = Date(), calendar: Calendar = .current) -> (value: Double, lastDate: Date)? {
+        let key: String
+        switch kind {
+        case "steps": key = "steps"
+        case "distance": key = "meters"
+        case "calories": key = "kcal"
+        case "floors": key = "floors"
+        default: return nil
+        }
+        let today = records.filter { record in
+            guard record.kind == kind else { return false }
+            // Daily watch counters belong to the day of the sample, not the beginning of registration.
+            let timestamp = kind == "steps" && record.values["dailyTotal"] != nil ? record.endMs : record.startMs
+            return calendar.isDate(Date(timeIntervalSince1970: Double(timestamp) / 1000), inSameDayAs: now)
+        }
+        var total = 0.0
+        var latest: Int64?
+        var snapshotEnd: Int64?
+        if kind == "steps" {
+            for record in today {
+                guard let daily = record.values["dailyTotal"], daily.isFinite, daily >= 0 else { continue }
+                total = max(total, daily)
+                snapshotEnd = max(snapshotEnd ?? record.endMs, record.endMs)
+            }
+            latest = snapshotEnd
+        }
+        for record in today {
+            guard let delta = record.values[key], delta.isFinite, delta >= 0 else { continue }
+            if let snapshotEnd {
+                guard record.values["dailyTotal"] == nil, record.startMs >= snapshotEnd, record.endMs > snapshotEnd else { continue }
+            }
+            total += delta
+            latest = max(latest ?? record.endMs, record.endMs)
+        }
+        guard let latest, total.isFinite else { return nil }
+        return (total, Date(timeIntervalSince1970: Double(latest) / 1000))
+    }
+
+    static func caloriesIncludeBmr(in records: [HealthRecord], now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        records.contains {
+            $0.kind == "calories" && $0.values["includesBmr"] == 1 &&
+                calendar.isDate(Date(timeIntervalSince1970: Double($0.startMs) / 1000), inSameDayAs: now)
+        }
+    }
+
+    /// Most recent record of a kind by end time (then start time), regardless of input order.
+    static func latestRecord(for kind: String, in records: [HealthRecord]) -> HealthRecord? {
+        var best: HealthRecord?
+        for record in records where record.kind == kind {
+            if let current = best {
+                if (record.endMs, record.startMs) > (current.endMs, current.startMs) { best = record }
+            } else {
+                best = record
+            }
+        }
+        return best
+    }
+}
+
+// MARK: - Persisted tile order
+
+extension HealthVitalCatalog {
+    static let orderStorageKey = "loxis_health_vitals_order_v1"
+
+    /// Reads the persisted order, drops unknown or duplicated kinds, and falls back
+    /// to `defaultOrder` when the stored value is missing or empty.
+    static func loadOrder(defaults: UserDefaults = .standard) -> [String] {
+        let saved = defaults.stringArray(forKey: orderStorageKey) ?? []
+        var seen = Set<String>()
+        let known = saved.filter { allKinds.contains($0) && seen.insert($0).inserted }
+        return known.isEmpty ? defaultOrder : known
+    }
+
+    static func saveOrder(_ order: [String], defaults: UserDefaults = .standard) {
+        defaults.set(order, forKey: orderStorageKey)
+    }
+}
+
+// MARK: - Snapshot & number formatting
+
+private enum HealthVitalFormat {
+    static func number(_ value: Double, fraction: ClosedRange<Int> = 0...1) -> String {
+        value.formatted(.number.precision(.fractionLength(fraction)))
+    }
+
+    /// "72 bpm", "98%", "36.4 °C" — matches the dashboard's reading style.
+    static func joined(_ value: Double, _ unit: String, fraction: ClosedRange<Int> = 0...1) -> String {
+        let text = number(value, fraction: fraction)
+        if unit.isEmpty || unit == "%" || unit == "°" { return text + unit }
+        return text + " " + unit
+    }
+
+    static func breath(seconds: Double) -> String {
+        guard seconds >= 60 else { return "\(Int(seconds)) s" }
+        let minutes = Int(seconds / 60)
+        let remainder = Int(seconds) % 60
+        return remainder == 0 ? "\(minutes) min" : "\(minutes) min \(remainder) s"
+    }
+}
+
+/// Display-ready reading for one vital tile or sheet hero.
+struct HealthVitalSnapshot {
+    let valueText: String
+    let unitText: String?
+    let secondaryText: String?
+    let date: Date?
+
+    init(valueText: String, unitText: String? = nil, secondaryText: String? = nil, date: Date? = nil) {
+        self.valueText = valueText
+        self.unitText = unitText
+        self.secondaryText = secondaryText
+        self.date = date
+    }
+
+    static func snapshot(for kind: String, in records: [HealthRecord], now: Date = Date(), calendar: Calendar = .current) -> HealthVitalSnapshot {
+        if HealthVitalCatalog.dailyTotalKinds.contains(kind) {
+            guard let total = HealthVitalCatalog.todayTotal(for: kind, in: records, now: now, calendar: calendar) else {
+                return HealthVitalSnapshot(valueText: "—")
+            }
+            let valueText: String
+            let unitText: String?
+            switch kind {
+            case "distance":
+                valueText = total.value >= 1000 ? HealthVitalFormat.joined(total.value / 1000, "km") : HealthVitalFormat.joined(total.value, "m", fraction: 0...0)
+                unitText = nil
+            case "calories":
+                valueText = HealthVitalFormat.joined(total.value, "kcal", fraction: 0...0)
+                unitText = nil
+            case "floors":
+                valueText = HealthVitalFormat.number(total.value, fraction: 0...0)
+                unitText = "today"
+            default: // steps
+                valueText = HealthVitalFormat.number(total.value, fraction: 0...0)
+                unitText = "today"
+            }
+            let detail = kind == "calories" && HealthVitalCatalog.caloriesIncludeBmr(in: records, now: now, calendar: calendar)
+                ? "Total burn, including rest" : nil
+            return HealthVitalSnapshot(valueText: valueText, unitText: unitText, secondaryText: detail, date: total.lastDate)
+        }
+        guard let record = HealthVitalCatalog.latestRecord(for: kind, in: records) else {
+            return HealthVitalSnapshot(valueText: "—")
+        }
+        return HealthVitalSnapshot(
+            valueText: valueText(for: kind, in: record) ?? "—",
+            secondaryText: secondaryText(for: kind, in: record),
+            date: record.vitalDate
+        )
+    }
+
+    /// Primary reading of a single record, formatted for the kind (nil when absent).
+    static func valueText(for kind: String, in record: HealthRecord) -> String? {
+        let values = record.values
+        switch kind {
+        case "steps": return values["steps"].map { HealthVitalFormat.number($0, fraction: 0...0) }
+        case "heartRate": return values["bpm"].map { HealthVitalFormat.joined($0, "bpm", fraction: 0...0) }
+        case "bia": return values["bodyFatPercent"].map { HealthVitalFormat.joined($0, "%") }
+        case "spo2": return values["percent"].map { HealthVitalFormat.joined($0, "%", fraction: 0...0) }
+        case "hrv":
+            if let rmssd = values["rmssdMs"] { return HealthVitalFormat.joined(rmssd, "ms", fraction: 0...0) }
+            return values["sdnnMs"].map { HealthVitalFormat.joined($0, "ms", fraction: 0...0) }
+        case "stress":
+            if let delta = values["variabilityRelativePercent"] { return HealthVitalFormat.joined(delta, "%", fraction: 0...0) }
+            return values["rmssdMs"].map { HealthVitalFormat.joined($0, "ms", fraction: 0...0) }
+        case "skinTemp": return values["celsius"].map { HealthVitalFormat.joined($0, "°C") }
+        case "ecg": return values["durationSec"].map { HealthVitalFormat.joined($0, "s", fraction: 0...0) }
+        case "breathing": return values["durationSec"].map { HealthVitalFormat.breath(seconds: $0) }
+        case "mfbia": return values["impedance50KOhm"].map { HealthVitalFormat.joined($0, "Ω", fraction: 0...0) }
+        case "sweatLoss": return values["sweatLossMl"].map { HealthVitalFormat.joined($0, "mL", fraction: 0...0) }
+        case "distance": return values["meters"].map { $0 >= 1000 ? HealthVitalFormat.joined($0 / 1000, "km") : HealthVitalFormat.joined($0, "m", fraction: 0...0) }
+        case "calories": return values["kcal"].map { HealthVitalFormat.joined($0, "kcal", fraction: 0...0) }
+        case "floors": return values["floors"].map { HealthVitalFormat.number($0, fraction: 0...0) }
+        default: return nil
+        }
+    }
+
+    static func secondaryText(for kind: String, in record: HealthRecord) -> String? {
+        switch kind {
+        case "bia":
+            return record.values["skeletalMuscleMassKg"].map { "\(HealthVitalFormat.joined($0, "kg")) muscle" }
+        case "ecg":
+            return record.values["bpm"].map { HealthVitalFormat.joined($0, "bpm", fraction: 0...0) }
+        default:
+            return nil
+        }
+    }
+}
+
+private extension HealthRecord {
+    var vitalDate: Date { Date(timeIntervalSince1970: Double(endMs) / 1000) }
+}
+
+// MARK: - Human-readable breakdown rows
+
+private enum HealthVitalBreakdown {
+    static let fields: [(key: String, label: String, unit: String)] = [
+        ("bodyFatPercent", "Body fat", "%"), ("skeletalMuscleMassKg", "Skeletal muscle mass", "kg"),
+        ("skeletalMusclePercent", "Skeletal muscle %", "%"), ("totalBodyWaterLiters", "Body water", "L"),
+        ("leanMassKg", "Fat-free mass", "kg"), ("bmrKcal", "Basal metabolic rate", "kcal"),
+        ("bodyFatMassKg", "Fat mass", "kg"), ("fatFreePercent", "Fat-free %", "%"),
+        ("impedanceOhm", "Impedance", "Ω"), ("impedanceDegrees", "Phase angle", "°"),
+        ("percent", "Blood oxygen", "%"), ("bpm", "Heart rate", "bpm"),
+        ("accuracy", "Accuracy", ""), ("celsius", "Wrist temperature", "°C"),
+        ("ambientCelsius", "Ambient temperature", "°C"), ("sweatLossMl", "Sweat loss", "mL"),
+        ("rmssdMs", "HRV (RMSSD)", "ms"), ("sdnnMs", "HRV (SDNN)", "ms"),
+        ("variabilityRelativePercent", "Change from baseline", "%"), ("baselineSessions", "Baseline sessions", ""),
+        ("durationSec", "Duration", "s"), ("sampleRateHz", "Sample rate", "Hz"),
+        ("steps", "Steps", ""), ("dailyTotal", "Daily steps", ""), ("meters", "Distance", "m"), ("floors", "Floors climbed", ""),
+        ("kcal", "Calories", "kcal"),
+        ("hrMinBpm", "Minimum heart rate", "bpm"), ("hrMedianBpm", "Median heart rate", "bpm"),
+        ("respiratoryEstimatePerMin", "Breathing rate", "/min"), ("motionVariance", "Motion variance", ""),
+        ("skinTempCelsius", "Wrist temperature", "°C"), ("spo2Percent", "Blood oxygen", "%"),
+        ("spo2MinPercent", "Minimum blood oxygen", "%"),
+    ]
+
+    /// Every value carried by the record, labelled for humans: known fields first
+    /// (multi-frequency BIA gets per-kHz impedance & phase rows), then anything else.
+    static func rows(for kind: String, in record: HealthRecord) -> [(label: String, value: String)] {
+        var rows: [(label: String, value: String)] = []
+        var seen = Set<String>()
+        for field in fields {
+            guard let value = record.values[field.key] else { continue }
+            seen.insert(field.key)
+            rows.append((field.label, HealthVitalFormat.joined(value, field.unit)))
+        }
+        if kind == "mfbia" {
+            for frequency in [5, 10, 50, 250] {
+                let ohmsKey = "impedance\(frequency)KOhm"
+                if let ohms = record.values[ohmsKey] {
+                    seen.insert(ohmsKey)
+                    rows.append(("Impedance at \(frequency) kHz", "\(ohms.formatted()) Ω"))
+                }
+                let degreesKey = "impedance\(frequency)KDegrees"
+                if let degrees = record.values[degreesKey] {
+                    seen.insert(degreesKey)
+                    rows.append(("Phase at \(frequency) kHz", "\(degrees.formatted())°"))
+                }
+            }
+        }
+        if let bmr = record.values["includesBmr"] {
+            seen.insert("includesBmr")
+            rows.append(("Resting energy included", bmr == 1 ? "Yes" : "No"))
+        }
+        for key in record.values.keys.filter({ !seen.contains($0) }).sorted() {
+            if let value = record.values[key] { rows.append((key, HealthVitalFormat.joined(value, ""))) }
+        }
+        return rows
+    }
+}
+
+// MARK: - Grid support types
+
+/// Identifiable wrapper so the detail sheet can be driven by `.sheet(item:)`.
+struct HealthVitalSelection: Identifiable, Equatable {
+    let kind: String
+    var id: String { kind }
+}
+
+/// Reorders the persisted tile list while a long-pressed tile is dragged over siblings.
+struct VitalTileDropDelegate: DropDelegate {
+    let targetKind: String
+    let order: Binding<[String]>
+    let draggingKind: Binding<String?>
+    let onReorder: () -> Void
+    let reduceMotion: Bool
+
+    func dropEntered(info: DropInfo) {
+        guard let source = draggingKind.wrappedValue, source != targetKind else { return }
+        guard let from = order.wrappedValue.firstIndex(of: source),
+              let to = order.wrappedValue.firstIndex(of: targetKind),
+              from != to else { return }
+        let animation: Animation? = reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.82)
+        withAnimation(animation) {
+            order.wrappedValue.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+        }
+        onReorder()
+    }
+
+    func dropExited(info: DropInfo) {}
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingKind.wrappedValue = nil
+        onReorder()
+        return true
+    }
+}
+
+/// Tactile spring press for vital tiles and capsule buttons.
+private struct VitalTilePressStyle: ButtonStyle {
+    let reduceMotion: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.92 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.8), value: configuration.isPressed)
+    }
+}
+
+// MARK: - Latest vitals grid
+
+/// Customizable "Latest Vitals" grid: tap a tile for the detail sheet, long-press and
+/// drag to reorder (saved to UserDefaults immediately), or enter Customize mode to
+/// remove tiles and add any of the 14 supported metrics back.
+@MainActor
+struct HealthVitalsGridView: View {
+    let records: [HealthRecord]
+    let canMeasure: Bool
+    let sending: Bool
+    let onMeasure: (String) -> Void
+    let onDelete: (String) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var order: [String] = HealthVitalCatalog.loadOrder()
+    @State private var isEditing = false
+    @State private var draggingKind: String? = nil
+    @State private var showAddSheet = false
+    @State private var selectedVital: HealthVitalSelection? = nil
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : 2)
+    }
+
+    private var motion: Animation? { reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.82) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header
+            if order.isEmpty {
+                emptyState
+            } else {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(order, id: \.self) { kind in
+                        tile(for: kind)
+                    }
+                }
+            }
+            if isEditing {
+                Text("Hold and drag a tile to reorder. Tap − to remove it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .sheet(item: $selectedVital) { selection in
+            HealthVitalDetailSheet(kind: selection.kind, records: records, canMeasure: canMeasure, sending: sending, onMeasure: onMeasure, onDelete: onDelete)
+        }
+        .sheet(isPresented: $showAddSheet) {
+            HealthVitalAddSheet(order: order, onAdd: add, onReset: resetToDefault)
+        }
+    }
+
+    // MARK: Header & empty state
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text("Latest Vitals").font(.title3.bold())
+            Spacer(minLength: 8)
+            if isEditing {
+                Button {
+                    showAddSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .accessibilityLabel("Add vital")
+            }
+            Button(isEditing ? "Done" : "Customize") {
+                setEditing(!isEditing)
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "waveform").font(.title).foregroundStyle(.tertiary)
+            Text("No vitals on your grid").font(.subheadline.weight(.semibold))
+            Text("Add up to 14 metrics — activity, heart, body composition and more.")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button {
+                showAddSheet = true
+            } label: {
+                Label("Add Vitals", systemImage: "plus.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.3), lineWidth: 0.75))
+            }
+            .buttonStyle(VitalTilePressStyle(reduceMotion: reduceMotion))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 26)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+    }
+
+    // MARK: Tiles
+
+    @ViewBuilder
+    private func tile(for kind: String) -> some View {
+        if isEditing {
+            ZStack(alignment: .topTrailing) {
+                tileContent(for: kind, editing: true)
+                    .onDrag {
+                        draggingKind = kind
+                        return NSItemProvider(object: kind as NSString)
+                    }
+                removeButton(for: kind)
+            }
+            .onDrop(of: [.text], delegate: VitalTileDropDelegate(
+                targetKind: kind, order: $order, draggingKind: $draggingKind,
+                onReorder: persistOrder, reduceMotion: reduceMotion
+            ))
+        } else {
+            Button { selectedVital = HealthVitalSelection(kind: kind) } label: {
+                tileContent(for: kind, editing: false)
+            }
+            .buttonStyle(VitalTilePressStyle(reduceMotion: reduceMotion))
+            .contextMenu { contextMenu(for: kind) }
+        }
+    }
+
+    private func tileContent(for kind: String, editing: Bool) -> some View {
+        let title = HealthVitalCatalog.metricTitle(for: kind)
+        let icon = HealthVitalCatalog.metricIcon(for: kind)
+        let tint = HealthVitalCatalog.metricTint(for: kind)
+        let snapshot = HealthVitalSnapshot.snapshot(for: kind, in: records)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top) {
+                ZStack {
+                    Circle().fill(tint.opacity(0.12))
+                    Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
+                }
+                .frame(width: 30, height: 30)
+                Spacer()
+                if editing {
+                    Image(systemName: "line.3.horizontal").font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary).padding(.trailing, 24).accessibilityHidden(true)
+                } else {
+                    Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
+                }
+            }
+            Text(title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(snapshot.valueText).font(.title2.bold()).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                if let unitText = snapshot.unitText {
+                    Text(unitText).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let secondary = snapshot.secondaryText {
+                Text(secondary).font(.caption).foregroundStyle(tint).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if let date = snapshot.date {
+                Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("No readings").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(minHeight: 142, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
+            shape.fill(LinearGradient(colors: [tint.opacity(editing ? 0.16 : 0.09), .clear],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(tint.opacity(editing ? 0.5 : 0.16), lineWidth: editing ? 1.25 : 0.75)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func removeButton(for kind: String) -> some View {
+        Button {
+            remove(kind)
+        } label: {
+            Image(systemName: "minus.circle.fill").font(.title3).foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .padding(6)
+        .accessibilityLabel("Remove \(HealthVitalCatalog.metricTitle(for: kind)) from vitals")
+    }
+
+    @ViewBuilder
+    private func contextMenu(for kind: String) -> some View {
+        if HealthVitalCatalog.measurableKinds.contains(kind), canMeasure {
+            Button {
+                onMeasure(kind)
+            } label: {
+                Label { Text("Measure Now") } icon: { WearOSWatchIcon(size: 18) }
+            }
+        }
+        Button {
+            move(kind, by: -1)
+        } label: {
+            Label("Move Earlier", systemImage: "arrow.up")
+        }
+        .disabled(order.firstIndex(of: kind) == 0)
+        Button {
+            move(kind, by: 1)
+        } label: {
+            Label("Move Later", systemImage: "arrow.down")
+        }
+        .disabled(order.last == kind)
+        Button("Remove from Vitals", role: .destructive) {
+            remove(kind)
+        }
+        Divider()
+        Button {
+            setEditing(true)
+        } label: {
+            Label("Reorder / Customize", systemImage: "slider.horizontal.3")
+        }
+        .disabled(isEditing)
+    }
+
+    // MARK: Order mutations (each persists immediately)
+
+    private func setEditing(_ editing: Bool) {
+        withAnimation(motion) { isEditing = editing; draggingKind = nil }
+    }
+
+    private func persistOrder() {
+        HealthVitalCatalog.saveOrder(order)
+    }
+
+    private func add(_ kind: String) {
+        guard !order.contains(kind) else { return }
+        withAnimation(motion) { order.append(kind) }
+        persistOrder()
+    }
+
+    private func remove(_ kind: String) {
+        withAnimation(motion) { order.removeAll { $0 == kind } }
+        persistOrder()
+    }
+
+    private func move(_ kind: String, by offset: Int) {
+        guard let index = order.firstIndex(of: kind) else { return }
+        let destination = index + offset
+        guard order.indices.contains(destination) else { return }
+        let toOffset = offset > 0 ? destination + 1 : destination
+        withAnimation(motion) { order.move(fromOffsets: IndexSet(integer: index), toOffset: toOffset) }
+        persistOrder()
+    }
+
+    private func resetToDefault() {
+        withAnimation(motion) { order = HealthVitalCatalog.defaultOrder }
+        persistOrder()
+    }
+}
+
+// MARK: - Detail sheet
+
+/// Rich modal for one vital: hero reading, exact + relative timestamp, "Measure Now on
+/// Watch" button, a full breakdown of the latest record, and the last five readings.
+@MainActor
+struct HealthVitalDetailSheet: View {
+    let kind: String
+    let records: [HealthRecord]
+    let canMeasure: Bool
+    let sending: Bool
+    let onMeasure: (String) -> Void
+    let onDelete: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var pendingDeletion: HealthRecord?
+
+    private var snapshot: HealthVitalSnapshot {
+        HealthVitalSnapshot.snapshot(for: kind, in: records)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    hero
+                    timestampRow
+                    if HealthVitalCatalog.measurableKinds.contains(kind) {
+                        measureSection
+                    }
+                    if kind == "ecg", let latest = HealthVitalCatalog.latestRecord(for: kind, in: records) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HealthECGStripPreview(recordID: latest.id)
+                            NavigationLink("View Full ECG Waveform") {
+                                HealthECGPreviewView(summary: latest, onDelete: { onDelete(latest.id) })
+                            }
+                        }
+                    }
+                    breakdownSection
+                    recentSection
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+            }
+            .navigationTitle(HealthVitalCatalog.metricTitle(for: kind))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .confirmHealthDeletion($pendingDeletion, onDelete: onDelete)
+        .presentationDetents([.medium, .large])
+    }
+
+    private var hero: some View {
+        let tint = HealthVitalCatalog.metricTint(for: kind)
+        return HStack(spacing: 14) {
+            ZStack {
+                Circle().fill(tint.opacity(0.14))
+                Image(systemName: HealthVitalCatalog.metricIcon(for: kind))
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: 58, height: 58)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(HealthVitalCatalog.metricTitle(for: kind)).font(.headline)
+                if snapshot.date == nil {
+                    Text("No readings yet").font(.title3.weight(.semibold)).foregroundStyle(.secondary)
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(snapshot.valueText)
+                            .font(.system(size: 34, weight: .bold)).monospacedDigit()
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                        if let unitText = snapshot.unitText {
+                            Text(unitText).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let secondary = snapshot.secondaryText {
+                    Text(secondary).font(.footnote).foregroundStyle(tint)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var timestampRow: some View {
+        if let date = snapshot.date {
+            HStack(spacing: 6) {
+                Image(systemName: "clock").font(.caption)
+                if HealthVitalCatalog.dailyTotalKinds.contains(kind) {
+                    Text("Updated today at \(date.formatted(date: .omitted, time: .shortened))")
+                } else {
+                    Text("Measured \(date.formatted(date: .abbreviated, time: .shortened))")
+                }
+                Text("·")
+                Text(date, style: .relative)
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private var measureSection: some View {
+        let tint = HealthVitalCatalog.metricTint(for: kind)
+        return VStack(spacing: 8) {
+            Button {
+                onMeasure(kind)
+                dismiss()
+            } label: {
+                HStack(spacing: 8) {
+                    if sending {
+                        ProgressView().controlSize(.small).tint(.white)
+                    } else {
+                        WearOSWatchIcon(size: 18)
+                    }
+                    Text(sending ? "Sending to watch…" : "Measure Now on Watch")
+                        .font(.headline)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(
+                    LinearGradient(colors: [tint, tint.opacity(0.75)], startPoint: .top, endPoint: .bottom),
+                    in: Capsule()
+                )
+                .overlay(Capsule().strokeBorder(.white.opacity(0.25), lineWidth: 0.75))
+                .foregroundStyle(.white)
+            }
+            .buttonStyle(VitalTilePressStyle(reduceMotion: reduceMotion))
+            .disabled(!canMeasure || sending)
+            .opacity(canMeasure ? 1 : 0.55)
+            if !canMeasure {
+                Text("Connect your watch and enable Health sync to measure on the wrist.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var breakdownSection: some View {
+        if let record = HealthVitalCatalog.latestRecord(for: kind, in: records) {
+            let rows = HealthVitalBreakdown.rows(for: kind, in: record)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    sectionHeader("Latest reading")
+                    Spacer()
+                    Button("Delete", role: .destructive) { pendingDeletion = record }
+                        .font(.subheadline).frame(minHeight: 44)
+                }
+                if rows.isEmpty {
+                    Text("No values recorded.").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(rows.indices, id: \.self) { index in
+                            if index > 0 { Divider() }
+                            LabeledContent(rows[index].label, value: rows[index].value)
+                                .font(.subheadline)
+                                .padding(.vertical, 7)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75))
+                }
+            }
+        }
+    }
+
+    private var recentSection: some View {
+        let recent = records.filter { $0.kind == kind }
+            .sorted { ($0.endMs, $0.startMs) > ($1.endMs, $1.startMs) }
+            .prefix(5)
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Recent readings")
+            if recent.isEmpty {
+                Text("Measure on your watch to build a history.").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(recent.enumerated()), id: \.element.id) { index, record in
+                        if index > 0 { Divider() }
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(HealthVitalSnapshot.valueText(for: kind, in: record) ?? "—")
+                                .font(.body.weight(.medium)).monospacedDigit()
+                            Spacer(minLength: 12)
+                            Text(record.vitalDate.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption).foregroundStyle(.secondary)
+                            Button(role: .destructive) { pendingDeletion = record } label: {
+                                Image(systemName: "trash").frame(minWidth: 44, minHeight: 44)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Delete this reading")
+                        }
+                        .padding(.vertical, 8)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75))
+            }
+        }
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+    }
+}
+
+// MARK: - Add vitals sheet
+
+/// Presented by the header "+" while customizing (or by the empty-grid CTA): every kind
+/// not currently on the grid, plus "Reset to Default".
+@MainActor
+struct HealthVitalAddSheet: View {
+    let order: [String]
+    let onAdd: (String) -> Void
+    let onReset: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    private var availableKinds: [String] {
+        HealthVitalCatalog.allKinds.filter { !order.contains($0) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if availableKinds.isEmpty {
+                        Text("All vitals are already on your grid.").foregroundStyle(.secondary)
+                    } else {
+                        ForEach(availableKinds, id: \.self) { kind in
+                            addRow(for: kind)
+                        }
+                    }
+                } header: {
+                    Text("Add Vitals")
+                } footer: {
+                    Text("Tap + to bring a vital back. While customizing, hold and drag any tile to reorder it.")
+                }
+                Section {
+                    Button("Reset to Default") { onReset() }
+                } footer: {
+                    Text("Replaces your current grid with the eight default vitals in their original order.")
+                }
+            }
+            .navigationTitle("Customize Vitals")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func addRow(for kind: String) -> some View {
+        let tint = HealthVitalCatalog.metricTint(for: kind)
+        return HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(tint.opacity(0.12))
+                Image(systemName: HealthVitalCatalog.metricIcon(for: kind))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: 30, height: 30)
+            Text(HealthVitalCatalog.metricTitle(for: kind))
+            Spacer(minLength: 8)
+            Button {
+                onAdd(kind)
+            } label: {
+                Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(tint)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Add \(HealthVitalCatalog.metricTitle(for: kind))")
+        }
+        .contentShape(Rectangle())
+    }
+}

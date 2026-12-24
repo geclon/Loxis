@@ -81,7 +81,7 @@
         </activity>
 
         <activity android:name=".health.HealthWorkspaceActivity" android:exported="false" />
-        <activity android:name=".health.measure.MeasurementActivity" android:exported="false" android:launchMode="singleTop" android:turnScreenOn="true" />
+        <activity android:name=".health.measure.MeasurementActivity" android:exported="false" android:launchMode="singleTop" android:turnScreenOn="true" android:showWhenLocked="true" />
         <service android:name=".health.background.HealthPassiveService" android:exported="true"
             android:permission="com.google.android.wearable.healthservices.permission.PASSIVE_DATA_BINDING" />
         <service android:name=".health.measure.SweatLossService" android:exported="false" android:foregroundServiceType="health" />

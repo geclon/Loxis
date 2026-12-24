@@ -22,6 +22,8 @@ import com.gw7.netbridge.health.ipc.SensorSource
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.Instant
@@ -44,6 +46,25 @@ object HealthBackground {
     internal suspend fun backgroundSession(block: suspend () -> Unit) {
         sensorOwner.withLock { if (!manual.value) block() }
     }
+    /** A foreground request wins immediately, even if the sensor emits no events. */
+    internal suspend fun interruptibleStillWindow(canContinue: suspend () -> Boolean, sample: suspend () -> Unit) = coroutineScope {
+        if (manual.value || !canContinue()) return@coroutineScope
+        val manualRequest = async(start = CoroutineStart.UNDISPATCHED) { manual.first { it } }
+        val revoked = async {
+            while (true) { delay(1000); if (!canContinue()) break }
+        }
+        val sampling = launch { backgroundSession(sample) }
+        try {
+            select<Unit> {
+                manualRequest.onAwait { }
+                revoked.onAwait { }
+                sampling.onJoin { }
+            }
+        } finally {
+            sampling.cancel(); manualRequest.cancel(); revoked.cancel()
+        }
+    }
+
     private const val STILL_JOB=0x4c48004
     private const val STILL_NEXT=0x4c48005
     private const val BOOT_JOB=0x4c48001
@@ -126,9 +147,14 @@ object HealthBackground {
                 val supported=caps.supportedDataTypesPassiveMonitoring
                 val requested= mutableSetOf<DataType<*,*>>()
                 if(activity && s.passive) {
-                    val pairs=listOf(DataType.STEPS to DataType.STEPS_DAILY,DataType.DISTANCE to DataType.DISTANCE_DAILY,
-                        DataType.FLOORS to DataType.FLOORS_DAILY,DataType.CALORIES to DataType.CALORIES_DAILY)
-                    pairs.forEach { (delta,day) -> if(delta in supported) requested.add(delta) else if(day in supported) requested.add(day) }
+                    // Prefer the cumulative snapshot to populate today on the first callback.
+                    // Subscribe to one feed only. The store handles transitions and replay.
+                    val pairs=listOf(DataType.STEPS_DAILY to DataType.STEPS,DataType.DISTANCE_DAILY to DataType.DISTANCE,
+                        DataType.FLOORS_DAILY to DataType.FLOORS,DataType.CALORIES_DAILY to DataType.CALORIES)
+                    pairs.forEach { (preferred,fallback) ->
+                        if (preferred in supported) requested.add(preferred)
+                        else if (fallback in supported) requested.add(fallback)
+                    }
                 }
                 val sleep=activity && UserActivityState.USER_ACTIVITY_ASLEEP in caps.supportedUserActivityStates
                 val watchActivity=sleep && (s.passive || (s.overnight && s.scheduleStartHour==null))
@@ -190,13 +216,8 @@ object HealthBackground {
             if (manual.value || powerPaused(c) || !sensorsGranted(c) || HealthPlatformClient(c).policyBlocked() ||
                 store.paused(System.currentTimeMillis()) || shouldRun(c,s,store,System.currentTimeMillis())) return
             withTimeoutOrNull(85_000) {
-                coroutineScope {
-                    val sampling = launch {
-                        backgroundSession { if (store.settings() == s) HeartMonitor(c,store,s).stillWindow() }
-                    }
-                    try {
-                        while (sampling.isActive && !manual.value && !powerPaused(c) && store.settings() == s) delay(1000)
-                    } finally { sampling.cancelAndJoin() }
+                interruptibleStillWindow({ !powerPaused(c) && store.settings() == s }) {
+                    if (store.settings() == s) HeartMonitor(c,store,s).stillWindow()
                 }
             }
             return

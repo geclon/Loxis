@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 env:
-  RELEASE_TAG: v1.0.0-beta.3-test.16
-  IOS_BUILD: '46477'
+  RELEASE_TAG: v1.0.0-beta.3-test.18
+  IOS_BUILD: '46479'
 
 jobs:
   installer:
@@ -151,6 +151,7 @@ jobs:
           if-no-files-found: error
 
   package:
+    if: github.ref_name != 'ci/loxis-integration-check-18'
     needs: [ios, wear, installer]
     runs-on: ubuntu-latest
     steps:

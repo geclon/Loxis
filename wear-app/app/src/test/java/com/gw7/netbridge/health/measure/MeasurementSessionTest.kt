@@ -48,6 +48,43 @@ class MeasurementSessionTest {
         assertEquals(listOf(850),SamsungMeasurements.intervals(batch))
         assertEquals(listOf(45,45,45),listOf(Measure.OXYGEN,Measure.BODY,Measure.MFBIA).map { it.seconds })
     }
+    @Test fun samsungBatchesCanEndBefore55SecondsWithCleanMeasuredCoverage() {
+        for (kind in listOf(Measure.VARIABILITY, Measure.STRESS)) {
+            val c = SpotCollector(kind, 10_000)
+            fun report(time: Long, accuracy: Int) = SensorSample(HealthTrackers.HEART_RATE_CONTINUOUS, time,
+                (listOf(60,0,1,5) + List(5) { listOf(1000,accuracy) }.flatten()).map { SensorValue(intValue=it) },
+                com.gw7.netbridge.health.ipc.SensorSource.SAMSUNG)
+            c.add(report(10_000,500),0)
+            c.add(report(10_500,-1),500)
+            assertNull(c.lockElapsed)
+            for (n in 0..11) c.add(report(11_000L+n*4950L,0),1000L+n*4950L)
+            assertEquals(1000L,c.lockElapsed)
+            assertEquals(60,c.beatCount)
+            assertEquals(0.0,c.finish(71_000).second.getValue("rmssdMs"),0.0)
+            assertThrows(SessionIssue::class.java) { c.finish(80_000) }
+        }
+    }
+
+    @Test fun bodyRequiresFullProgressAndContactOnBothScales() {
+        for (kind in listOf(HealthTrackers.BIA_ON_DEMAND,HealthTrackers.MFBIA_ON_DEMAND,HealthTrackers.MF_BIA_ON_DEMAND)) {
+            fun point(raw: Float, status: Int = 0): SensorSample {
+                val values = MutableList(if (kind == HealthTrackers.BIA_ON_DEMAND) 12 else 10) { SensorValue(floatValue=10f) }
+                values[if (values.size == 12) 0 else 8] = SensorValue(intValue=status)
+                if (kind == HealthTrackers.BIA_ON_DEMAND) values[10] = SensorValue(floatValue=550f)
+                values[9] = SensorValue(floatValue=raw)
+                return SensorSample(kind,1000,values)
+            }
+            for (n in 1..14) assertNull(SamsungMeasurements.terminal(point(n/15f)))
+            for (raw in listOf(Float.NaN,-1f,0f,.98f,2f,98f,101f)) assertNull(SamsungMeasurements.terminal(point(raw)))
+            for (raw in listOf(.99f,1f,99f,100f)) {
+                assertNotNull(SamsungMeasurements.terminal(point(raw)))
+                assertNull(SamsungMeasurements.terminal(point(raw,9)))
+            }
+            assertEquals(.5f,SamsungMeasurements.bodyFraction(point(50f))!!,0f)
+            assertTrue(SamsungMeasurements.bodyHint(point(.5f,10)).contains("strap"))
+        }
+    }
+
     @Test fun oxygenAndTemperatureRequireTerminalStatus() {
         val oxygen = SensorSample(HealthTrackers.SPO2_ON_DEMAND,1000,listOf(2,97,70,1).map { SensorValue(intValue=it) })
         assertEquals(97.0,SamsungMeasurements.terminal(oxygen)!!.getValue("percent"),0.0)
@@ -56,7 +93,7 @@ class MeasurementSessionTest {
         assertEquals(33.0,SamsungMeasurements.terminal(temp)!!.getValue("celsius"),0.0)
     }
     @Test fun compositionAndSweatLossRequireCompleteTerminalValues() {
-        val body = SensorSample(HealthTrackers.BIA_ON_DEMAND,1000,listOf(SensorValue(intValue=0)) + listOf(24f,15f,40f,35f,22f,1500f,76f,50f,100f,450f,-10f).map { SensorValue(floatValue=it) })
+        val body = SensorSample(HealthTrackers.BIA_ON_DEMAND,1000,listOf(SensorValue(intValue=0)) + listOf(24f,15f,40f,35f,22f,1500f,76f,50f,100f,450f,6.5f).map { SensorValue(floatValue=it) })
         val composition = SamsungMeasurements.terminal(body)!!
         assertEquals(24.0,composition.getValue("bodyFatPercent"),0.0)
         assertEquals(50.0,composition.getValue("leanMassKg"),0.0)
@@ -78,6 +115,18 @@ class MeasurementSessionTest {
         assertEquals(5_000L,record.startMs);assertEquals(185_000L,record.endMs)
         assertEquals(180.0,record.values["durationSec"]!!,0.0);assertEquals(2,kinds.size)
     }
+    @Test fun finishesHeartOnlyAfterThreeSamplesAndTenSecondsWithContact() {
+        val c = SpotCollector(Measure.HEART, 1000)
+        c.add(sample(1000, 72), 0)
+        c.add(sample(10999, 74), 9999)
+        assertFalse(c.heartReady)
+        c.add(sample(11000, 73), 10000)
+        assertTrue(c.heartReady)
+        assertEquals(73.0, c.finish(11000).second.getValue("bpm"), 0.0)
+        c.add(sample(11001, 0, 0), 10001)
+        assertFalse(c.heartReady)
+    }
+
     @Test fun noContactTimesOutAndClosesRegistration() = runBlocking {
         var time=0L;var closed=false
         val session=MeasurementSession({flow<SensorSample>{try { awaitCancellation() } finally { closed=true }}},

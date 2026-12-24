@@ -35,7 +35,7 @@ class SamsungConnectionTest {
         var policy = false
         var mode = "connected"
         var binds = 0
-        var unbinds = 0
+        @Volatile var unbinds = 0
         var death: IBinder.DeathRecipient? = null
         val server = object : Binder() {
             init { attachInterface(null,SamsungTrackerBinder.DESCRIPTOR) }
@@ -93,6 +93,19 @@ class SamsungConnectionTest {
         val error = caught as? HealthClientException ?: error("Expected health failure, got: $caught")
         return error.reason
     }
+    @Test fun discoveryCoalescesAndExplicitRetryRefreshes() = runBlocking {
+        val f = Fixture()
+        val first = async { f.connection.discover() }
+        assertEquals(f.connection.discover(), first.await())
+        assertEquals(listOf(5), f.transactions)
+        assertEquals(1, f.binds); assertEquals(0, f.unbinds)
+        f.connection.retry()
+        assertTrue(f.connection.discover().isNotEmpty())
+        assertEquals(listOf(5,5), f.transactions)
+        assertEquals(2, f.binds); assertEquals(1, f.unbinds)
+        f.connection.retry()
+    }
+
     @Test fun unsupportedServiceReturnsNoCapabilities() = runBlocking {
         assertTrue(SamsungTrackerConnection(RuntimeEnvironment.getApplication()).discover().isEmpty())
     }
@@ -123,8 +136,29 @@ class SamsungConnectionTest {
             assertEquals(1,f.binds); assertEquals(0,f.unbinds)
         } finally { capture.cancelAndJoin() }
         assertEquals(listOf(1,2,3),f.transactions)
+        assertEquals(0,f.unbinds)
+        f.connection.retry()
         assertEquals(1,f.unbinds); assertNull(f.death)
     }
+
+    @Test fun discoveryAndCaptureShareLinkThenIdleUnbinds() = runBlocking {
+        val f = Fixture()
+        val timeout = CompletableDeferred<Unit>()
+        val conn = SamsungTrackerConnection(f.context) { timeout.await() }
+        val type = HealthTrackers.HEART_RATE_CONTINUOUS
+        assertTrue(type in conn.discover())
+        val job = launch { conn.batches(type, null, null).collect() }
+        try {
+            conn.awaitRegistration(type)
+            timeout.complete(Unit) // Even an expiring discovery lease cannot close an active capture.
+            assertEquals(1, f.binds); assertEquals(0, f.unbinds)
+        } finally { job.cancelAndJoin() }
+        withTimeout(3000) { while (f.unbinds == 0) delay(10) }
+        assertEquals(1, f.unbinds)
+        assertTrue(type in conn.discover())
+        assertEquals(1, f.binds) // Discovery survives normal idle unbind.
+    }
+
     @Test fun binderDeathTerminatesTheCollectionAndReleasesOwnership() = runBlocking {
         val f = Fixture(); val tracker = HealthTrackers.HEART_RATE_CONTINUOUS
         val captured = async { failure { f.connection.batches(tracker,null,null).first() } }

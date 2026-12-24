@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.PowerManager
 import android.os.SystemClock
 import com.gw7.netbridge.health.background.HealthBackground
 import com.gw7.netbridge.health.background.HealthRecordStore
@@ -34,6 +35,10 @@ object HealthWatchSync {
     private var started = false
     private var includeRaw = false
     private var applying: String? = null
+    // Extended rewind opts in to sequential reads and reports the central's
+    // negotiated write capacity. Old clients still explicitly advance each frame.
+    private var streamMtu: Int? = null
+    private val rejected = mutableSetOf<String>()
     private var lastLength = 0
     private var pos = 0
     private val requests = MutableStateFlow<HealthRemoteRequest?>(null)
@@ -59,7 +64,7 @@ object HealthWatchSync {
     fun isRawExportEnabled(c:Context) = prefs(c).getBoolean("raw",false)
     @Synchronized fun setRawExportEnabled(c:Context,enabled:Boolean) {
         prefs(c).edit().putBoolean("raw",enabled && isEnabled(c)).apply()
-        if(!enabled) { batch=batch.filterNot { it.kind=="ppg" }; bytes=null; pos=0 }
+        if(!enabled && batch.any { it.kind=="ppg" }) clearBatch()
         recordsAvailable(c)
     }
     val candidatePeerId:String? get()=synchronized(this){peer}
@@ -83,8 +88,8 @@ object HealthWatchSync {
         if(link !== owner) return
         reset();link=null;peer=null;announce=null
     }
-    private fun reset() { generation++;timer?.cancel();timer=null;clearBatch();applying=null;requests.value=null;partial=ByteArray(0);staged=null }
-    private fun clearBatch(){batch=emptyList();bytes=null;pos=0;started=false}
+    private fun reset() { generation++;rejected.clear();streamMtu=null;timer?.cancel();timer=null;clearBatch();applying=null;requests.value=null;partial=ByteArray(0);staged=null }
+    private fun clearBatch(){batch=emptyList();bytes=null;pos=0;lastLength=0;started=false}
     private fun allowed(c:Context,p:String?):Boolean {
         val pin = prefs(c).getString("peer", null) ?: return false
         if (pin == peer && peer == p) return true
@@ -101,7 +106,7 @@ object HealthWatchSync {
         val c = context.applicationContext
         val epoch = generation
         timer = scope.launch {
-            delay(3_000L)
+            delay(600L)
             // A new commit during the query must be able to schedule another announcement.
             synchronized(this@HealthWatchSync) {
                 if (generation != epoch || timer !== coroutineContext.job) return@launch
@@ -138,15 +143,8 @@ object HealthWatchSync {
             generation
         }
         val export = raw && isRawExportEnabled(c)
-        val rows = runBlocking {
-            val store = HealthRecordStore(c)
-            val rows = store.pending(16, export)
-            // Large PPG payloads should not delay a new vital behind an overnight backlog.
-            if (export && rows.any { it.kind == "ppg" }) {
-                val core = store.pending(16, false)
-                (core.take(12) + rows.filter { it.kind == "ppg" } + core.drop(12)).take(16)
-            } else rows
-        }
+        val skip = synchronized(this) { rejected.toSet() }
+        val rows = runBlocking { HealthRecordStore(c).pending(16, export, skip) }
         synchronized(this) {
             if (epoch != generation || !allowed(c, p)) return false
             includeRaw = export && isRawExportEnabled(c)
@@ -157,20 +155,47 @@ object HealthWatchSync {
     }
 
     /** Called only by our encrypted health GATT read callback, never by the Feature channel. */
-    @Synchronized internal fun read(c:Context,p:String,mtu:Int):ByteArray? {
+    @Synchronized internal fun read(c:Context,p:String,mtu:Int?,offset:Int=0):ByteArray? {
         if(!allowed(c,p) || !started) return null
         val r=batch.firstOrNull() ?: return byteArrayOf(0)
         if(r.kind=="ppg" && !isRawExportEnabled(c)) return null
         val b=bytes ?: HealthWire.records(r).also { require(it.size<=HealthWire.MAX_BYTES);bytes=it }
-        val n=minOf((mtu.coerceIn(23,517)-7).coerceAtMost(176),b.size-pos)
-        lastLength=n
-        if(n<=0) return null
+        // Only a fresh ATT read advances. A Read Blob continuation must see
+        // the same frame. Stay below MTU-1 so iOS need not probe for more.
+        val reported = streamMtu
+        val capacity = minOf(mtu ?: reported ?: 23, reported ?: 517).coerceIn(23,517)
+        if (reported != null && offset == 0 && pos + lastLength < b.size) pos += lastLength
+        val n = if (offset != 0) lastLength else minOf(capacity-7,176,b.size-pos)
+        if (n <= 0) return null
+        lastLength = n
         return byteArrayOf(1,(pos and 255).toByte(),(pos shr 8).toByte(),(b.size and 255).toByte(),(b.size shr 8).toByte()) + b.copyOfRange(pos,pos+n)
     }
     /** Protected ATT writes are <=17 bytes even on the default MTU. Runs on the dedicated GATT worker. */
     internal fun control(c:Context,p:String,b:ByteArray):Boolean {
-        if (b.size == 2 && b[0] == 3.toByte() && b[1] in 0..1)
-            return rewind(c, p, b[1] == 1.toByte())
+        if ((b.size == 2 || b.size == 4) && b[0] == 3.toByte() && b[1] in 0..1) {
+            val hint = if (b.size == 4) (b[2].toInt() and 255) or ((b[3].toInt() and 255) shl 8) else null
+            if (hint != null && hint !in 23..517) return false
+            val epoch = synchronized(this) {
+                if (!allowed(c,p)) return false
+                streamMtu = hint
+                generation
+            }
+            return rewind(c, p, b[1] == 1.toByte(), epoch)
+        }
+        // Declining a fully delivered malformed/conflicting envelope never
+        // deletes or ACKs it. Defer it until the next authenticated session.
+        if (b.size == 17 && b[0] == 6.toByte()) {
+            val (raw, epoch) = synchronized(this) {
+                if (!allowed(c,p) || streamMtu == null) return false
+                val data = bytes ?: return false
+                if (pos + lastLength != data.size) return false
+                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(data).copyOf(16)
+                if (!java.security.MessageDigest.isEqual(digest,b.copyOfRange(1,17))) return false
+                if (!rejected.add(batch.first().id)) return false
+                includeRaw to generation
+            }
+            return rewind(c,p,raw,epoch)
+        }
         if (b.size == 17 && b[0] == 4.toByte())
             return confirm(c.applicationContext, p, b.copyOfRange(1, 17))
         val commit=synchronized(this){
@@ -178,8 +203,8 @@ object HealthWatchSync {
             if(b.contentEquals(byteArrayOf(5))) return true // Non-sensitive preflight; OS required encryption for this write.
             if(b.size==3 && b[0]==1.toByte()) {
                 val next=(b[1].toInt() and 255) or ((b[2].toInt() and 255) shl 8)
-                if(next!=0 && (next!=pos+lastLength || next>=(bytes?.size ?: 0))) return false
-                pos=next; return true
+                if (streamMtu != null || (next != 0 && (lastLength == 0 || next != pos+lastLength || next >= (bytes?.size ?: 0)))) return false
+                pos=next; lastLength=0; return true
             }
             if(b.size!=17 || b[0]!=2.toByte()) return false
             val u=ByteBuffer.wrap(b,1,16)
@@ -194,6 +219,7 @@ object HealthWatchSync {
             if (generation != commit.second || batch.firstOrNull()?.id != commit.first) return false
             synced(c)
             batch = batch.drop(1)
+            lastLength = 0
             pos = 0
             bytes = null
             if (batch.isNotEmpty()) return true
@@ -204,29 +230,36 @@ object HealthWatchSync {
     }
 
     private fun confirm(c: Context, p: String, proof: ByteArray): Boolean {
-        val request = synchronized(this) {
+        val (request, epoch) = synchronized(this) {
             if (!allowed(c, p)) return false
             val (r, digest, expiry) = staged ?: return false
             val now = SystemClock.elapsedRealtime()
             if (now >= expiry || !java.security.MessageDigest.isEqual(digest, proof)) return false
             val history = prefs(c).getString("recent", "").orEmpty().split(',').filter { it.isNotEmpty() }
             if (r.id in history) return requests.value?.id == r.id && deadline > now
-            if (applying != null || (requests.value != null && deadline > now)) return false
+            val pending = requests.value
+            if (applying != null || (pending != null && deadline > now &&
+                (pending.measurement == null || r.measurement == null))) return false
             if (!prefs(c).edit().putString("recent", (history.takeLast(63) + r.id).joinToString(",")).commit()) return false
             deadline = now + 60_000L
             staged = null
             synced(c)
             requests.value = r.takeIf { it.measurement != null }
             if (r.measurement == null) applying = r.id
-            r
+            r to generation
         }
-        runCatching {
-            c.getSystemService(Vibrator::class.java)
-                .vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE))
-        }
-        if (request.measurement != null) openMeasurement(c, request.measurement)
-        else scope.launch { applyRequest(c, p, request) }
-        scope.launch {
+        // A successful write means the watch accepted the request, not that the
+        // screen opened or a sensor started. Do not block the GATT response on UI.
+        scope.launch(Dispatchers.Main.immediate) {
+            val current = synchronized(this@HealthWatchSync) {
+                generation == epoch && allowed(c, p) && SystemClock.elapsedRealtime() < deadline &&
+                    (if (request.measurement != null) requests.value?.id == request.id else applying == request.id)
+            }
+            if (!current) return@launch
+            request.measurement?.let { openMeasurement(c, it) }
+            runCatching { c.getSystemService(Vibrator::class.java)
+                .vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE)) }
+            if (request.measurement == null) applyRequest(c, p, request)
             delay(60_000L)
             requests.compareAndSet(request, null)
         }
@@ -269,10 +302,19 @@ object HealthWatchSync {
         }
     }
 
-    @android.annotation.SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    @android.annotation.SuppressLint("MissingPermission", "WakelockTimeout")
     private fun openMeasurement(c: Context, kind: String) {
+        // A short, bounded screen wake for the review UI, never a sensor wake.
+        // The platform may ignore wake/background launch on a locked watch.
+        runCatching {
+            val power = c.getSystemService(PowerManager::class.java)
+            if (!power.isInteractive)
+                power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "Loxis:HealthReview").acquire(3_000L)
+        }
         val intent = Intent(c, MeasurementActivity::class.java)
-            .putExtra("loxis.extra.REMOTE_MEASURE", kind)
+            .putExtra(MeasurementActivity.EXTRA_REMOTE_MEASURE, kind)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         runCatching { c.startActivity(intent) }
         // Background starts can be silently suppressed. Keep a tappable, private fallback.
@@ -292,6 +334,8 @@ object HealthWatchSync {
                 .setTimeoutAfter(60_000L)
                 .build())
         }
+        // Even when the OS declines both presentation paths, leave the
+        // confirmed request available for local review until its deadline.
     }
     @Synchronized internal fun remote(c:Context,owner:Any,p:String,b:ByteArray):Boolean = runCatching {
         require(link===owner && allowed(c,p) && b.size in 4..123)

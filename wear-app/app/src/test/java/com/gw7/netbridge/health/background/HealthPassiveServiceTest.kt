@@ -18,6 +18,23 @@ import java.time.Instant
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[34])
 class HealthPassiveServiceTest {
+    @Test fun bothCalorieFeedsMarkTotalBurnAndKeepDailySnapshotBoundaries() = runBlocking {
+        val app:Application=RuntimeEnvironment.getApplication()
+        val store=HealthRecordStore(app)
+        val t=System.currentTimeMillis()-1000
+        try {
+            store.configure(HealthSettings(),t)
+            store.configure(HealthSettings(enabled=true,passive=true),t)
+            val points=listOf(PassivePoint("c1","calories",t,t+10,4.0),
+                PassivePoint("c2","calories",t,t+20,320.0,true,"A"),
+                PassivePoint("c3","calories",t,t+30,325.0,true,"A"))
+            assertTrue(store.ingest(points,t+100))
+            val rows=store.pending(8)
+            assertEquals(9.0,rows.sumOf { it.values.getValue("kcal") },0.0)
+            assertTrue(rows.all { it.values["includesBmr"]==1.0 })
+        } finally { HealthRecordStore.closeForTest(app) }
+    }
+
     @Test fun sleepCallbackRequiresCurrentOptInAndActivityPermission()=runBlocking {
         val app:Application=RuntimeEnvironment.getApplication()
         val now=System.currentTimeMillis()

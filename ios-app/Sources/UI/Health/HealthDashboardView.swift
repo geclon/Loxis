@@ -1,8 +1,7 @@
 import Foundation
 import SwiftUI
 import Charts
-import CoreTransferable
-import UniformTypeIdentifiers
+import Combine
 
 @MainActor
 struct HealthDashboardView: View {
@@ -21,6 +20,7 @@ struct HealthDashboardView: View {
     @State private var failure: String?
     @State private var readInProgress = false
     @State private var needsRead = false
+    @State private var savedSettings = HealthPhoneSync.shared.loadSavedSettingsProposal()
     private let sync = HealthPhoneSync.shared
 
     private var columns: [GridItem] {
@@ -32,6 +32,8 @@ struct HealthDashboardView: View {
             VStack(alignment: .leading, spacing: 18) {
                 connection
                 sleep
+                todayActivity
+                measurementSettings
                 vitals
                 actions
                 history
@@ -41,7 +43,6 @@ struct HealthDashboardView: View {
             .padding(.horizontal).padding(.vertical, 12)
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("Health")
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Button { Task { await pull(manual: true) } } label: {
@@ -55,7 +56,7 @@ struct HealthDashboardView: View {
             }
         }
         .sheet(isPresented: $showSettings) {
-            HealthSharingSettings(records: records, dashboard: dashboard)
+            HealthSharingSettings(records: records, dashboard: dashboard, onSettingsSaved: { savedSettings = $0 })
         }
         .overlay(alignment: .bottom) {
             if let status {
@@ -78,8 +79,8 @@ struct HealthDashboardView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active { Task { await refresh(); await pull(manual: false) } }
         }
-        .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.didChange)) { _ in
-            updateLink()
+        .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.didChange)
+            .debounce(for: .milliseconds(200), scheduler: RunLoop.main)) { _ in
             if scenePhase == .active { Task { await refresh() } }
         }
         .alert("Health", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
@@ -90,7 +91,8 @@ struct HealthDashboardView: View {
     @ViewBuilder private var connection: some View {
         if let peer, !enabled {
             HStack {
-                Label("Watch connected", systemImage: "applewatch").font(.subheadline)
+                Label { Text("Watch connected") } icon: { WearOSWatchIcon(size: 18) }
+                    .font(.subheadline)
                 Spacer()
                 Button("Enable Watch Sync") {
                     if !sync.setEnabled(true, expectedPeerId: peer) {
@@ -150,55 +152,113 @@ struct HealthDashboardView: View {
         }
     }
 
-    private var vitals: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Latest vitals").font(.title3.bold())
-            LazyVGrid(columns: columns, spacing: 12) {
-                vital("heartRate", "bpm")
-                vital("bia", "bodyFatPercent")
-                vital("spo2", "percent")
-                if !records.contains(where: { $0.kind == "skinTemp" }) && records.contains(where: { $0.kind == "ecg" }) {
-                    vital("ecg", "durationSec")
-                } else {
-                    vital("skinTemp", "celsius")
+    private var todayActivity: some View {
+        let goal = 6_000.0
+        let stepsToday = HealthVitalCatalog.todayTotal(for: "steps", in: records)
+        let distanceToday = HealthVitalCatalog.todayTotal(for: "distance", in: records)
+        let caloriesToday = HealthVitalCatalog.todayTotal(for: "calories", in: records)
+        let count = stepsToday?.value ?? 0
+        let progress = min(max(count / goal, 0), 1)
+        let distanceLabel = distanceToday.map { total in
+            let meters = total.value
+            return meters >= 1_000 ? String(format: "%.1f km", meters / 1_000) : "\(Int(meters).formatted()) m"
+        }
+        // Older records don't distinguish resting energy. Never attribute an unclassified total to walking.
+        let totalBurn = HealthVitalCatalog.caloriesIncludeBmr(in: records) ? caloriesToday : nil
+        let hasExtras = distanceLabel != nil || totalBurn != nil
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 16) {
+                ZStack {
+                    Circle().stroke(Color.orange.opacity(0.12), lineWidth: 6)
+                    Circle().trim(from: 0, to: CGFloat(progress))
+                        .stroke(Color.orange, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.82), value: count)
+                    Image(systemName: "figure.walk")
+                        .font(.title3.weight(.semibold)).foregroundStyle(.orange)
+                }
+                .frame(width: 62, height: 62)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Today's Steps").font(.headline).foregroundStyle(.primary)
+                    if count > 0, let stepsToday {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(count.formatted(.number.precision(.fractionLength(0)))).font(.title2.bold()).monospacedDigit()
+                                .lineLimit(1).minimumScaleFactor(0.75)
+                            Text("steps").font(.caption)
+                        }
+                        Text("Goal \(Int(goal).formatted()) · Updated \(stepsToday.lastDate, style: .relative)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("0 steps · Walk with watch or enable Activity history")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            if count > 0, hasExtras {
+                HStack(spacing: 10) {
+                    if let distanceLabel {
+                        activityChip("map", distanceLabel)
+                    }
+                    if let totalBurn {
+                        activityChip("flame.fill", "\(totalBurn.value.formatted(.number.precision(.fractionLength(0)))) kcal total")
+                    }
                 }
             }
         }
+        .healthCard(tint: .orange)
+        .accessibilityElement(children: .combine)
     }
 
-    private func vital(_ kind: String, _ key: String) -> some View {
-        let item = HealthMetric(kind)
-        let latest = records.first { $0.kind == kind && $0.values[key] != nil }
-        return NavigationLink {
-            if kind == "ecg" { HealthECGLibrary(records: records.filter { $0.kind == kind }) }
-            else { HealthHistory(records: records, kind: kind) }
+    private func activityChip(_ systemImage: String, _ text: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: systemImage).font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+            Text(text).font(.caption.weight(.medium)).monospacedDigit()
+        }
+        .padding(.horizontal, 9).padding(.vertical, 5)
+        .background(Color.orange.opacity(0.10), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.orange.opacity(0.18), lineWidth: 0.75))
+    }
+
+    private var measurementSettings: some View {
+        NavigationLink {
+            HealthSettingsEditor(onSave: { savedSettings = $0 })
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Image(systemName: item.icon).foregroundStyle(item.tint)
-                        .frame(width: 30, height: 30).background(item.tint.opacity(0.12), in: Circle())
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
+            HStack(spacing: 12) {
+                Image(systemName: "slider.horizontal.3")
+                    .foregroundStyle(.indigo).frame(width: 32, height: 32)
+                    .background(Color.indigo.opacity(0.10), in: Circle())
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Measurement Settings").font(.headline)
+                    Text(savedSettings.dashboardSummary)
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                Text(item.title).font(.subheadline.weight(.semibold))
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(latest?.reading(key) ?? "—").font(.title2.bold()).monospacedDigit()
-                        .lineLimit(1).minimumScaleFactor(0.75)
-                    if kind == "bia", latest != nil { Text("fat").font(.caption) }
-                }
-                if kind == "bia", let muscle = latest?.reading("skeletalMuscleMassKg") {
-                    Text("\(muscle) muscle").font(.caption).foregroundStyle(item.tint)
-                }
-                Spacer(minLength: 0)
-                if let latest {
-                    Text(latest.date, style: .relative).font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("No readings").font(.caption).foregroundStyle(.secondary)
-                }
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
-            .frame(minHeight: 142, alignment: .topLeading).healthCard(tint: item.tint)
-            .accessibilityElement(children: .combine)
-        }.buttonStyle(HealthCardPressStyle(reduceMotion: reduceMotion))
+            .healthCard()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The shared confirmation or ECG viewer has already committed the deletion.
+    private func didDelete(_ id: String) {
+        records.removeAll { $0.id == id }
+        Task { await refresh() }
+    }
+
+    private var vitals: some View {
+        HealthVitalsGridView(
+            records: records,
+            canMeasure: enabled,
+            sending: sending,
+            onMeasure: { kind in
+                sendMeasurement(HealthMetric(kind))
+            },
+            onDelete: didDelete
+        )
     }
 
     private var actions: some View {
@@ -235,15 +295,15 @@ struct HealthDashboardView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("History").font(.title3.bold())
             VStack(spacing: 0) {
-                NavigationLink { HealthHistory(records: records, kind: nil) } label: {
+                NavigationLink { HealthHistory(records: records, kind: nil, onDelete: didDelete) } label: {
                     historyRow("All Measurements (\(records.count))", "list.bullet.rectangle")
                 }
                 Divider()
-                NavigationLink { HealthHistory(records: records, kind: "bia") } label: {
+                NavigationLink { HealthHistory(records: records, kind: "bia", onDelete: didDelete) } label: {
                     historyRow("Body Composition History", "figure.stand")
                 }
                 Divider()
-                NavigationLink { HealthECGLibrary(records: records.filter { $0.kind == "ecg" }) } label: {
+                NavigationLink { HealthECGLibrary(records: records.filter { $0.kind == "ecg" }, onDelete: didDelete) } label: {
                     historyRow("ECG Library", "waveform.path.ecg")
                 }
             }.buttonStyle(.plain).padding(.horizontal)
@@ -287,7 +347,8 @@ struct HealthDashboardView: View {
         sync.requestMeasurement(item.kind, expectedPeerId: peer) { delivered in
             Task { @MainActor in
                 sending = false
-                if !delivered { status = nil; failure = sync.deliveryFailure }
+                if delivered { status = "Sent to watch — tap Start" }
+                else { status = nil; failure = sync.deliveryFailure }
             }
         }
     }
@@ -385,10 +446,10 @@ private extension HealthRecord {
     var date: Date { Date(timeIntervalSince1970: Double(endMs) / 1000) }
 
     static let fields: [(key: String, label: String, unit: String)] = [
-        ("bodyFatPercent", "Body fat", "%"), ("skeletalMuscleMassKg", "Skeletal muscle", "kg"),
-        ("skeletalMusclePercent", "Skeletal muscle", "%"), ("totalBodyWaterLiters", "Body water", "L"),
+        ("bodyFatPercent", "Body fat", "%"), ("skeletalMuscleMassKg", "Skeletal muscle mass", "kg"),
+        ("skeletalMusclePercent", "Skeletal muscle %", "%"), ("totalBodyWaterLiters", "Body water", "L"),
         ("leanMassKg", "Fat-free mass", "kg"), ("bmrKcal", "Basal metabolic rate", "kcal"),
-        ("bodyFatMassKg", "Fat mass", "kg"), ("fatFreePercent", "Fat-free mass", "%"),
+        ("bodyFatMassKg", "Fat mass", "kg"), ("fatFreePercent", "Fat-free %", "%"),
         ("impedanceOhm", "Impedance", "Ω"), ("impedanceDegrees", "Phase angle", "°"),
         ("percent", "Blood oxygen", "%"), ("bpm", "Heart rate", "bpm"),
         ("accuracy", "Accuracy", ""), ("celsius", "Wrist temperature", "°C"),
@@ -416,6 +477,8 @@ private extension HealthRecord {
 private struct HealthHistory: View {
     let records: [HealthRecord]
     let kind: String?
+    let onDelete: (String) -> Void
+    @State private var pendingDeletion: HealthRecord?
 
     var body: some View {
         let entries = records.filter { kind == nil || $0.kind == kind || (kind == "bia" && $0.kind == "mfbia") }
@@ -449,13 +512,25 @@ private struct HealthHistory: View {
                         }
                     }
                 } header: {
-                    Label(item.title, systemImage: item.icon).foregroundStyle(item.tint)
-                    Text(record.date.formatted(date: .abbreviated, time: .shortened))
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label(item.title, systemImage: item.icon).foregroundStyle(item.tint)
+                            Text(record.date.formatted(date: .abbreviated, time: .shortened))
+                        }
+                        Spacer()
+                        Button(role: .destructive) { pendingDeletion = record } label: {
+                            Image(systemName: "trash").frame(minWidth: 44, minHeight: 44)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Delete this reading")
+                    }
                 } footer: {
                     if record.quality == "estimated" { Text("Estimated") }
                 }
             }
-        }.navigationTitle(kind.map { HealthMetric($0).title } ?? "All Measurements")
+        }
+        .confirmHealthDeletion($pendingDeletion, onDelete: onDelete)
+        .navigationTitle(kind.map { HealthMetric($0).title } ?? "All Measurements")
     }
 }
 
@@ -526,6 +601,7 @@ private struct HealthSleepDetails: View {
 private struct HealthSharingSettings: View {
     let records: [HealthRecord]
     let dashboard: HealthDashboardSummary?
+    let onSettingsSaved: (HealthSettingsProposal) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var syncEnabled = false
@@ -565,8 +641,7 @@ private struct HealthSharingSettings: View {
                         }
                         updateLink()
                     })).disabled(!syncEnabled && candidatePeerID == nil)
-                    NavigationLink("Watch measurement settings") { HealthSettingsEditor(peer: candidatePeerID) }
-                        .disabled(!sync.canSync)
+                    NavigationLink("Measurement Settings") { HealthSettingsEditor(onSave: onSettingsSaved) }
                     Toggle("Accept raw PPG", isOn: Binding(get: { rawEnabled }, set: {
                         sync.rawExportEnabled = $0
                         updateLink()
@@ -701,8 +776,9 @@ private struct HealthSharingSettings: View {
 
 @MainActor
 private struct HealthSettingsEditor: View {
-    let peer: String?
-    @State private var settings = HealthSettingsProposal()
+    let onSave: (HealthSettingsProposal) -> Void
+    @State private var settings = HealthPhoneSync.shared.loadSavedSettingsProposal()
+    @State private var peer: String?
     @State private var sending = false
     @State private var status: String?
 
@@ -746,8 +822,10 @@ private struct HealthSettingsEditor: View {
                     Toggle("Skin temperature", isOn: toggle(\.temperature))
                 }
             }
-            Button("Send to watch") {
-                guard let peer else { status = "Watch disconnected."; return }
+            Button("Save & Sync to Watch") {
+                guard let peer, HealthPhoneSync.shared.candidatePeerId == peer, HealthPhoneSync.shared.canSync else {
+                    refreshPeer(); return
+                }
                 sending = true
                 var selection = settings
                 if selection.hr != "CONTINUOUS" { selection.high = 0; selection.low = 0 }
@@ -758,9 +836,34 @@ private struct HealthSettingsEditor: View {
                         status = delivered ? "Settings sent to your watch." : HealthPhoneSync.shared.deliveryFailure
                     }
                 }
-            }.disabled(sending || (settings.sleep == 1 && settings.start >= 0 && settings.start == settings.end))
-            if let status { Text(status) }
-        }.navigationTitle("Watch settings")
+            }
+            .disabled(peer == nil || sending || (settings.sleep == 1 && settings.start >= 0 && settings.start == settings.end))
+            if peer == nil {
+                Text("Saved on iPhone — connect watch to apply").font(.footnote).foregroundStyle(.secondary)
+            } else if let status { Text(status) }
+            Button("Reset to Samsung Health Defaults") { settings = HealthSettingsProposal() }
+        }
+        .navigationTitle("Measurement Settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { refreshPeer() }
+        .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.didChange)) { _ in refreshPeer() }
+        .onChange(of: settings) { value in
+            HealthPhoneSync.shared.saveSettingsProposal(value)
+            onSave(value)
+            status = nil
+        }
+    }
+
+    private func refreshPeer() {
+        peer = HealthPhoneSync.shared.canSync ? HealthPhoneSync.shared.candidatePeerId : nil
+    }
+}
+
+private extension HealthSettingsProposal {
+    var dashboardSummary: String {
+        let heart = hr == "EVERY_10_MIN_STILL" ? "Every 10 min still" : (hr == "CONTINUOUS" ? "Continuous" : "Manual")
+        let stressMode = stress == "CONTINUOUS" ? "Continuous" : "Manual"
+        return "HR: \(heart) · Stress: \(stressMode) · Sleep: \(sleep == 1 ? "On" : "Off")"
     }
 }
 
@@ -822,41 +925,79 @@ private struct HealthProfileEditor: View {
     }
 }
 
-private struct WellnessPDF: Transferable {
-    let data: Data
-    static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .pdf) { $0.data }.suggestedFileName("Loxis-Wellness-ECG.pdf")
+// All entry points delete the same local record and retain the watch and Apple Health originals.
+extension View {
+    @MainActor func confirmHealthDeletion(_ pending: Binding<HealthRecord?>, onDelete: @escaping (String) -> Void) -> some View {
+        modifier(HealthReadingDeletion(pending: pending, onDelete: onDelete))
     }
 }
 
-private struct HealthECGLibrary: View {
-    let records: [HealthRecord]
-    @State private var pdf: WellnessPDF?
+@MainActor
+private struct HealthReadingDeletion: ViewModifier {
+    @Binding var pending: HealthRecord?
+    let onDelete: (String) -> Void
     @State private var failed = false
-    @State private var loading = false
-    var body: some View {
-        List {
-            if records.isEmpty { Text("No ECG traces received. Request ECG and follow the positioning instructions on your watch.") }
-            ForEach(records.sorted { $0.endMs > $1.endMs }, id: \.id) { record in
-                Button("Prepare PDF · \(Date(timeIntervalSince1970: Double(record.endMs) / 1000).formatted())") {
-                    loading = true; pdf = nil; failed = false
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Delete this reading?", isPresented: Binding(
+                get: { pending != nil }, set: { if !$0 { pending = nil } }
+            ), presenting: pending) { record in
+                Button("Delete", role: .destructive) {
                     let id = record.id
                     Task {
-                        defer { loading = false }
                         do {
-                            let data = try await Task.detached {
-                                guard let full = try HealthPhoneSync.shared.record(id: id) else { throw CocoaError(.fileNoSuchFile) }
-                                return try ECGWellnessPDF.make(record: full)
-                            }.value
-                            pdf = WellnessPDF(data: data)
-                        } catch { pdf = nil; failed = true }
+                            try await Task.detached { try HealthPhoneSync.shared.deleteRecord(id: id) }.value
+                            onDelete(id)
+                        } catch { failed = true }
                     }
-                }.disabled(loading)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { record in
+                Text("\(HealthMetric(record.kind).title) · \(record.date.formatted(date: .abbreviated, time: .shortened)). This removes the reading from Loxis on this iPhone, not from the watch or Apple Health.")
             }
-            if let pdf {
-                ShareLink(item: pdf, preview: SharePreview("Loxis wellness ECG")) { Label("Share prepared PDF", systemImage: "square.and.arrow.up") }
+            .alert("Could not delete the reading", isPresented: $failed) {
+                Button("OK", role: .cancel) {}
+            } message: { Text("Unlock your iPhone and try again.") }
+    }
+}
+
+@MainActor
+private struct HealthECGLibrary: View {
+    // Summaries arrive sorted newest first from the dashboard.
+    let records: [HealthRecord]
+    let onDelete: (String) -> Void
+    @State private var pendingDeletion: HealthRecord?
+
+    var body: some View {
+        List {
+            if records.isEmpty {
+                Text("No ECG traces received. Request ECG and follow the positioning instructions on your watch.")
+                    .foregroundStyle(.secondary)
             }
-            if failed { Text("This trace could not be exported.") }
-        }.navigationTitle("ECG library")
+            ForEach(records) { record in
+                NavigationLink {
+                    HealthECGPreviewView(summary: record, onDelete: { onDelete(record.id) })
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "waveform.path.ecg").foregroundStyle(.pink)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(record.date.formatted(date: .abbreviated, time: .shortened))
+                                .font(.headline)
+                            let details = [record.reading("bpm"), record.reading("durationSec")].compactMap { $0 }
+                            if !details.isEmpty {
+                                Text(details.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .onDelete { offsets in
+                guard offsets.count == 1, let index = offsets.first, records.indices.contains(index) else { return }
+                pendingDeletion = records[index]
+            }
+        }
+        .confirmHealthDeletion($pendingDeletion, onDelete: onDelete)
+        .navigationTitle("ECG Library")
     }
 }

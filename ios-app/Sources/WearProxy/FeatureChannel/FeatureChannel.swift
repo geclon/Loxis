@@ -97,29 +97,71 @@ public final class FeatureChannel {
     private var publishedHealthPeer:UUID?
     var healthSessionEnded: (() -> Void)?
     var healthReady: ((UUID)->Bool)?
+    // A watch stages one command digest. Keep the complete preflight → chunks
+    // → protected confirmation transaction together, even on consecutive taps.
+    // No record transfer uses this FIFO, so a large pull cannot hold the queue.
+    private var healthCommandActive = false
+    private var healthCommands: [() -> Void] = []
+
+    private func pumpHealthCommands() {
+        guard !healthCommandActive, !healthCommands.isEmpty else { return }
+        healthCommandActive = true
+        healthCommands.removeFirst()()
+    }
+
     func healthConnected() {
-        guard phase == .active,agreed.contains(.health), let p=peer, isAllowed(p),isHealthWatch(p.identifier) else {
-            if publishedHealthPeer != nil {publishedHealthPeer=nil;HealthPhoneSync.shared.connected(nil);healthSessionEnded?()}
+        guard phase == .active, agreed.contains(.health), let p = peer,
+              isAllowed(p), isHealthWatch(p.identifier) else {
+            if publishedHealthPeer != nil {
+                publishedHealthPeer = nil
+                HealthPhoneSync.shared.connected(nil)
+                healthSessionEnded?()
+            }
             return
         }
-        guard publishedHealthPeer != p.identifier else {return}
-        publishedHealthPeer=p.identifier
-        let token=sessionToken
-        HealthPhoneSync.shared.connected(p.identifier) { [weak self] data,authorization,done in
-            self?.queue.async { [weak self] in
-                guard let self else {done(false);return}
-                func valid()->Bool { self.sessionToken==token && self.phase == .active && self.isAllowed(p) && self.isHealthWatch(p.identifier) && HealthPhoneSync.shared.authorizationToken(p.identifier)==authorization }
-                func part(_ at:Int) {
-                    guard valid() else {done(false);return}
-                    let end=min(at+120,data.count)
-                    let flags=UInt8((at==0 ? 1:0) | (end==data.count ? 2:0))
-                    let chunk=Data([flags,UInt8(truncatingIfNeeded:at),UInt8(at>>8)])+data.subdata(in:at..<end)
-                    self.sendStatus(.health,chunk,window:FeatureDispatchWindow(canStart:valid)) { status in
-                        if status != .ok {done(false)} else if end==data.count { if valid(),let confirm=self.confirmHealth {confirm(data,p.identifier,done)} else {done(false)} } else {part(end)}
+        guard publishedHealthPeer != p.identifier else { return }
+        if publishedHealthPeer != nil {
+            publishedHealthPeer = nil
+            HealthPhoneSync.shared.connected(nil)
+            healthSessionEnded?()
+        }
+        publishedHealthPeer = p.identifier
+        let token = sessionToken
+        HealthPhoneSync.shared.connected(p.identifier) { [weak self] data, authorization, done in
+            guard let queue = self?.queue else { done(false); return }
+            queue.async { [weak self] in
+                guard let self, self.healthCommands.count < 8 else { done(false); return }
+                func valid() -> Bool {
+                    self.sessionToken == token && self.phase == .active && self.agreed.contains(.health) &&
+                    self.peer?.identifier == p.identifier && self.publishedHealthPeer == p.identifier &&
+                    self.isAllowed(p) && self.isHealthWatch(p.identifier) &&
+                    HealthPhoneSync.shared.authorizationToken(p.identifier) == authorization
+                }
+                guard valid() else { done(false); return }
+                self.healthCommands.append {
+                    func finish(_ ok: Bool) {
+                        done(ok && valid())
+                        self.healthCommandActive = false
+                        self.pumpHealthCommands()
+                    }
+                    func part(_ at: Int) {
+                        guard valid() else { finish(false); return }
+                        let end = min(at + 120, data.count)
+                        let flags = UInt8((at == 0 ? 1 : 0) | (end == data.count ? 2 : 0))
+                        let chunk = Data([flags, UInt8(truncatingIfNeeded: at), UInt8(at >> 8)]) + data.subdata(in: at..<end)
+                        self.sendStatus(.health, chunk, window: FeatureDispatchWindow(canStart: valid)) { status in
+                            guard status == .ok, valid() else { finish(false); return }
+                            if end < data.count { part(end); return }
+                            guard let confirm = self.confirmHealth else { finish(false); return }
+                            confirm(data, p.identifier, finish)
+                        }
+                    }
+                    guard valid(), let authorize = self.authorizeHealth else { finish(false); return }
+                    authorize(p.identifier) { ok in
+                        if ok { part(0) } else { finish(false) }
                     }
                 }
-                guard valid(),let authorize=self.authorizeHealth else {done(false);return}
-                authorize(p.identifier) {ok in if ok && valid() {part(0)} else {done(false)} }
+                self.pumpHealthCommands()
             }
         }
     }
@@ -572,7 +614,7 @@ public final class FeatureChannel {
         let item = Outbound(type: type, payload: payload, requestId: requestId, window: window, deadline: deadline)
         // Leave a slot available for the incoming frame's reply while assembling it.
         let reserved = pendingAsyncReplies + (fragments.deadline == nil ? 0 : 1)
-        let isControlRequest = type.isFinder || (type == .quietState && requestId != 0)
+        let isControlRequest = type.isFinder || type == .health || (type == .quietState && requestId != 0)
         guard tx.offer(item, priority: type.flags == 2 || isControlRequest,
                        inFlight: transfer != nil, reserved: reserved) else { return .busy }
         return .ok

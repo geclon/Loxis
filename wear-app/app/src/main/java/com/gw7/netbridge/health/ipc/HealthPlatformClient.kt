@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.*
 class HealthPlatformClient(context: Context) {
     private val public = PublicSensorClient(context)
     private val samsung = SamsungTrackerConnection.get(context)
+    // Samsung discovery is coalesced across clients. Public sensors remain dynamic.
     suspend fun capabilities() = HealthCapabilities(
         try { samsung.discover() } catch (_: HealthClientException) { emptySet() },
         public.getSupportedHealthTrackerTypes(),
@@ -14,7 +15,12 @@ class HealthPlatformClient(context: Context) {
     fun policyBlocked() = samsung.blocked()
     fun retryPolicy() = samsung.retry()
     fun batches(trackerType: String, profile: TrackerUserProfile? = null, exerciseType: String? = null): Flow<SensorBatch> = flow {
-        val caps = capabilities()
+        emitAll(batchesResolved(capabilities(), trackerType, profile, exerciseType))
+    }
+
+    // A snapshot selects a route, not permission. Each backend enforces live access.
+    internal fun batchesResolved(caps: HealthCapabilities, trackerType: String, profile: TrackerUserProfile? = null,
+        exerciseType: String? = null): Flow<SensorBatch> = flow {
         val vendor = caps.samsungName(trackerType)
         when {
             vendor != null -> emitAll(samsung.batches(vendor, profile, exerciseType))

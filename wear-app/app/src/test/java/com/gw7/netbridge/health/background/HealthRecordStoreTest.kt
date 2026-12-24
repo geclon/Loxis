@@ -58,6 +58,18 @@ class HealthRecordStoreTest {
         assertFalse(store.saveProfile(profile,t))
         assertNull(store.profile())
     }
+    @Test fun corruptRowDoesNotBlockFollowingVitals() = runBlocking {
+        store.configure(HealthSettings(enabled=true),t)
+        store.append(record(1))
+        store.append(record(2))
+        HealthRecordStore.closeForTest(ctx)
+        SQLiteDatabase.openDatabase(File(ctx.noBackupFilesDir,"loxis-health-v1.db").absolutePath,null,SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("UPDATE queue SET record='{' WHERE id=?",arrayOf(record(1).id))
+        }
+        store=HealthRecordStore(ctx)
+        assertEquals(listOf(record(2)),store.pending(1))
+    }
+
     @Test fun masterOffIsDefaultAndRevocationPurges()=runBlocking {
         assertFalse(store.settings().enabled); assertFalse(store.append(record(1)))
         store.configure(HealthSettings(enabled=true),t)
@@ -95,20 +107,74 @@ class HealthRecordStoreTest {
         fun day(n:Int,v:Double,date:String)=PassivePoint("s$n","steps",t-10_000,t+n,v,true,date)
         val batch=listOf(day(1,720.0,"A"),day(80,756.0,"A"),day(85,750.0,"A"),day(87,755.0,"A"),day(89,756.0,"A"),day(90,15.0,"B"))
         store.ingest(batch,t+100)
-        val r=store.pending(10).single()
-        assertEquals(t+1,r.startMs); assertEquals(t+80,r.endMs)
-        assertEquals(36.0,r.values.getValue("steps"),0.0)
-        store.ingest(batch,t+200); assertEquals(1,store.pending(10).size)
+        val rows = store.pending(10)
+        assertEquals(756.0 + 15,rows.sumOf { it.values.getValue("steps") },0.0)
+        store.ingest(batch,t+200); assertEquals(rows,store.pending(10))
     }
     @Test fun switchingDailyAndIntervalRegistrationsDoesNotReplayActivity()=runBlocking {
         store.configure(HealthSettings(enabled=true,passive=true),t)
-        store.ingest(listOf(PassivePoint("before","steps",t,t+60,10.0),
+        store.ingest(listOf(PassivePoint("before","steps",t,t+60,10.0,day="A"),
             PassivePoint("baseline","steps",t,t+80,1010.0,true,"A"),
             PassivePoint("delta","steps",t,t+90,1020.0,true,"A")),t+100)
         store.ingest(listOf(PassivePoint("overlap","steps",t+80,t+91,11.0),
-            PassivePoint("later","steps",t+90,t+100,6.0)),t+110)
-        assertEquals(26.0,store.pending(10).sumOf { it.values.getValue("steps") },0.0)
+            PassivePoint("later","steps",t+90,t+100,6.0,day="A")),t+110)
+        assertEquals(1026.0,store.pending(10).sumOf { it.values.getValue("steps") },0.0)
     }
+    @Test fun stepsSurviveAckRestartAndOverlapsUntilRevocation() = runBlocking {
+        val now = System.currentTimeMillis()
+        val day = java.time.LocalDate.now().toString()
+        val settings = HealthSettings(enabled=true, passive=true)
+        store.configure(settings,now-100)
+        val initial = PassivePoint("first","steps",now-200,now-50,720.0,true,day)
+        store.ingest(listOf(initial),now)
+        assertEquals(720.0,store.pending(1).single().values.getValue("steps"),0.0)
+        store.acknowledge(store.pending(1).map { it.id })
+        HealthRecordStore.closeForTest(ctx)
+        store=HealthRecordStore(ctx)
+        assertEquals(720,store.todaySteps())
+        val delta = PassivePoint("delta","steps",now-50,now-10,5.0,false,day)
+        store.ingest(listOf(initial,delta,initial.copy(id="next",end=now,value=727.0)),now)
+        assertEquals(727,store.todaySteps())
+        assertEquals(7.0,store.pending(10).sumOf { it.values.getValue("steps") },0.0)
+        store.configure(settings.copy(passive=false),now)
+        assertEquals(0,store.todaySteps())
+        assertTrue(store.pending(10).isEmpty())
+    }
+    @Test fun firstAuthoritativeSnapshotRepairsAnInflatedLegacyStepTotal() = runBlocking {
+        val day = java.time.LocalDate.now().toString()
+        store.configure(HealthSettings.samsungDefaults(),t)
+        store.ingest(listOf(PassivePoint("legacy","steps",t,t+10,360.0,day=day)),t+10)
+        store.acknowledge(store.pending(1).map { it.id })
+        store.ingest(listOf(PassivePoint("snapshot","steps",t-100,t+20,178.0,true,day)),t+20)
+        assertEquals(178,store.todaySteps())
+        assertEquals(mapOf("steps" to 0.0,"dailyTotal" to 178.0),store.pending(1).single().values)
+    }
+
+    @Test fun dailyAnchorSurvivesSettingsChangesAndNeverSwallowsTheTrailingInterval() = runBlocking {
+        val day = java.time.LocalDate.now().toString()
+        val settings = HealthSettings.samsungDefaults()
+        store.configure(settings,t)
+        store.ingest(listOf(PassivePoint("old-delta","steps",t,t+10,178.0,day=day)),t+10)
+        store.acknowledge(store.pending(1).map { it.id })
+        store.configure(settings.copy(heartRateMode=HeartRateMode.MANUAL_ONLY, overnight=false),t+11)
+        assertEquals(178,store.todaySteps())
+        // Equal first cumulative value must still send an anchor for phones with legacy history.
+        val snapshot=PassivePoint("anchor","steps",t-100,t+20,178.0,true,day)
+        val after=PassivePoint("after","steps",t+20,t+30,4.0,day=day)
+        assertTrue(store.ingest(listOf(after,snapshot),t+31))
+        val rows=store.pending(10)
+        assertEquals(2,rows.size)
+        assertEquals(mapOf("steps" to 0.0,"dailyTotal" to 178.0),rows.single { "dailyTotal" in it.values }.values)
+        assertEquals(mapOf("steps" to 4.0),rows.single { "dailyTotal" !in it.values }.values)
+        assertEquals(182,store.todaySteps())
+        assertFalse(store.ingest(listOf(snapshot,after),t+32))
+        HealthRecordStore.closeForTest(ctx); store=HealthRecordStore(ctx)
+        assertEquals(182,store.todaySteps())
+        assertFalse(store.ingest(listOf(snapshot.copy(id="same-total",end=t+40,value=182.0)),t+41))
+        assertTrue(store.ingest(listOf(snapshot.copy(id="new-total",end=t+50,value=184.0)),t+51))
+        assertEquals(mapOf("steps" to 2.0,"dailyTotal" to 184.0),store.pending(10).maxBy { it.endMs }.values)
+    }
+
     @Test fun staleSleepUpdatesCannotRearmAndPauseIsDurable()=runBlocking {
         store.configure(HealthSettings(enabled=true,overnight=true),t)
         store.activity(t+3,true,t+10)

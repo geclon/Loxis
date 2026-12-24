@@ -4,8 +4,29 @@ import com.gw7.netbridge.health.ipc.SensorSample
 import com.gw7.netbridge.health.ipc.SensorValue
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.*
 
 class BackgroundFeaturesTest {
+    @Test fun manualRequestCancelsSilentStillSensorWithoutWaitingForThePoll() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
+        val monitor = launch {
+            HealthBackground.interruptibleStillWindow({ true }) {
+                started.complete(Unit)
+                try { awaitCancellation() } finally { stopped.complete(Unit) }
+            }
+        }
+        try {
+            started.await()
+            // Both coroutines use this event loop: no sensor event and no one-second timer.
+            withTimeout(500) {
+                HealthBackground.manualSession(true) { assertTrue(stopped.isCompleted) }
+            }
+            monitor.join()
+            assertFalse(HealthBackground.manual.value)
+        } finally { monitor.cancelAndJoin() }
+    }
+
     @Test fun dutyCycleNeverCatchesUpMissedCaptures() {
         val d=DutyCycle(180_000,720_000)
         assertEquals(180_000L,d.remainingActive(0))

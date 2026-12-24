@@ -1,4 +1,4 @@
-﻿plugins {
+plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -27,8 +27,8 @@ android {
         // Keep targetSdk at 30 so BluetoothHeadsetClient.connect (hiddenapi max-target-r) remains accessible via reflection.
         targetSdk = 30
         buildConfigField("String", "GIT_SHA", "\"$revision\"")
-        versionCode = 66
-        versionName = "1.0.0-beta.3-test.16"
+        versionCode = 68
+        versionName = "1.0.0-beta.3-test.18"
     }
 
     // Explicit local R8 verification without changing the shipping Beta 3 release policy.

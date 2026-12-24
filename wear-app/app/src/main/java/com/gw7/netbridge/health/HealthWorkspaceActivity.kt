@@ -8,15 +8,40 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import com.gw7.netbridge.health.background.*
 import androidx.activity.compose.BackHandler
 import com.gw7.netbridge.health.measure.MeasurementActivity
+import com.gw7.netbridge.health.measure.MeasureIconBadge
+import com.gw7.netbridge.health.measure.measureAccent
 import com.gw7.netbridge.health.ipc.HealthPermissions
 import com.gw7.netbridge.health.ipc.HealthTrackers
 import com.gw7.netbridge.health.ipc.SensorSource
 import com.gw7.netbridge.health.sync.HealthWatchSync
 import com.gw7.netbridge.ui.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material.MaterialTheme
+import androidx.wear.compose.material.Text
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -52,10 +77,32 @@ class HealthWorkspaceActivity : ComponentActivity() {
         synced = HealthWatchSync.isEnabled(this)
         candidate = HealthWatchSync.candidatePeerId
         scope.launch {
-            try { if (!busy) prefs = HealthRecordStore(this@HealthWorkspaceActivity).settings() }
+            try {
+                if (!busy) {
+                    val store = HealthRecordStore(this@HealthWorkspaceActivity)
+                    val current = store.settings()
+                    prefs = current
+                    if (current.enabled) {
+                        syncPending(store, showStatus = false)
+                        if (current.passive && HealthBackground.activityGranted(this@HealthWorkspaceActivity)) {
+                            HealthBackground.reconcile(this@HealthWorkspaceActivity)
+                        }
+                    }
+                }
+            }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { message = "Could not read local Health settings." }
         }
+    }
+
+    private suspend fun syncPending(store: HealthRecordStore, showStatus: Boolean) {
+        val status = when {
+            !HealthWatchSync.isEnabled(this) -> "Turn on iPhone sync first."
+            HealthWatchSync.candidatePeerId == null -> "Connect your paired iPhone to sync."
+            store.pending(1, HealthWatchSync.isRawExportEnabled(this)).isEmpty() -> "No new readings to sync."
+            else -> { HealthWatchSync.syncNow(this); "Sync requested." }
+        }
+        if (showStatus) message = status
     }
 
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
@@ -84,9 +131,13 @@ class HealthWorkspaceActivity : ComponentActivity() {
         var capabilities by remember { mutableStateOf<com.gw7.netbridge.health.ipc.HealthCapabilities?>(null) }
         var page by remember { mutableStateOf("Health") }
         var editing by remember { mutableStateOf(false) }
+        var todaySteps by remember { mutableIntStateOf(0) }
         LaunchedEffect(revision, settings?.enabled) {
             profile = HealthRecordStore(this@HealthWorkspaceActivity).profile()
             capabilities = runCatching { client.capabilities() }.getOrNull()
+        }
+        LaunchedEffect(page, revision, settings?.enabled) {
+            todaySteps = runCatching { HealthRecordStore(this@HealthWorkspaceActivity).todaySteps() }.getOrDefault(0)
         }
         val grants = remember(revision) {
             Triple(has(Manifest.permission.ACTIVITY_RECOGNITION),
@@ -111,6 +162,7 @@ class HealthWorkspaceActivity : ComponentActivity() {
                 paused = powerPaused(this@HealthWorkspaceActivity)
                 candidate = HealthWatchSync.candidatePeerId
                 lastSync = HealthWatchSync.lastSync(this@HealthWorkspaceActivity)
+                if (page == "Health") todaySteps = runCatching { HealthRecordStore(this@HealthWorkspaceActivity).todaySteps() }.getOrDefault(0)
                 kotlinx.coroutines.delay(5000)
             }
         }
@@ -121,8 +173,9 @@ class HealthWorkspaceActivity : ComponentActivity() {
             if (busy) item { WatchDetail("Applying settings…") }
             if (settings == null) return@WatchPage
             if (!settings.enabled) {
-                item { WatchAction("Enable Health", "Background heart rate checks while still.", enabled = !busy) {
-                    configure(HealthSettings(enabled = true))
+                item { WatchDetail("Automatic sleep includes overnight blood oxygen and wrist temperature when supported and permitted.") }
+                item { WatchAction("Enable Health", "Samsung Health defaults: steps, HR every 10m still & auto sleep", enabled = !busy) {
+                    configure(HealthSettings.samsungDefaults())
                 } }
                 item { WatchAction("Manual only", "Measure on demand, no background monitoring.", enabled = !busy) {
                     configure(HealthSettings(enabled = true, heartRateMode = HeartRateMode.MANUAL_ONLY))
@@ -131,6 +184,13 @@ class HealthWorkspaceActivity : ComponentActivity() {
                 if (page != "Health") item { WatchAction("Back") { open("Health") } }
                 return@WatchPage
             }
+            if (page == "Health") item { StepsTodayCard(todaySteps) }
+            if (page == "Health" && !grants.first) item { WatchAction("Allow step counting", "Activity recognition is off, so steps stay at 0.") {
+                request.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+            } }
+            if (page == "Health" && grants.first && !settings.passive) item { WatchAction("Turn on Activity history", "Steps need activity tracking (Settings → Advanced).", enabled = !busy) {
+                configure(settings.copy(passive = true))
+            } }
             if (paused && settings.background) item { WatchDetail("Paused by Power saving mode") }
             when (page) {
                 "Health" -> {
@@ -159,12 +219,19 @@ class HealthWorkspaceActivity : ComponentActivity() {
                         } }
                         item { WatchAction("Decline") { HealthWatchSync.take(proposal.id) } }
                     }
-                    item { WatchAction("Measure", if (pending != null && proposal == null) "Review iPhone request" else "Start a session", primary = true) {
+                    item { IconRow("heartRate", "Measure", if (pending != null && proposal == null) "Review iPhone request" else "Start a session", primary = true) {
                         startActivity(Intent(this@HealthWorkspaceActivity, MeasurementActivity::class.java))
                     } }
-                    item { WatchAction("iPhone sync", if (synced) "On" else "Off") { open("iPhone sync") } }
-                    item { WatchAction("Body profile", profile?.let { "${it.heightCm.toInt()} cm · ${it.weightKg.toInt()} kg" } ?: "Set up") { editing = true } }
-                    item { WatchAction("Settings", "Heart rate, stress, sleep") { open("Settings") } }
+                    item { IconRow("sync", "iPhone sync", if (synced) "On" else "Off") { open("iPhone sync") } }
+                    item { IconRow("profile", "Body profile", profile?.let { "${it.heightCm.toInt()} cm · ${it.weightKg.toInt()} kg" } ?: "Set up") { editing = true } }
+                    item {
+                        val hr = when (settings.heartRateMode) {
+                            HeartRateMode.EVERY_10_MIN_STILL -> "10m still"
+                            HeartRateMode.CONTINUOUS -> "continuous"
+                            HeartRateMode.MANUAL_ONLY -> "manual"
+                        }
+                        IconRow("settings", "Measurement settings", "HR: $hr · Sleep: " + if (settings.overnight) "On" else "Off") { open("Settings") }
+                    }
                     item { WatchDetail("For fitness and wellness only. Not a medical device.") }
                 }
                 "Settings" -> {
@@ -231,8 +298,11 @@ class HealthWorkspaceActivity : ComponentActivity() {
                         synced = HealthWatchSync.isEnabled(this@HealthWorkspaceActivity)
                     } }
                     item { WatchAction("Sync now", enabled = !busy) {
-                        HealthWatchSync.recordsAvailable(this@HealthWorkspaceActivity)
-                        message = "Syncing with iPhone…"
+                        scope.launch {
+                            try { syncPending(HealthRecordStore(this@HealthWorkspaceActivity), showStatus = true) }
+                            catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { message = "Could not read queued measurements. Try again." }
+                        }
                     } }
                     item { WatchDetail(if (lastSync == 0L) "No completed sync yet" else "Last sync " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastSync))) }
                 }
@@ -265,7 +335,7 @@ class HealthWorkspaceActivity : ComponentActivity() {
                 }
             }
             if (settings.background && page in listOf("Health", "Heart rate", "Sleep", "Stress", "Advanced")) {
-                if (!grants.first && (settings.passive || settings.overnight)) item { WatchAction("Allow activity recognition", "For steps and sleep events.") { request.launch(Manifest.permission.ACTIVITY_RECOGNITION) } }
+                if (!grants.first && page != "Health" && (settings.passive || settings.overnight)) item { WatchAction("Allow activity recognition", "For steps and sleep events.") { request.launch(Manifest.permission.ACTIVITY_RECOGNITION) } }
                 if (!grants.second) item { WatchAction("Allow body sensors") { request.launch(HealthPermissions.requiredFor(this@HealthWorkspaceActivity, HealthTrackers.HEART_RATE_CONTINUOUS).single()) } }
                 if (grants.second && !grants.third) item { WatchAction("Allow background sensors", "Manual sessions still work.") {
                     request.launch(HealthPermissions.background(Build.VERSION.SDK_INT, applicationInfo.targetSdkVersion))
@@ -273,5 +343,57 @@ class HealthWorkspaceActivity : ComponentActivity() {
             }
             if (page != "Health") item { WatchAction("Back") { open(if (page == "iPhone sync" || page == "Settings") "Health" else "Settings") } }
         } }
+    }
+
+    /** Steps Today hero card: badge, bold count, and a subtle bar toward the 6,000-step goal. */
+    @Composable private fun StepsTodayCard(steps: Int) {
+        val accent = measureAccent("steps")
+        val shape = RoundedCornerShape(24.dp)
+        val fraction = (steps / 6000f).coerceIn(0f, 1f)
+        Row(
+            Modifier.fillMaxWidth().clip(shape)
+                .background(Color(0xFF171C20))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MeasureIconBadge("steps", size = 34.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Steps today", style = MaterialTheme.typography.caption2, color = MaterialTheme.colors.onSurfaceVariant)
+                Text(String.format(Locale.getDefault(), "%,d steps", steps), style = MaterialTheme.typography.title2,
+                    fontWeight = FontWeight.Bold, color = MaterialTheme.colors.onBackground)
+                val trackColor = MaterialTheme.colors.onSurfaceVariant.copy(alpha = 0.18f)
+                Canvas(Modifier.fillMaxWidth().height(5.dp)) {
+                    val corner = CornerRadius(size.height / 2)
+                    drawRoundRect(trackColor, cornerRadius = corner)
+                    if (fraction > 0f) drawRoundRect(accent, size = Size(size.width * fraction, size.height), cornerRadius = corner)
+                }
+                Text("${(fraction * 100).toInt()}% of 6,000 goal", style = MaterialTheme.typography.caption2,
+                    color = MaterialTheme.colors.onSurfaceVariant)
+            }
+        }
+    }
+
+    /** Home row with a metric-tinted icon badge, matching the measurement picker. */
+    @Composable private fun IconRow(iconKey: String, label: String, detail: String, primary: Boolean = false, onClick: () -> Unit) {
+        val accent = measureAccent(iconKey)
+        val colors = MaterialTheme.colors
+        val shape = RoundedCornerShape(28.dp)
+        val foreground = colors.onSurface
+        Row(
+            Modifier.fillMaxWidth().clip(shape)
+                .background(if (primary) Color(0xFF20242A) else Color(0xFF16181C))
+                .clickable(role = Role.Button, onClick = onClick)
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MeasureIconBadge(iconKey, accent = accent, size = 34.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(label, style = MaterialTheme.typography.button, fontWeight = FontWeight.SemiBold, color = foreground)
+                Text(detail, style = MaterialTheme.typography.caption2, color = foreground.copy(alpha = 0.76f))
+            }
+        }
     }
 }

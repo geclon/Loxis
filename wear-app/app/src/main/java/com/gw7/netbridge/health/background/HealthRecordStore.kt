@@ -11,6 +11,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
 
 /** Private, credential-protected, no-backup append queue. Consent, dedup, counters and ACKs are
  * committed using SQLite rollback journals (FULL sync), not separate JSON/pointer writes. */
@@ -169,12 +171,31 @@ class HealthRecordStore(context: Context) {
         }
         inserted
     }.also { if(it) notifySync() }
-    suspend fun pending(limit: Int, includeRaw: Boolean = true): List<HealthRecord> = tx { d ->
+    suspend fun pending(limit: Int, includeRaw: Boolean = true, skip: Set<String> = emptySet()): List<HealthRecord> = tx { d ->
         if (!d.settings().enabled || limit <= 0) return@tx emptyList()
         purge(d,System.currentTimeMillis())
         val where=if(includeRaw) "" else " WHERE mode != 'raw'"
-        d.rawQuery("SELECT record FROM queue"+where+" ORDER BY rowid LIMIT ?",arrayOf(limit.coerceAtMost(128).toString())).use { c ->
-            buildList { while(c.moveToNext()) add(HealthWire.decodeRecord(c.getString(0))) }
+        // Sort across the whole backlog, including pre-upgrade ECG rows. Keep
+        // FIFO within each class. Do not let a corrupt row poison the page.
+        val order = """ ORDER BY CASE WHEN mode='raw' THEN 2
+            WHEN instr(record,'"kind":"ecg"') > 0 THEN 1 ELSE 0 END, rowid"""
+        d.rawQuery("SELECT id,record FROM queue"+where+order,null).use { c ->
+            buildList {
+                while (size < limit.coerceAtMost(128) && c.moveToNext()) {
+                    val id = c.getString(0)
+                    if (id in skip) continue
+                    val json = c.getString(1)
+                    val row = try { HealthWire.decodeRecord(json) } catch (_: Exception) { continue }
+                    if (row.id != id || (row.kind == "ppg" && !includeRaw)) continue
+                    if (row.kind == "ecg" || row.kind == "ppg") {
+                        if (HealthWire.records(row).size > HealthWire.MAX_BYTES) continue
+                        // Requery after each waveform so new vitals go next.
+                        if (isEmpty()) add(row)
+                        break
+                    }
+                    add(row)
+                }
+            }
         }
     }
     suspend fun acknowledge(ids: Collection<String>) = tx { d ->
@@ -231,6 +252,36 @@ class HealthRecordStore(context: Context) {
     private fun seen(d: SQLiteDatabase, id: String, now: Long): Boolean = d.insertWithOnConflict("seen",null,
         ContentValues().apply { put("id",id); put("created",now) },SQLiteDatabase.CONFLICT_IGNORE) != -1L
 
+    private fun localDay(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate().toString()
+
+    /** The daily counter survives delivery and restart. ACK removes queue rows only. */
+    suspend fun todaySteps(): Int = tx { d ->
+        if (!d.settings().passive) return@tx 0
+        val day = d.key("day:steps")?.split(";") ?: return@tx 0
+        if (day[0] == localDay(System.currentTimeMillis())) day[2].toDouble().toInt() else 0
+    }
+
+    // Keep one monotonic total across both registrations. A daily observation
+    // covers every delta through its endpoint, including already ACKed deltas.
+    private fun steps(d: SQLiteDatabase, point: PassivePoint): PassivePoint? {
+        val day = point.day.ifEmpty { localDay(point.end) }
+        val old = d.key("day:steps")?.split(";")
+        val end = old?.get(1)?.toLong() ?: 0L
+        val total = if (old?.first() == day) old[2].toDouble() else 0.0
+        if (point.end < end || (!point.daily && point.start < end)) return null
+        // On upgrade or after raw-only intervals, send one authoritative snapshot even
+        // when its delta is zero. Subsequent downward counter revisions are not new steps.
+        val firstSnapshot = point.daily && d.key("day:stepsSnapshot") != day
+        if (point.daily && !firstSnapshot && point.value < total) return null
+        val next = if (point.daily) point.value else total + point.value
+        d.put("day:steps", "$day;${point.end};$next")
+        if (firstSnapshot) d.put("day:stepsSnapshot", day)
+        if (next <= total && !firstSnapshot) return null
+        val start = if (!point.daily) point.start else if (old?.first() == day) end else point.end
+        return point.copy(start=start, value=(next-total).coerceAtLeast(0.0), daily=false, day=day,
+            dailyTotal=if (point.daily) next else null)
+    }
+
     internal suspend fun ingest(points: List<PassivePoint>, now: Long) = tx { d ->
         val s=d.settings(); if (!s.enabled || !s.passive) return@tx false
         purge(d,now)
@@ -243,6 +294,10 @@ class HealthRecordStore(context: Context) {
             if (p.kind=="heartRate" && (p.value !in 20.0..250.0 || p.end-lastHr<60_000L)) continue
             if (!p.daily && p.start < since) continue
             if (!seen(d,p.id,now)) continue
+            if (p.kind == "steps") {
+                steps(d,p)?.let(accepted::add)
+                continue
+            }
             if (p.kind=="heartRate") { lastHr=p.end; d.put("hrLast",lastHr) }
             val key="day:"+p.kind
             if (!p.daily) {

@@ -152,6 +152,52 @@ final class HealthWireTests:XCTestCase {
         XCTAssertThrowsError(try cursor.accept(Data([1,1,0,3,0,0])))
         XCTAssertThrowsError(try cursor.accept(Data([1,0,0,255,255,0])))
     }
+    func testStreamingRewindAndECGDelivery() throws {
+        XCTAssertEqual(HealthReadCursor.rewind(raw:false,writeCapacity:nil), Data([3,0]))
+        XCTAssertEqual(HealthReadCursor.rewind(raw:true,writeCapacity:182), Data([3,1,185,0]))
+        XCTAssertEqual(HealthReadCursor.rewind(raw:false,writeCapacity:20), Data([3,0,23,0]))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:name))
+        defer { defaults.removePersistentDomain(forName:name) }
+        let sync = HealthPhoneSync(defaults:defaults,root:root)
+        let peer = UUID()
+        sync.connected(peer)
+        XCTAssertTrue(sync.setEnabled(true,expectedPeerId:peer.uuidString))
+        func deliver(_ data: Data, expecting result: HealthPhoneSync.Delivery) {
+            let saved = expectation(description:"Durable delivery result")
+            sync.receive(data,from:peer) { actual in
+                XCTAssertEqual(actual,result)
+                saved.fulfill()
+            }
+            wait(for:[saved],timeout:5)
+        }
+        for seconds in [25,30] {
+            let samples = Data((0..<(seconds*500)).map { UInt8(truncatingIfNeeded:$0) })
+            let ecg = HealthRecord(id:UUID().uuidString.lowercased(),kind:"ecg",startMs:0,endMs:Int64(seconds*1000),
+                values:["durationSec":Double(seconds),"sampleRateHz":250],source:"samsung",quality:"measured",
+                payloadBase64:samples.base64EncodedString())
+            let data = try HealthWire.records(ecg)
+            var cursor = HealthReadCursor()
+            for pos in stride(from:0,to:data.count,by:176) {
+                let end = min(pos+176,data.count)
+                let header = Data([1,UInt8(truncatingIfNeeded:pos),UInt8(pos>>8),
+                                   UInt8(truncatingIfNeeded:data.count),UInt8(data.count>>8)])
+                XCTAssertEqual(try cursor.accept(header+data.subdata(in:pos..<end)),end==data.count)
+            }
+            deliver(cursor.buffer,expecting:.saved(ecg.id))
+            deliver(cursor.buffer,expecting:.saved(ecg.id))
+            XCTAssertEqual(try HealthPhoneSync(defaults:defaults,root:root).record(id:ecg.id),ecg)
+        }
+        deliver(Data("{}".utf8),expecting:.rejected)
+        deliver(try HealthWire.records(row),expecting:.saved(id))
+        let conflict = HealthRecord(id:id,kind:"steps",startMs:1,endMs:2,values:["steps":3],source:"wear",quality:"measured")
+        deliver(try HealthWire.records(conflict),expecting:.rejected)
+        XCTAssertTrue(sync.setEnabled(false))
+        deliver(try HealthWire.records(row),expecting:.unavailable)
+    }
+
     func testDurableDedupAndExplicitErase() throws {
         let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
         defer {try? FileManager.default.removeItem(at:dir)}
@@ -169,5 +215,85 @@ final class HealthWireTests:XCTestCase {
         s.connected(a);XCTAssertFalse(s.setEnabled(true,expectedPeerId:b.uuidString));XCTAssertTrue(s.setEnabled(true,expectedPeerId:a.uuidString))
         s.connected(b);XCTAssertFalse(s.allowed(b));XCTAssertFalse(s.allowed(a))
         s.connected(a);XCTAssertTrue(s.allowed(a));s.setEnabled(false);XCTAssertFalse(s.allowed(a))
+    }
+
+    func testDeletingOneReadingIsDurableIdempotentAndBlocksReplay() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:name))
+        defer { defaults.removePersistentDomain(forName:name) }
+        let peer = UUID()
+        func deliver(_ record: HealthRecord, to sync: HealthPhoneSync) throws {
+            let done = expectation(description:"delivery")
+            sync.receive(try HealthWire.records(record), from:peer) { result in
+                XCTAssertEqual(result,.saved(record.id)); done.fulfill()
+            }
+            wait(for:[done], timeout:5)
+        }
+        let other = HealthRecord(id: UUID().uuidString.lowercased(), kind:"steps", startMs:3, endMs:4,
+                                 values:["steps":5], source:"wear", quality:"measured")
+        let s = HealthPhoneSync(defaults:defaults,root:root)
+        s.connected(peer); XCTAssertTrue(s.setEnabled(true,expectedPeerId:peer.uuidString))
+        try deliver(row,to:s); try deliver(other,to:s)
+        XCTAssertEqual(try s.summaries().count,2)
+        XCTAssertThrowsError(try s.deleteRecord(id:"../other"))
+        try s.deleteRecord(id:id); try s.deleteRecord(id:id)
+        XCTAssertEqual(try s.summaries(),[other])
+        let restarted = HealthPhoneSync(defaults:defaults,root:root)
+        restarted.connected(peer)
+        try deliver(row,to:restarted)
+        XCTAssertNil(try restarted.record(id:id))
+        XCTAssertEqual(try restarted.records(),[other])
+        try restarted.erase()
+        XCTAssertTrue(restarted.setEnabled(true,expectedPeerId:peer.uuidString))
+        try deliver(row,to:restarted)
+        XCTAssertEqual(try restarted.record(id:id),row)
+    }
+
+    func testSavedSettingsAreSamsungDefaultsThenRoundTripOffline() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let name = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName:name))
+        defer { defaults.removePersistentDomain(forName:name) }
+        let s = HealthPhoneSync(defaults:defaults,root:root)
+        let d = s.loadSavedSettingsProposal()
+        XCTAssertEqual(d.hr,"EVERY_10_MIN_STILL"); XCTAssertEqual(d.stress,"MANUAL_ONLY")
+        XCTAssertEqual([d.sleep,d.oxygen,d.temperature,d.start,d.end,d.high,d.low],[1,1,1,-1,-1,0,0])
+        var edited = d; edited.hr = "MANUAL_ONLY"; edited.sleep = 0
+        s.saveSettingsProposal(edited)
+        XCTAssertEqual(HealthPhoneSync(defaults:defaults,root:root).loadSavedSettingsProposal(), edited)
+        XCTAssertFalse(s.isEnabled)
+    }
+
+    func testReceiveDoesNotHoldSessionStateWhileStagingAndRevocationPreventsPublication() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let name = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName:name))
+        defer { defaults.removePersistentDomain(forName:name) }
+        let staged = expectation(description:"staged but not published")
+        let unblock = DispatchSemaphore(value:0)
+        let sync = HealthPhoneSync(defaults:defaults,root:root) {
+            staged.fulfill()
+            XCTAssertEqual(unblock.wait(timeout:.now()+5),.success)
+        }
+        let peer = UUID()
+        sync.connected(peer); XCTAssertTrue(sync.setEnabled(true,expectedPeerId:peer.uuidString))
+        let delivered = expectation(description:"no stale ACK")
+        sync.receive(try HealthWire.records(row),from:peer) {
+            XCTAssertEqual($0,.unavailable); delivered.fulfill()
+        }
+        wait(for:[staged],timeout:5)
+        let responsive = expectation(description:"session reads and revocation finish with slow storage")
+        DispatchQueue.global().async {
+            XCTAssertEqual(sync.candidatePeerId,peer.uuidString)
+            XCTAssertTrue(sync.canSync); XCTAssertFalse(sync.isSyncing); XCTAssertNil(sync.lastSync)
+            XCTAssertTrue(sync.setEnabled(false))
+            responsive.fulfill()
+        }
+        wait(for:[responsive],timeout:2)
+        unblock.signal()
+        wait(for:[delivered],timeout:5)
+        XCTAssertNil(try sync.record(id:id)); XCTAssertTrue(try sync.records().isEmpty)
     }
 }

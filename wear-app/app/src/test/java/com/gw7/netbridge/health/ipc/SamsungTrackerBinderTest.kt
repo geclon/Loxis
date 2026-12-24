@@ -144,9 +144,10 @@ class SamsungTrackerBinderTest {
             assertEquals(mapOf("celsius" to 32.5,"ambientCelsius" to 21.0),
                 SamsungMeasurements.terminal(point(tracker,32.5f,21f,0,99)))
         }
-        val body = point(HealthTrackers.BIA_ON_DEMAND,0,24f,15f,40f,35f,22f,1500f,76f,50f,100f,450f,-10f)
+        val body = point(HealthTrackers.BIA_ON_DEMAND,0,24f,15f,40f,35f,22f,1500f,76f,50f,100f,450f,6.5f)
         assertEquals(100f,body.values[9].floatValue!!,0f)
         assertEquals(450.0,SamsungMeasurements.terminal(body)!!.getValue("impedanceOhm"),0.0)
+        assertEquals(6.5,SamsungMeasurements.terminal(body)!!.getValue("impedanceDegrees"),0.0)
         val mf = point(HealthTrackers.MFBIA_ON_DEMAND,100f,1f,200f,2f,300f,3f,400f,4f,0,100f)
         assertEquals(100f,mf.values[9].floatValue!!,0f)
         assertEquals(4.0,SamsungMeasurements.terminal(mf)!!.getValue("impedance250KDegrees"),0.0)

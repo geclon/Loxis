@@ -62,7 +62,7 @@ internal class HeartMonitor(private val context: Context, private val store: Hea
     private val alerts = RestAlert(settings)
 
     suspend fun stillWindow() {
-        if (!stillWrist(context) || powerPaused(context)) return
+        if (HealthBackground.manual.value || !stillWrist(context) || HealthBackground.manual.value || powerPaused(context)) return
         val stress = settings.stressMode == StressMode.CONTINUOUS
         withTimeoutOrNull(if (stress) 75_000 else 20_000) { collectHeart(single = true) }
     }
@@ -97,7 +97,9 @@ internal class HeartMonitor(private val context: Context, private val store: Hea
         var window = started
         var last = -1L
         var nextPowerCheck = started
-        client.batches(type).takeWhile { batch ->
+        if (HealthBackground.manual.value) return
+        client.batchesResolved(caps, type).takeWhile { batch ->
+            if (HealthBackground.manual.value) return@takeWhile false
             val now = System.currentTimeMillis()
             if (now >= nextPowerCheck) {
                 if (powerPaused(context) || !HealthPermissions.backgroundAllowedFor(context,type,batch.source)) return@takeWhile false

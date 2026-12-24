@@ -158,7 +158,7 @@ internal class WatchBatteryServer(private val context: Context) {
         ) = dispatch {
             if (characteristic.uuid == HealthGatt.mailbox) {
                 val data = if (bonded(device) && characteristic.service?.uuid == HealthGatt.serviceId)
-                    runCatching { HealthWatchSync.read(context,device.address,healthMtus[device] ?: 23) }.getOrNull() else null
+                    runCatching { HealthWatchSync.read(context,device.address,healthMtus[device],offset) }.getOrNull() else null
                 respondRead(device,requestId,offset,data)
                 return@dispatch
             }

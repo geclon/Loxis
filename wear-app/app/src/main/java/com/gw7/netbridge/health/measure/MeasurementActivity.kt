@@ -9,15 +9,24 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material.MaterialTheme
@@ -37,6 +46,10 @@ import kotlinx.coroutines.*
 class MeasurementActivity : ComponentActivity() {
     companion object {
         const val EXTRA_REMOTE_MEASURE = "loxis.extra.REMOTE_MEASURE"
+
+        @Volatile private var cachedConsent: Boolean? = null // Rendering hint only; never authorizes a measurement.
+        /** Last successful sensor probe. Reusing it makes a reopened screen render Start instantly. */
+        @Volatile private var cachedCaps: com.gw7.netbridge.health.ipc.HealthCapabilities? = null
     }
 
     private val client by lazy { HealthPlatformClient(this) }
@@ -44,9 +57,22 @@ class MeasurementActivity : ComponentActivity() {
     private var active: Job? = null
     private var progress by mutableStateOf<Progress?>(null)
     private var message by mutableStateOf<String?>(null)
+    private var choice by mutableStateOf<Measure?>(null)
     private var resumed by mutableStateOf(false)
+    private var locked by mutableStateOf(true)
+    private val keyguard get() = getSystemService(android.app.KeyguardManager::class.java)
+    private fun refreshLock() {
+        locked = keyguard.isDeviceLocked
+        if (locked) stop()
+    }
+    private val lockEvents = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, intent: android.content.Intent) {
+            if (intent.action == android.content.Intent.ACTION_SCREEN_OFF) { locked = true; stop() }
+            else refreshLock()
+        }
+    }
     private var permissionRefresh by mutableStateOf(0)
-    private var remoteLaunchKey by mutableStateOf<String?>(null)
+    private var remoteLaunchKey: String? = null
     private val request = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         permissionRefresh++
         message = if (result.isNotEmpty() && result.values.all { it }) "Permission granted. Tap Start when ready."
@@ -55,10 +81,15 @@ class MeasurementActivity : ComponentActivity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        refreshLock()
+        registerReceiver(lockEvents, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF).apply {
+            addAction(android.content.Intent.ACTION_USER_PRESENT)
+        })
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         remoteLaunchKey = intent?.getStringExtra(EXTRA_REMOTE_MEASURE)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        applyRemoteLaunch()
         setContent { NetBridgeWearTheme { Screen() } }
     }
 
@@ -66,9 +97,26 @@ class MeasurementActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         remoteLaunchKey = intent.getStringExtra(EXTRA_REMOTE_MEASURE)
+        applyRemoteLaunch()
     }
 
-    override fun onResume() { super.onResume(); resumed = true; permissionRefresh++ }
+    /** A remote request selects its measurement before the first frame and consumes the pending ask. */
+    private fun applyRemoteLaunch() {
+        val key = remoteLaunchKey ?: return
+        remoteLaunchKey = null
+        val target = Measure.entries.firstOrNull { it.key == key } ?: return
+        choice = target
+        message = null
+        val pending = HealthWatchSync.pending.value
+        if (pending != null && pending.measurement == key) HealthWatchSync.take(pending.id)
+    }
+
+    override fun onDestroy() { unregisterReceiver(lockEvents); super.onDestroy() }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) refreshLock()
+    }
+    override fun onResume() { super.onResume(); refreshLock(); resumed = true; permissionRefresh++ }
     override fun onPause() {
         resumed = false
         stop()
@@ -88,30 +136,44 @@ class MeasurementActivity : ComponentActivity() {
         return null
     }
 
+    /** Concise picker subtitle: guide summary with duration/status fallbacks. */
+    private fun Measure.pickerDetail(caps: com.gw7.netbridge.health.ipc.HealthCapabilities?): String {
+        val subtitle = measureGuide(key).subtitle
+        if (this == Measure.BREATHING) return subtitle.ifBlank { "1, 3 or 5 min" }
+        if (caps == null) return "Checking watch"
+        return when {
+            resolve(caps) == null -> "Unavailable"
+            this == Measure.RUN -> "Run at least 5 min"
+            else -> subtitle.ifBlank { "$seconds s" }
+        }
+    }
+
     @Composable private fun Screen() {
+        if (locked) {
+            WatchPage {
+                item { WatchHeading("Unlock watch to review", pageTitle = true) }
+                item { WatchAction("Unlock", primary = true) {
+                    keyguard.requestDismissKeyguard(this@MeasurementActivity, object : android.app.KeyguardManager.KeyguardDismissCallback() {
+                        override fun onDismissSucceeded() = refreshLock()
+                    })
+                } }
+            }
+            return
+        }
         val scope = rememberCoroutineScope()
-        var choice by remember { mutableStateOf<Measure?>(null) }
         var minutes by remember { mutableIntStateOf(1) }
-        var caps by remember { mutableStateOf<com.gw7.netbridge.health.ipc.HealthCapabilities?>(null) }
-        var consent by remember { mutableStateOf(false) }
+        // Seeded from the last probe so reopening renders instantly; the refresh stays async.
+        var caps by remember { mutableStateOf(cachedCaps) }
+        var consent by remember { mutableStateOf(cachedConsent == true) }
         val revision by HealthBackground.consentRevision.collectAsState()
         val remote by HealthWatchSync.pending.collectAsState()
         LaunchedEffect(revision, resumed) {
             if (!resumed) return@LaunchedEffect
             consent = try { store.settings().enabled } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+            cachedConsent = consent
             if (!consent) { stop(); message = "Enable health collection on this watch first." }
-            caps = try { client.capabilities() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-        }
-        LaunchedEffect(remoteLaunchKey) {
-            val key = remoteLaunchKey ?: return@LaunchedEffect
-            val target = Measure.entries.firstOrNull { it.key == key }
-            remoteLaunchKey = null
-            if (target != null) {
-                choice = target
-                message = null
-                val pending = HealthWatchSync.pending.value
-                if (pending != null && pending.measurement == key) HealthWatchSync.take(pending.id)
-            }
+            val fresh = try { client.capabilities() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            if (fresh != null) { cachedCaps = fresh; caps = fresh }
         }
         var profile by remember { mutableStateOf<com.gw7.netbridge.health.sync.HealthUserProfile?>(null) }
         var editing by remember { mutableStateOf(false) }
@@ -127,22 +189,29 @@ class MeasurementActivity : ComponentActivity() {
             val body = selected == Measure.BODY || selected == Measure.MFBIA
             if (active?.isCompleted != false && resumed && consent) {
                 message = null
-                progress = Progress("Starting", if (selected == Measure.BREATHING) minutes * 60 else selected.seconds, 0f)
+                val warm = selected in setOf(Measure.HEART, Measure.VARIABILITY, Measure.STRESS)
+                val route = caps
+                val resolved = route?.let(selected::resolve)
+                progress = Progress(if (warm) "Warming up sensor… hold wrist still" else "Preparing measurement", if (selected == Measure.BREATHING) minutes * 60 else selected.seconds, 0f)
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 active = scope.launch {
                     try {
-                        if (!store.settings().enabled || !resumed) throw SessionIssue("Health collection is off.")
-                        if (selected != Measure.BREATHING && selected.resolve(client.capabilities()) == null) throw SessionIssue("Sensor unavailable.")
+                        if (keyguard.isDeviceLocked || !store.settings().enabled || !resumed) throw SessionIssue("Health collection is off.")
+                        if (selected != Measure.BREATHING && resolved == null) throw SessionIssue("Sensor unavailable.")
                         val trackerProfile = if (!body) null else store.profile()?.let { com.gw7.netbridge.health.ipc.TrackerUserProfile(it.heightCm.toFloat(), it.weightKg.toFloat(), if (it.sex == "female") 0 else 1, it.age) }
                         val measured = HealthBackground.manualSession(selected != Measure.BREATHING) {
-                            MeasurementSession(client, trackerProfile).run(selected, minutes) { progress = it }
+                            // The background owner may have delayed entry. Re-check opt-in
+                            // before registering; optimistic UI state is not consent.
+                            if (keyguard.isDeviceLocked || !resumed || !store.settings().enabled)
+                                throw SessionIssue("Unlock the watch and enable Health first.")
+                            MeasurementSession(client, route, resolved, trackerProfile).run(selected, minutes) { progress = it }
                         }
                         val record = if (selected == Measure.STRESS) store.stressWithBaseline(measured) else measured
                         ensureActive()
-                        if (type != null && caps?.samsungName(type) != null && client.policyBlocked()) throw HealthClientException(com.gw7.netbridge.health.ipc.HealthFailure.SDK_POLICY_ERROR, com.gw7.netbridge.health.ipc.SAMSUNG_POLICY_GUIDANCE)
-                        if (type != null && HealthPermissions.missingFor(this@MeasurementActivity, type, if (caps?.samsungName(type) != null) com.gw7.netbridge.health.ipc.SensorSource.SAMSUNG else com.gw7.netbridge.health.ipc.SensorSource.WEAR).isNotEmpty())
+                        if (resolved != null && route?.samsungName(resolved) != null && client.policyBlocked()) throw HealthClientException(com.gw7.netbridge.health.ipc.HealthFailure.SDK_POLICY_ERROR, com.gw7.netbridge.health.ipc.SAMSUNG_POLICY_GUIDANCE)
+                        if (resolved != null && HealthPermissions.missingFor(this@MeasurementActivity, resolved, if (route?.samsungName(resolved) != null) com.gw7.netbridge.health.ipc.SensorSource.SAMSUNG else com.gw7.netbridge.health.ipc.SensorSource.WEAR).isNotEmpty())
                             throw SessionIssue("Sensor permission was revoked. Nothing was saved.")
-                        if (!store.append(record)) throw SessionIssue("Not saved. Check health collection and free storage.")
+                        if (keyguard.isDeviceLocked || !resumed || !store.settings().enabled || !store.append(record)) throw SessionIssue("Not saved. Check health collection and free storage.")
                         message = when (selected) {
                             Measure.BODY -> {
                                 val fat = record.values.firstNumber("bodyFatPercent")
@@ -213,7 +282,17 @@ class MeasurementActivity : ComponentActivity() {
         fun back() { stop(); if (selected == null) finish() else { choice = null; message = null } }
         BackHandler { back() }
         key(selected, live != null, message, remote?.id) { WatchPage {
+            if (selected != null && live == null) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+                        MeasureIconBadge(selected.key, size = 44.dp)
+                    }
+                }
+            }
             item { WatchHeading(selected?.title ?: "Measure", pageTitle = true) }
+            if (selected != null && live == null) {
+                item { WatchDetail(measureGuide(selected.key).subtitle, centered = true) }
+            }
             message?.let { note -> item { WatchDetail(note, centered = true) } }
             if (selected == null) {
                 val pending = remote
@@ -240,36 +319,59 @@ class MeasurementActivity : ComponentActivity() {
                 }
                 item { WatchDetail("Choose a session. Opening a measurement does not start it.") }
                 for (option in Measure.primary) item {
-                    WatchAction(option.title, detail = when {
-                        caps == null -> "Checking watch"
-                        option != Measure.BREATHING && caps?.let(option::resolve) == null -> "Unavailable"
-                        option == Measure.BREATHING -> "1, 3 or 5 min"
-                        option == Measure.RUN -> "Run at least 5 min"
-                        else -> "${option.seconds} s"
-                    }) { choice = option; message = null }
+                    val shape = RoundedCornerShape(28.dp)
+                    Row(
+                        Modifier.fillMaxWidth().clip(shape)
+                            .background(androidx.compose.ui.graphics.Color(0xFF1A1D24))
+                            .clickable(role = Role.Button) { choice = option; message = null }
+                            .heightIn(min = 52.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MeasureIconBadge(option.key, size = 34.dp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(option.title, style = MaterialTheme.typography.button, fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colors.onSurface)
+                            Text(option.pickerDetail(caps), style = MaterialTheme.typography.caption2,
+                                color = MaterialTheme.colors.onSurfaceVariant)
+                        }
+                    }
                 }
             } else if (live != null) {
-                val accent = when (selected) {
-                    Measure.HEART, Measure.ECG -> Color(0xFFFF5C7A)
-                    Measure.OXYGEN -> Color(0xFF5ECBFF)
-                    Measure.BODY, Measure.MFBIA -> Color(0xFFB78BFF)
-                    Measure.TEMPERATURE -> Color(0xFFFFA756)
-                    else -> Color(0xFF8DE8CF)
-                }
+                val accent = measureAccent(selected.key)
                 item {
-                    val sweep by animateFloatAsState(
-                        targetValue = live.fraction.coerceIn(0f, 1f) * 360f,
-                        animationSpec = tween(250),
-                        label = "vitalsRing"
-                    )
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) {
-                            Canvas(Modifier.size(84.dp)) {
-                                val stroke = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
-                                drawArc(accent.copy(alpha = 0.2f), 0f, 360f, false, style = stroke)
-                                drawArc(accent, -90f, sweep.coerceAtLeast(12f), false, style = stroke)
+                    if (selected == Measure.BREATHING) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            BreathingPaceRing(
+                                elapsedSec = (minutes * 60 - live.remaining).coerceAtLeast(0),
+                                remainingSec = live.remaining,
+                                accent = accent
+                            )
+                        }
+                    } else {
+                        val sweep by animateFloatAsState(
+                            targetValue = live.fraction.coerceIn(0f, 1f) * 360f,
+                            animationSpec = tween(250),
+                            label = "vitalsRing"
+                        )
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(92.dp), contentAlignment = Alignment.Center) {
+                                Canvas(Modifier.size(92.dp)) {
+                                    val stroke = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
+                                    drawArc(accent.copy(alpha = 0.2f), 0f, 360f, false, style = stroke)
+                                    drawArc(accent, -90f, sweep.coerceAtLeast(12f), false, style = stroke)
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    MeasureIconBadge(selected.key, size = 22.dp)
+                                    Text(
+                                        if ((selected == Measure.BODY || selected == Measure.MFBIA) && live.fraction > 0f)
+                                            "${(live.fraction * 100).toInt()}%"
+                                        else "${live.remaining}s",
+                                        style = MaterialTheme.typography.title2, fontWeight = FontWeight.Bold, color = accent
+                                    )
+                                }
                             }
-                            Text("${live.remaining}s", style = MaterialTheme.typography.title2, fontWeight = FontWeight.Bold, color = accent)
                         }
                     }
                 }
@@ -282,22 +384,22 @@ class MeasurementActivity : ComponentActivity() {
                 } else {
                     when {
                         !consent -> item { WatchDetail("Enable health collection on this watch first.") }
+                        // Breathing needs no sensor: never wait on the capabilities probe.
+                        selected == Measure.BREATHING -> item { WatchAction("Start", primary = true, enabled = resumed) { startSession(selected) } }
                         caps == null -> item { WatchDetail("Checking this watch's sensors.") }
                         missing.isNotEmpty() -> item { WatchAction("Allow sensor access", primary = true) { request.launch(missing.toTypedArray()) } }
                         body && profile == null -> item { WatchAction("Set up body profile", primary = true) { editing = true } }
                         selected == Measure.RUN -> item { WatchAction("Start run", primary = true, enabled = resumed) {
-                            startForegroundService(android.content.Intent(this@MeasurementActivity, SweatLossService::class.java))
+                            scope.launch {
+                                if (!keyguard.isDeviceLocked && resumed && store.settings().enabled)
+                                    startForegroundService(android.content.Intent(this@MeasurementActivity, SweatLossService::class.java))
+                                else message = "Unlock the watch and enable Health first."
+                            }
                         } }
                         else -> item { WatchAction("Start", primary = true, enabled = resumed) { startSession(selected) } }
                     }
+                    item { MeasurePrepGuideCard(selected.key) }
                 }
-                item { WatchDetail(when (selected) {
-                    Measure.BODY, Measure.MFBIA -> "Touch side buttons with 2 fingers"
-                    Measure.ECG -> "Rest finger on top button"
-                    Measure.BREATHING -> "Follow breathing pace"
-                    Measure.RUN -> "Run at least 5 minutes to save a result"
-                    else -> "Hold wrist still"
-                }, centered = true) }
                 if (body && profile != null) item { WatchAction("Edit body profile") { editing = true } }
                 if (selected == Measure.BODY && caps?.let(Measure.MFBIA::resolve) != null) item { WatchAction("Multi-frequency BIA") { choice = Measure.MFBIA; message = null } }
                 if (selected == Measure.VARIABILITY) item { WatchAction("Stress check") { choice = Measure.STRESS; message = null } }
@@ -309,7 +411,11 @@ class MeasurementActivity : ComponentActivity() {
                     item { WatchAction("Finish run") { startService(android.content.Intent(this@MeasurementActivity, SweatLossService::class.java).setAction("FINISH")) } }
                     item { WatchAction("Cancel run") { stopService(android.content.Intent(this@MeasurementActivity, SweatLossService::class.java)) } }
                 }
-                if (client.policyBlocked()) item { WatchAction("Retry Samsung sensor access") { client.retryPolicy(); scope.launch { caps = runCatching { client.capabilities() }.getOrNull() } } }
+                if (client.policyBlocked()) item { WatchAction("Retry Samsung sensor access") { client.retryPolicy(); scope.launch {
+                    val fresh = runCatching { client.capabilities() }.getOrNull()
+                    if (fresh != null) cachedCaps = fresh
+                    caps = fresh ?: caps
+                } } }
             }
             item { WatchAction(if (selected == null) "Done" else "Back") { back() } }
         } }

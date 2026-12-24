@@ -71,7 +71,9 @@ class HealthWireTest {
         try {
             assertTrue(HealthWatchSync.setEnabled(c,true,"phone"))
             val main=org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-            main.idleFor(java.time.Duration.ofSeconds(3))
+            main.idleFor(java.time.Duration.ofMillis(599))
+            assertFalse(signaled)
+            main.idleFor(java.time.Duration.ofMillis(1))
             repeat(100){if(!signaled){Thread.sleep(10);main.idle()}}
             assertTrue(signaled)
             assertNull(HealthWatchSync.read(c,"other",23))
@@ -221,6 +223,109 @@ class HealthWireTest {
             assertNull(HealthWatchSync.pending.value)
         } finally {
             HealthWatchSync.setEnabled(c, false)
+            HealthWatchSync.disconnected(owner)
+        }
+    }
+
+    @Test fun streamPrioritizesVitalsResumesAfterBreathingAndDefersRejectedRows() {
+        val c = RuntimeEnvironment.getApplication()
+        val store = HealthRecordStore(c)
+        val owner = Any()
+        val now = System.currentTimeMillis()
+        val vital = row.copy(startMs=now,endMs=now)
+        fun waveform(n: Int) = vital.copy(id=java.util.UUID.randomUUID().toString(),kind="ecg",
+            payloadBase64=java.util.Base64.getEncoder().encodeToString(ByteArray(n) { it.toByte() }))
+        val short = waveform(12500)
+        val long = waveform(15000)
+        runBlocking {
+            store.configure(HealthSettings(enabled=true),now-1000)
+            for (r in listOf(short,long,vital)) assertTrue(store.append(r))
+        }
+        HealthWatchSync.connected(c,owner,"phone") {}
+        fun send(data: ByteArray) = HealthWatchSync.control(c,"phone",data)
+        fun request(kind: String): String {
+            val uid = java.util.UUID.randomUUID().toString()
+            val data = """{"measurement":"$kind","requestId":"$uid","type":"measure","v":1}""".toByteArray()
+            assertTrue(HealthWatchSync.remote(c,owner,"phone",byteArrayOf(3,0,0)+data))
+            assertTrue(send(byteArrayOf(4)+MessageDigest.getInstance("SHA-256").digest(data).copyOf(16)))
+            return uid
+        }
+        fun transfer(record: HealthRecord, interrupt: Boolean = false) {
+            val expected = HealthWire.records(record)
+            val out = java.io.ByteArrayOutputStream()
+            repeat((expected.size+175)/176) { index ->
+                val frame = HealthWatchSync.read(c,"phone",null)!!
+                assertEquals(index*176,(frame[1].toInt() and 255) or ((frame[2].toInt() and 255) shl 8))
+                out.write(frame,5,frame.size-5)
+                if (interrupt && index == 2) {
+                    assertArrayEquals(frame,HealthWatchSync.read(c,"phone",null,22))
+                    val old = request("ecg")
+                    assertTrue(send(byteArrayOf(5)))
+                    val fresh = request("breathing")
+                    assertNull(HealthWatchSync.take(old))
+                    assertEquals("breathing",HealthWatchSync.take(fresh)?.measurement)
+                    assertEquals("breathing",shadowOf(c).nextStartedActivity.getStringExtra(MeasurementActivity.EXTRA_REMOTE_MEASURE))
+                }
+            }
+            assertArrayEquals(expected,out.toByteArray())
+        }
+        fun ack(record: HealthRecord) {
+            val uuid = java.util.UUID.fromString(record.id)
+            assertTrue(send(java.nio.ByteBuffer.allocate(17).put(2).putLong(uuid.mostSignificantBits).putLong(uuid.leastSignificantBits).array()))
+        }
+        try {
+            assertTrue(HealthWatchSync.setEnabled(c,true,"phone"))
+            val rewind = byteArrayOf(3,0,185.toByte(),0)
+            assertTrue(send(rewind))
+            assertEquals(21,HealthWatchSync.read(c,"phone",23)!!.size)
+            assertTrue(send(rewind))
+            transfer(vital)
+            ack(vital)
+            transfer(short,true)
+            val late = vital.copy(id=java.util.UUID.randomUUID().toString(),kind="steps",values=mapOf("steps" to 31.0))
+            runBlocking { assertTrue(store.append(late)) }
+            assertFalse(send(byteArrayOf(6)+ByteArray(16)))
+            assertTrue(send(byteArrayOf(6)+MessageDigest.getInstance("SHA-256").digest(HealthWire.records(short)).copyOf(16)))
+            transfer(late)
+            ack(late)
+            transfer(long)
+            ack(long)
+            assertArrayEquals(byteArrayOf(0),HealthWatchSync.read(c,"phone",null))
+            assertTrue(send(rewind))
+            assertArrayEquals(byteArrayOf(0),HealthWatchSync.read(c,"phone",null))
+            assertEquals(listOf(short),runBlocking { store.pending(16) })
+        } finally {
+            HealthWatchSync.setEnabled(c,false)
+            HealthWatchSync.disconnected(owner)
+            HealthRecordStore.closeForTest(c)
+        }
+    }
+
+    @Test fun authenticatedWorkerRequestIsNotPresentedAfterDisconnect() {
+        val app = RuntimeEnvironment.getApplication()
+        val owner = Any()
+        HealthWatchSync.setEnabled(app, false)
+        HealthWatchSync.connected(app, owner, "phone") {}
+        try {
+            assertTrue(HealthWatchSync.setEnabled(app, true, "phone"))
+            val d = """{"measurement":"heartRate","requestId":"$id","type":"measure","v":1}""".toByteArray()
+            val confirm = byteArrayOf(4) + MessageDigest.getInstance("SHA-256").digest(d).copyOf(16)
+            assertTrue(HealthWatchSync.control(app, "phone", byteArrayOf(5)))
+            assertTrue(HealthWatchSync.remote(app, owner, "phone", byteArrayOf(3,0,0) + d))
+            assertFalse(HealthWatchSync.control(app, "phone", ByteArray(17){4}))
+            assertNull(HealthWatchSync.pending.value)
+            val ack = java.util.concurrent.FutureTask<Boolean> { HealthWatchSync.control(app, "phone", confirm) }
+            Thread(ack).start()
+            assertTrue(ack.get(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(id, HealthWatchSync.pending.value?.id)
+            HealthWatchSync.disconnected(owner)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertNull(HealthWatchSync.pending.value)
+            assertNull(shadowOf(app).nextStartedActivity)
+            assertTrue(shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications
+                .none { it.channelId == "loxis_health_remote" })
+        } finally {
+            HealthWatchSync.setEnabled(app, false)
             HealthWatchSync.disconnected(owner)
         }
     }

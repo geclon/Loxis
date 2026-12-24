@@ -21,6 +21,19 @@ class HealthModesTest {
         assertTrue(shared.continuous)
         assertFalse(shared.checkStill)
     }
+    @Test fun samsungPresetIsOnlyAppliedAfterExplicitEnable() {
+        val off = HealthSettings()
+        assertFalse(off.enabled || off.overnight || off.passive)
+        val preset = HealthSettings.samsungDefaults()
+        assertTrue(preset.enabled && preset.passive && preset.overnight)
+        assertNull(preset.scheduleStartHour); assertNull(preset.scheduleEndHour)
+        assertTrue(preset.sleepSpo2 && preset.sleepSkinTemp)
+        assertFalse(preset.highAlert || preset.lowAlert || preset.rawPpg)
+        assertEquals(120, preset.highBpm); assertEquals(40, preset.lowBpm)
+        assertEquals(HeartRateMode.EVERY_10_MIN_STILL, preset.heartRateMode)
+        assertEquals(StressMode.MANUAL_ONLY, preset.stressMode)
+    }
+
     @Test fun batteryBoundary() {
         assertTrue(powerPaused(true,90))
         assertTrue(powerPaused(false,15))

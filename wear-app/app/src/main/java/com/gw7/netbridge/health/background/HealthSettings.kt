@@ -50,8 +50,11 @@ data class HealthSettings(
         .put("sleepSpo2",sleepSpo2).put("sleepTemp",sleepSkinTemp)
         .put("highAlert",highAlert).put("lowAlert",lowAlert).put("highBpm",highBpm).put("lowBpm",lowBpm)
 
-    internal companion object {
-        fun fromJson(j: JSONObject): HealthSettings {
+    companion object {
+        /** Applied only when the wearer chooses Enable Health, never during migration. */
+        fun samsungDefaults() = HealthSettings(enabled = true, passive = true, overnight = true)
+
+        internal fun fromJson(j: JSONObject): HealthSettings {
             val activity = j.getBoolean("passive")
             val night = j.getBoolean("night")
             // Previously passive HR was optional. Never opt local-only users into background sensors.

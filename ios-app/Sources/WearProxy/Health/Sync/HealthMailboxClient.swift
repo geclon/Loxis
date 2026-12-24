@@ -22,13 +22,64 @@ final class HealthMailboxClient {
     private weak var watch:CBPeripheral?
     // After a lost callback, don't mistake an old ATT completion for a newer request.
     private weak var stalled:CBPeripheral?
-    private var timeout:DispatchWorkItem?
-    private func arm() {
-        timeout?.cancel();let expected=token
-        let t=DispatchWorkItem{[weak self] in guard let self,self.token==expected,self.phase != .idle else {return};self.stalled=self.watch;self.fail("Health sync timed out. Reconnect the watch and try again.")}
-        timeout=t;manager?.bleQueue.asyncAfter(deadline:.now()+30,execute:t)
+    private enum Callback { case services, characteristics, read, write }
+    private var outstanding: Callback?
+    private var late: Callback?
+    private var timeout: DispatchWorkItem?
+    private func arm(_ callback: Callback?) {
+        outstanding = callback
+        timeout?.cancel()
+        let expected = UUID()
+        token = expected
+        let task = DispatchWorkItem { [weak self] in
+            guard let self, self.token == expected, self.phase != .idle else { return }
+            self.fail("Health sync timed out. Reconnect the watch and try again.")
+        }
+        timeout = task
+        manager?.bleQueue.asyncAfter(deadline: .now()+30, execute: task)
+    }
+    private func quarantineOutstanding() {
+        guard let outstanding else { return }
+        stalled = watch
+        late = outstanding
+    }
+    // A late response from a prior Feature session drains its own operation.
+    // Disk work has no ATT callback and cannot stall a new session.
+    private func consume(_ callback: Callback, _ p: CBPeripheral, _ characteristic: CBCharacteristic? = nil) -> Bool {
+        if p === stalled, late == callback {
+            stalled = nil
+            late = nil
+            return false
+        }
+        // A service invalidation can be followed by a late completion for an
+        // obsolete characteristic on the same still-connected peripheral.
+        guard watch === p, outstanding == callback, characteristic == nil || characteristic === ch else { return false }
+        outstanding = nil
+        return true
     }
     private var ch:CBCharacteristic?
+    // Successful protected ATT writes are evidence only for this exact live
+    // peripheral and consent epoch. Never cache a permission across reconnects.
+    private var verifiedSession: (peer: UUID, auth: UUID)?
+    private weak var verifiedWatch: CBPeripheral?
+    private weak var verifiedCharacteristic: CBCharacteristic?
+    private var saveID: UUID?
+
+    private func forgetVerification() {
+        verifiedSession = nil
+        verifiedWatch = nil
+        verifiedCharacteristic = nil
+    }
+
+    private func verifiedMailbox(for p: CBPeripheral) -> CBCharacteristic? {
+        guard let verifiedSession, verifiedWatch === p, verifiedSession.peer == p.identifier,
+              verifiedSession.auth == HealthPhoneSync.shared.authorizationToken(p.identifier),
+              let c = verifiedCharacteristic, p !== stalled, valid(p),
+              p.services?.contains(where: { service in
+                  service.uuid == Self.service && service.characteristics?.contains(where: { $0 === c }) == true
+              }) == true else { return nil }
+        return c
+    }
     private enum Phase {case idle,confirming,discoveringService,discovering,rewinding,reading,advancing,saving,acknowledging}
     private var phase=Phase.idle, token=UUID(), cursor=HealthReadCursor()
     private var authorization:UUID?
@@ -37,34 +88,86 @@ final class HealthMailboxClient {
     private var completions: [(Bool) -> Void] = []
     private var confirmation:(Data,(Bool)->Void)?
     private var queuedProof: (Data, (Bool) -> Void)?
-    // A background pull can yield between ATT operations. The next pull rewinds the
-    // unacknowledged record. Never interrupt a durable save or an in-flight write.
-    private func yieldToCommand(_ p: CBPeripheral) -> Bool {
-        guard let pending = queuedProof else { return false }
-        queuedProof = nil
-        confirmation = pending
-        guard valid(p) else { clear(); return true }
-        resolve(p, completed: true)
-        return true
+    private enum Next { case rewind, read, advance, receipt(Data), waitForSave, empty }
+    private var resume: Next = .rewind
+    private var streaming = true
+    private var skipped = false
+
+    // Serialize the encrypted proof with ATT operations. Keep the exact next
+    // operation and cursor across both preflight and confirmation.
+    private func perform(_ next: Next, _ p: CBPeripheral, _ c: CBCharacteristic) {
+        guard valid(p) else { clear(); return }
+        if let pending = queuedProof {
+            queuedProof = nil
+            confirmation = pending
+        }
+        if let (proof, _) = confirmation {
+            resume = next
+            phase = .confirming
+            arm(.write)
+            p.writeValue(proof, for:c, type:.withResponse)
+            return
+        }
+        switch next {
+        case .rewind:
+            cursor = HealthReadCursor()
+            let capacity = streaming ? p.maximumWriteValueLength(for:.withoutResponse) : nil
+            let request = HealthReadCursor.rewind(raw: HealthPhoneSync.shared.rawExportEnabled, writeCapacity: capacity)
+            phase = .rewinding
+            arm(.write)
+            p.writeValue(request, for:c, type:.withResponse)
+        case .read:
+            phase = .reading
+            arm(.read)
+            p.readValue(for:c)
+        case .advance:
+            phase = .advancing
+            arm(.write)
+            p.writeValue(cursor.next, for:c, type:.withResponse)
+        case .receipt(let data):
+            phase = .acknowledging
+            arm(.write)
+            p.writeValue(data, for:c, type:.withResponse)
+        case .waitForSave:
+            phase = .saving
+            arm(nil)
+        case .empty:
+            if repeatPull {
+                repeatPull = false
+                perform(.rewind,p,c)
+            } else {
+                finish(success: !skipped)
+            }
+        }
     }
-    func authorize(_ id:UUID,done:@escaping(Bool)->Void){writeProof(Data([5]),for:id,done:done)}
+    // Called on bleQueue. This elides only the redundant preflight. confirm()
+    // still writes the payload digest over the protected ATT mailbox every time.
+    func authorize(_ id: UUID, done: @escaping (Bool) -> Void) {
+        if let p = manager?.connector.watchPeripheral, p.identifier == id, verifiedMailbox(for: p) != nil {
+            done(true)
+            return
+        }
+        writeProof(Data([5]), for: id, done: done)
+    }
     func confirm(_ data:Data,for id:UUID,done:@escaping(Bool)->Void){
         writeProof(Data([4])+Data(SHA256.hash(data:data).prefix(16)),for:id,done:done)
     }
     private func writeProof(_ proof:Data,for id:UUID,done:@escaping(Bool)->Void){
-        if phase != .idle, confirmation == nil, queuedProof == nil, let watch,
-           watch.identifier == id, valid(watch) {
-            queuedProof = (proof,done)
-            return
-        }
-        guard phase == .idle else {
-            HealthPhoneSync.shared.report("Health records are transferring. Retry after sync finishes.")
-            done(false)
-            return
-        }
         guard let p = manager?.connector.watchPeripheral, p !== stalled, p.identifier == id, valid(p) else {
             HealthPhoneSync.shared.report("Watch disconnected or session expired. Reconnect the paired watch.")
             done(false)
+            return
+        }
+        if phase != .idle {
+            guard watch === p, confirmation == nil, queuedProof == nil else {
+                HealthPhoneSync.shared.report("Another watch command is pending. Try again in a moment.")
+                done(false)
+                return
+            }
+            queuedProof = (proof,done)
+            // Disk I/O isn't an outstanding ATT operation. Use that idle interval
+            // for the proof; the durable receipt remains ordered after the save.
+            if phase == .saving, let c = ch { perform(.waitForSave,p,c) }
             return
         }
         confirmation = (proof,done)
@@ -78,7 +181,8 @@ final class HealthMailboxClient {
         watch = p
         authorization = HealthPhoneSync.shared.authorizationToken(p.identifier)
         guard authorization != nil else { fail("Health sync is off on the iPhone."); return }
-        resolve(p, completed: false)
+        if let c = verifiedMailbox(for: p) { start(p,c) }
+        else { forgetVerification(); resolve(p, completed: false) }
     }
     private func resolve(_ p: CBPeripheral, completed: Bool) {
         let service = p.services?.first { $0.uuid == Self.service }
@@ -86,12 +190,12 @@ final class HealthMailboxClient {
         switch HealthDiscovery.next(service: service != nil, characteristic: mailbox != nil, completed: completed) {
         case .service:
             phase = .discoveringService
-            arm()
+            arm(.services)
             p.discoverServices([Self.service])
         case .characteristic:
             guard let service else { clear(); return }
             phase = .discovering
-            arm()
+            arm(.characteristics)
             p.discoverCharacteristics([Self.mailbox], for: service)
         case .ready:
             guard let mailbox else { clear(); return }
@@ -101,7 +205,7 @@ final class HealthMailboxClient {
         }
     }
     func discoveredServices(_ p: CBPeripheral, _ error: Swift.Error?) {
-        guard phase == .discoveringService, watch === p else { return }
+        guard consume(.services,p), phase == .discoveringService else { return }
         guard valid(p), error == nil else { fail("Watch Health service discovery failed. Reconnect the watch."); return }
         resolve(p, completed: true)
     }
@@ -111,7 +215,11 @@ final class HealthMailboxClient {
               m.featureChannel.activeFileControlRoute(generation:m.sessionGeneration)?.peer==w.identifier else {return false}
         return true
     }
-    func clear() { finish(success: false) }
+    func clear() {
+        quarantineOutstanding()
+        forgetVerification()
+        finish(success: false)
+    }
 
     private func finish(success: Bool) {
         let callbacks = completions
@@ -120,9 +228,14 @@ final class HealthMailboxClient {
             HealthPhoneSync.shared.pullFinished(authorization, success: success)
         }
         pulling = false
+        saveID = nil
         repeatPull = false
         timeout?.cancel()
         timeout = nil
+        outstanding = nil
+        resume = .rewind
+        streaming = true
+        skipped = false
         let done = confirmation?.1
         let queued = queuedProof?.1
         confirmation = nil
@@ -137,8 +250,12 @@ final class HealthMailboxClient {
         queued?(false)
         callbacks.forEach { $0(success) }
     }
-    func disconnect(_ p:CBPeripheral){if p===stalled {stalled=nil};if p===watch {clear()}}
-    func sessionEnded(){if phase != .idle {stalled=watch};clear()}
+    func disconnect(_ p: CBPeripheral) {
+        if p === verifiedWatch { forgetVerification() }
+        if p === watch { clear() }
+        if p === stalled { stalled = nil; late = nil }
+    }
+    func sessionEnded() { clear() }
     // Only called on bleQueue. Join an active pull, or wait for the current
     // command proof to finish before touching its characteristic.
     func start(_ id: UUID, completion: ((Bool) -> Void)? = nil) -> Bool {
@@ -149,7 +266,7 @@ final class HealthMailboxClient {
         if !pulling {
             pulling = true
             HealthPhoneSync.shared.pullStarted(consent)
-        } else if phase == .reading {
+        } else if phase == .reading || phase == .confirming {
             // A new commit can race an outstanding empty read.
             repeatPull = true
         }
@@ -157,19 +274,25 @@ final class HealthMailboxClient {
         return true
     }
     func discovered(_ p:CBPeripheral,_ s:CBService,_ error:Swift.Error?) {
-        guard phase == .discovering,watch===p,s.uuid==Self.service else {return}
+        guard s.uuid == Self.service, consume(.characteristics,p), phase == .discovering else {return}
         guard valid(p),error==nil,let c=s.characteristics?.first(where:{$0.uuid==Self.mailbox}) else {fail("Watch Health mailbox unavailable. Reconnect the watch.");return}
         start(p,c)
     }
     private func start(_ p:CBPeripheral,_ c:CBCharacteristic){
         guard c.properties.contains(.read),c.properties.contains(.write),p.maximumWriteValueLength(for:.withResponse)>=17 else {clear();return}
-        ch=c;cursor=HealthReadCursor();arm()
-        if let (proof,_) = confirmation {phase = .confirming;p.writeValue(proof,for:c,type:.withResponse);return}
-        if yieldToCommand(p) { return }
-        phase = .rewinding;p.writeValue(Data([3,HealthPhoneSync.shared.rawExportEnabled ? 1:0]),for:c,type:.withResponse)
+        ch = c
+        perform(.rewind,p,c)
     }
     func written(_ p:CBPeripheral,_ c:CBCharacteristic,_ e:Swift.Error?) {
-        guard p===watch,c===ch else {return}
+        guard consume(.write,p,c) else { return }
+        guard valid(p), let authorization else { clear(); return }
+        if e == nil {
+            verifiedSession = (p.identifier, authorization)
+            verifiedWatch = p
+            verifiedCharacteristic = c
+        } else {
+            forgetVerification()
+        }
         if phase == .confirming {
             if let error = e as NSError? {
                 if error.domain == CBATTErrorDomain && error.code == CBATTError.Code.insufficientAuthorization.rawValue {
@@ -184,48 +307,70 @@ final class HealthMailboxClient {
             let done = confirmation?.1
             confirmation = nil
             let ok = valid(p)
-            if ok && pulling {
-                // A command may have interrupted a partial record. Rewind the
-                // unacknowledged queue before accepting more data.
-                start(p, c)
-            } else {
-                clear()
-            }
+            if ok && pulling { perform(resume,p,c) }
+            else if ok { finish(success: true) }
+            else { clear() }
             done?(ok)
             return
         }
-        guard e==nil,valid(p),phase == .rewinding || phase == .advancing || phase == .acknowledging else {clear();return}
-        if yieldToCommand(p) { return }
-        phase = .reading;arm();p.readValue(for:c)
+        guard valid(p) else { clear(); return }
+        if phase == .rewinding, streaming, let error = e as NSError?,
+           error.domain == CBATTErrorDomain, error.code == CBATTError.Code.unlikelyError.rawValue {
+            // A v1 watch rejects the four-byte rewind. Retry once in explicit-offset mode.
+            streaming = false
+            perform(.rewind,p,c)
+            return
+        }
+        guard e == nil else { fail("Watch transfer interrupted. Retry sync."); return }
+        perform(.read,p,c)
     }
+
     func read(_ p:CBPeripheral,_ c:CBCharacteristic,_ e:Swift.Error?) {
-        guard p===watch,c===ch else {return}
-        guard e==nil,valid(p),phase == .reading,let v=c.value else {clear();return}
-        if yieldToCommand(p) { return }
-        if v == Data([0]) {
-            if repeatPull {
-                repeatPull = false
-                start(p, c)
-            } else {
-                finish(success: true)
-            }
+        guard consume(.read,p,c), phase == .reading else { return }
+        guard e == nil, valid(p), let frame = c.value else { clear(); return }
+        if frame == Data([0]) {
+            guard cursor.buffer.isEmpty else { fail("Incomplete health record. Retry sync."); return }
+            perform(.empty,p,c)
             return
         }
         repeatPull = false
-        guard let complete=try? cursor.accept(v) else {clear();return}
+        guard let complete = try? cursor.accept(frame) else { fail("Invalid health transfer. Retry sync."); return }
         if !complete {
-            phase = .advancing;arm()
-            p.writeValue(cursor.next,for:c,type:.withResponse);return
+            perform(streaming ? .read : .advance,p,c)
+            return
         }
-        phase = .saving;arm();let t=token
+        phase = .saving
+        arm(nil)
+        let t = UUID()
+        saveID = t
         guard let queue = manager?.bleQueue else { clear(); return }
-        HealthPhoneSync.shared.persist(cursor.buffer,from:p.identifier){ [weak self,weak p,weak c] id in
+        HealthPhoneSync.shared.receive(cursor.buffer,from:p.identifier) { [weak self,weak p,weak c] result in
             queue.async(execute: DispatchWorkItem { [weak self,weak p,weak c] in
-                guard let self,let p,let c,self.token==t,self.watch===p,self.ch===c else {return}
-                guard let id,let u=UUID(uuidString:id),self.valid(p) else {self.clear();return}
-                var bytes=u.uuid
-                self.phase = .acknowledging;self.arm();self.cursor=HealthReadCursor()
-                p.writeValue(Data([2])+withUnsafeBytes(of:&bytes){Data($0)},for:c,type:.withResponse)
+                guard let self, let p, let c, self.saveID == t, self.watch === p, self.ch === c else { return }
+                self.saveID = nil
+                guard self.valid(p) else { self.clear(); return }
+                let receipt: Data
+                switch result {
+                case .saved(let id):
+                    guard let u = UUID(uuidString:id) else { self.clear(); return }
+                    var bytes = u.uuid
+                    receipt = Data([2]) + withUnsafeBytes(of:&bytes) { Data($0) }
+                case .rejected:
+                    HealthPhoneSync.shared.report("A rejected record was left on the watch.")
+                    guard self.streaming else { self.clear(); return }
+                    self.skipped = true
+                    receipt = Data([6]) + Data(SHA256.hash(data:self.cursor.buffer).prefix(16))
+                case .unavailable:
+                    self.fail("Could not save health data. Unlock iPhone and check available storage.")
+                    return
+                }
+                self.cursor = HealthReadCursor()
+                if self.phase == .confirming {
+                    // Proof won the race. Its write callback will send this receipt.
+                    self.resume = .receipt(receipt)
+                } else {
+                    self.perform(.receipt(receipt),p,c)
+                }
             })
         }
     }

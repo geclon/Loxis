@@ -73,7 +73,7 @@ class OvernightService : Service() {
                                         if (asleep) monitor()
                                         else if (config.continuous) HeartMonitor(this@OvernightService,store,config).continuous()
                                     }
-                                    stopSelf()
+                                    if (!HealthBackground.manual.value) stopSelf()
                                 }
                             }
                     }
@@ -89,7 +89,7 @@ class OvernightService : Service() {
         val store=HealthRecordStore(this)
         val start=SystemClock.elapsedRealtime()
         val client=HealthPlatformClient(this)
-        while(currentCoroutineContext().isActive && SystemClock.elapsedRealtime()-start < 12*60*60_000L) {
+        while(currentCoroutineContext().isActive && !HealthBackground.manual.value && SystemClock.elapsedRealtime()-start < 12*60*60_000L) {
             val config=store.settings()
             if(!HealthBackground.shouldRun(this,config,store,System.currentTimeMillis())) return
             val cycle=DutyCycle(120_000L,780_000L)
@@ -124,7 +124,8 @@ class OvernightService : Service() {
                 coroutineScope {
                     var lastSamsungBeat = 0L
                     val jobs = available.map { tracker -> launch {
-                        client.batches(tracker).collect { batch ->
+                        if (HealthBackground.manual.value) return@launch
+                        client.batchesResolved(capabilities,tracker).takeWhile { !HealthBackground.manual.value }.collect { batch ->
                             if (!com.gw7.netbridge.health.ipc.HealthPermissions.backgroundAllowedFor(this@OvernightService,tracker,batch.source)) throw com.gw7.netbridge.health.ipc.HealthClientException(com.gw7.netbridge.health.ipc.HealthFailure.PERMISSION_DENIED,"Background sensor permission revoked")
                             val chunks = mutableListOf<com.gw7.netbridge.health.sync.HealthRecord>()
                             synchronized(windows) {
@@ -150,14 +151,15 @@ class OvernightService : Service() {
                     } }
                     try {
                         if (available.isNotEmpty()) delay(duration)
-                        withTimeoutOrNull(2000) { coroutineScope {
+                        if (!HealthBackground.manual.value) withTimeoutOrNull(2000) { coroutineScope {
                             available.filter { it in capabilities.samsung && it.endsWith("CONTINUOUS") }.forEach { tracker -> launch { client.flush(tracker) } }
                         } }
                     } finally { jobs.forEach { it.cancel() }; jobs.joinAll() }
                 }
+                if (HealthBackground.manual.value) return
                 // Release continuous registrations before starting an exclusive spot tracker.
                 suspend fun spot(type: String, timeout: Long) {
-                    if (!permitted(type) || powerPaused(this) || store.settings() != config) return
+                    if (HealthBackground.manual.value || !permitted(type) || powerPaused(this) || store.settings() != config) return
                     val sample = try {
                         withTimeoutOrNull(timeout) {
                             client.samples(type).first { SamsungMeasurements.terminal(it) != null }
@@ -167,12 +169,13 @@ class OvernightService : Service() {
                         null
                     } ?: return
                     val now = System.currentTimeMillis()
-                    if (!permitted(type) || sample.timestampMs !in started-5000..now+5000) return
+                    if (HealthBackground.manual.value || !permitted(type) || sample.timestampMs !in started-5000..now+5000) return
                     windows.getOrPut(bucket(now)) { OvernightWindow(bucket(now),false,false) }.add(sample.copy(timestampMs=now))
                 }
-                if (oxygen && stillWrist(this)) spot(HealthTrackers.SPO2_ON_DEMAND,35_000)
+                if (!HealthBackground.manual.value && oxygen && stillWrist(this)) spot(HealthTrackers.SPO2_ON_DEMAND,35_000)
                 if (temperature) spot(HealthTrackers.SKIN_TEMPERATURE_ON_DEMAND,20_000)
             } finally { if(lock.isHeld) lock.release() }
+            if (HealthBackground.manual.value) return
             if (available.any { !com.gw7.netbridge.health.ipc.HealthPermissions.backgroundAllowedFor(this,it,if (it in capabilities.samsung) SensorSource.SAMSUNG else SensorSource.WEAR) }) return
             val records=synchronized(windows) { windows.values.flatMap { it.records() } }
             if(store.settings() != config || !HealthBackground.shouldRun(this,config,store,System.currentTimeMillis())) return

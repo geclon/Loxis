@@ -62,10 +62,10 @@ struct WatchDriveTools: View {
                     Label(LoxisL10n.tr("watchfs.release.download_apk"), systemImage: "arrow.down.circle")
                 }
                 Button { download(nil, update: true) } label: {
-                    Label(LoxisL10n.tr("watchfs.update.title"), systemImage: "applewatch")
+                    Label { Text(LoxisL10n.tr("watchfs.update.title")) } icon: { WearOSWatchIcon(size: 16) }
                 }
             } label: {
-                Label(LoxisL10n.tr("ldrive.watch_app"), systemImage: "applewatch")
+                Label { Text(LoxisL10n.tr("ldrive.watch_app")) } icon: { WearOSWatchIcon(size: 16) }
             }
         }
         .disabled(action != nil || connection != bridge.watchConnectionID)

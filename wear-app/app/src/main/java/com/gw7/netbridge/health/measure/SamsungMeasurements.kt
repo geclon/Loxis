@@ -3,6 +3,9 @@ package com.gw7.netbridge.health.measure
 import com.gw7.netbridge.health.ipc.*
 
 internal object SamsungMeasurements {
+    // SemHrSensorParam.Accuracy.NORMAL is 0. ERROR (-1) and missing (500)
+    // both break adjacency, even if the corresponding interval looks plausible.
+    private const val NORMAL_IBI = 0
     private fun pairs(sample: SensorSample): List<Pair<Int?, Int?>> {
         val v = sample.values
         if (v.size < 4 || v[2].intValue != 1) return emptyList()
@@ -10,7 +13,7 @@ internal object SamsungMeasurements {
         return List(count) { k -> v[4+2*k].intValue to v[5+2*k].intValue }
     }
     fun intervals(sample: SensorSample) = pairs(sample).map { (ibi, accuracy) ->
-        ibi?.takeIf { it in 300..2000 && accuracy == 0 }
+        ibi?.takeIf { it in 300..2000 && accuracy == NORMAL_IBI }
     }
     fun timedIntervals(batch: SensorBatch): List<Pair<Long, Int?>> {
         var endpoint = batch.samples.lastOrNull()?.timestampMs ?: return emptyList()
@@ -18,11 +21,39 @@ internal object SamsungMeasurements {
         val reversed = mutableListOf<Pair<Long,Int?>>()
         for ((interval,status) in raw.asReversed()) {
             if (interval == null || interval !in 300..2000) { reversed.add(endpoint to null); break }
-            reversed.add(endpoint to interval.takeIf { status == 0 })
+            reversed.add(endpoint to interval.takeIf { status == NORMAL_IBI })
             endpoint -= interval
         }
         return reversed.asReversed()
     }
+    fun bodyFraction(sample: SensorSample): Float? {
+        val raw = sample.values.getOrNull(9)?.floatValue?.takeIf { it in 0f..100f } ?: return null
+        return if (raw <= 1f) raw else raw / 100f
+    }
+
+    private fun bodyStatus(sample: SensorSample) =
+        sample.values.getOrNull(if (sample.trackerType == HealthTrackers.BIA_ON_DEMAND) 0 else 8)?.intValue
+
+    // Contact-quality screen for the terminal BIA packet; not a clinical classification.
+    private fun plausibleBodyContact(sample: SensorSample): Boolean {
+        fun value(index: Int) = sample.values.getOrNull(index)?.floatValue?.toDouble() ?: Double.NaN
+        return value(10) in 100.0..5000.0 && value(11) in -5.0..25.0 && value(1) in 2.0..75.0
+    }
+
+    fun bodyHint(sample: SensorSample): String = when (bodyStatus(sample)) {
+        0 -> if (sample.trackerType == HealthTrackers.BIA_ON_DEMAND &&
+            (bodyFraction(sample) ?: 0f) >= .99f && !plausibleBodyContact(sample))
+            "Check finger and wrist contact, then try again" else "Hold still with arms apart"
+        4, 10 -> "Snug the strap against your wrist"
+        7, 8, 9 -> "Rest one finger on each button"
+        11 -> "Moisten dry fingertips slightly"
+        14 -> "Keep your hands apart"
+        15 -> "Touch the buttons only, not the case"
+        13, 17 -> "Keep arms off your sides and hold still"
+        18 -> "Check your profile and retry"
+        else -> "Check wrist and finger contact"
+    }
+
     fun terminal(sample: SensorSample): Map<String, Double>? {
         fun i(n: Int) = sample.values.getOrNull(n)?.intValue
         fun f(n: Int) = sample.values.getOrNull(n)?.floatValue?.toDouble()?.takeIf { it.isFinite() }
@@ -34,14 +65,15 @@ internal object SamsungMeasurements {
                 put("celsius",f(0)!!); f(1)?.let { put("ambientCelsius",it) }
             } else null
             HealthTrackers.BIA_ON_DEMAND -> {
-                if (i(0) != 0) return null
+                if (bodyStatus(sample) != 0 || (bodyFraction(sample) ?: return null) < .99f) return null
+                if (!plausibleBodyContact(sample)) return null
                 val fields = listOf("bodyFatPercent", "bodyFatMassKg", "totalBodyWaterLiters", "skeletalMusclePercent", "skeletalMuscleMassKg", "bmrKcal", "fatFreePercent", "leanMassKg", "impedanceOhm", "impedanceDegrees")
                 val values = listOf(1,2,3,4,5,6,7,8,10,11).map { f(it) ?: return null }
                 if (values.take(9).any { it < 0 } || listOf(0,3,6).any { values[it] > 100 } || listOf(2,4,5,7,8).any { values[it] <= 0 }) return null
                 fields.zip(values).toMap()
             }
             HealthTrackers.MFBIA_ON_DEMAND, HealthTrackers.MF_BIA_ON_DEMAND -> {
-                if (i(8) != 0) return null
+                if (bodyStatus(sample) != 0 || (bodyFraction(sample) ?: return null) < .99f) return null
                 buildMap { listOf(5,10,50,250).forEachIndexed { k, hz ->
                     put("impedance${hz}KOhm", f(k*2)?.takeIf { it > 0 } ?: return null)
                     put("impedance${hz}KDegrees", f(k*2+1) ?: return null)

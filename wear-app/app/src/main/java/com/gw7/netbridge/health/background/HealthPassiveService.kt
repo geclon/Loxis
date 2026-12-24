@@ -12,19 +12,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 
 internal data class PassivePoint(val id: String,val kind: String,val start: Long,val end: Long,
-    val value: Double,val daily: Boolean=false,val day: String="")
+    val value: Double,val daily: Boolean=false,val day: String="",
+    val dailyTotal: Double? = if (daily && kind == "steps") value else null)
 
 /** No even spreading of a single long delta: we don't know at what times the steps occurred. */
 internal fun passiveRecords(points: List<PassivePoint>): List<HealthRecord> {
     val unit=mapOf("steps" to "steps","distance" to "meters","floors" to "floors","calories" to "kcal","heartRate" to "bpm")
-    return points.filter { it.value>0 && it.kind in unit && !it.daily }.groupBy {
-        val bin=if (it.kind=="heartRate" || bucket(it.start)!=bucket((it.end-1).coerceAtLeast(it.start))) it.id else bucket(it.start).toString()
-        it.kind to bin
+    // A step interval on either side of a snapshot must never be merged across its cutoff.
+    val hasStepSnapshot = points.any { it.kind == "steps" && !it.daily && it.dailyTotal != null }
+    return points.filter { (it.value > 0 || it.dailyTotal != null) && it.kind in unit && !it.daily }.groupBy {
+        val separate = it.kind == "heartRate" || (it.kind == "steps" && hasStepSnapshot)
+        val bin=if (separate || bucket(it.start)!=bucket((it.end-1).coerceAtLeast(it.start))) it.id else bucket(it.start).toString()
+        Triple(it.kind, it.day, bin)
     }.values.map { group ->
         val sorted=group.sortedBy { it.id }
         val kind=sorted.first().kind
+        val values = buildMap {
+            put(unit.getValue(kind), sorted.sumOf { it.value })
+            sorted.mapNotNull { it.dailyTotal }.maxOrNull()?.let { put("dailyTotal", it) }
+            // The public 1.1.0 CALORIES/CALORIES_DAILY counters include resting expenditure.
+            if (kind == "calories") put("includesBmr", 1.0)
+        }
         HealthRecord(stableId("batch/"+sorted.joinToString("/") { it.id }),kind,sorted.minOf { it.start },
-            sorted.maxOf { it.end },mapOf(unit.getValue(kind) to sorted.sumOf { it.value }),
+            sorted.maxOf { it.end },values,
             "wear", if(kind=="calories" || kind=="distance") "estimated" else "measured")
     }
 }
@@ -44,7 +54,7 @@ class HealthPassiveService : PassiveListenerService() {
                 val a=p.startDurationFromBoot.toMillis(); val b=p.endDurationFromBoot.toMillis()
                 if(b<0 || b<a) continue
                 val t=boot+b
-                val day=if(daily) Instant.ofEpochMilli(t).atZone(zone).toLocalDate().toString() else ""
+                val day=if(daily || kind == "steps") Instant.ofEpochMilli(t).atZone(zone).toLocalDate().toString() else ""
                 out.add(PassivePoint(stableId("$bootSeq/$kind/$daily/$a/$b"),kind,
                     boot+a,t,p.value.toDouble(),daily,day))
             }

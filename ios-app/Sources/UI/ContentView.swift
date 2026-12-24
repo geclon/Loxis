@@ -140,7 +140,14 @@ struct ContentView: View {
             }
             .privacySensitive()
             .overlay {
-                if scenePhase != .active { Color(uiColor: .systemBackground).ignoresSafeArea().accessibilityLabel("Health records hidden") }
+                if scenePhase == .background {
+                    ZStack {
+                        Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+                        Label("Health records hidden", systemImage: "lock.fill")
+                            .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    }
+                    .allowsHitTesting(false)
+                }
             }
             .background { tabIconMotion(.health) }
             .tabItem { tabLabel(.health) }
