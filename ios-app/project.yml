@@ -48,12 +48,13 @@ targets:
         excludes:
           - Info.plist
           - Loxis.entitlements
-      - path: Models/LoxisSleepStageNetV2.mlpackage
-        type: file
-        buildPhase: sources
-      - path: Models/LoxisSleepStageNet.mlpackage
-        type: file
-        optional: true
+      # Scan existing model wrappers only. A file-type optional XcodeGen source
+      # still creates a build reference when the package is missing.
+      - path: Models
+        type: group
+        includes:
+          - LoxisSleepStageNetV2.mlpackage
+          - LoxisSleepStageNet.mlpackage
         buildPhase: sources
       - path: Shared
       - DriveExtensions/DriveExtensionSession.swift
