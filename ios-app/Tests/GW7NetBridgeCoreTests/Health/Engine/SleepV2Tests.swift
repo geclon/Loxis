@@ -12,12 +12,19 @@ final class SleepV2Tests: XCTestCase {
         for time in stride(from: 800, through: 4800, by: 800) {
             data.append(contentsOf: [UInt8(truncatingIfNeeded: time), UInt8(time >> 8), 32, 3])
         }
-        let epochs = (0..<61).map { i in
-            HealthRecord(id: UUID().uuidString.lowercased(), kind: "sleepEpoch", startMs: first + Int64(i) * 30_000,
-                         endMs: first + Int64(i + 1) * 30_000,
-                         values: i == 4 ? ["sessionMs": Double(first), "accSamples": 0]
-                             : ["sessionMs": Double(first), "accSamples": 750, "motionVariance": 0.01],
-                         source: "wear", quality: "measured", payloadBase64: data.base64EncodedString())
+        let payload = data.base64EncodedString()
+        var epochs: [HealthRecord] = []
+        for i in 0..<61 {
+            let startMs: Int64 = first + Int64(i) * 30_000
+            let endMs: Int64 = startMs + 30_000
+            var values: [String: Double] = ["sessionMs": Double(first), "accSamples": 0]
+            if i != 4 {
+                values["accSamples"] = 750
+                values["motionVariance"] = 0.01
+            }
+            epochs.append(HealthRecord(id: UUID().uuidString.lowercased(), kind: "sleepEpoch",
+                         startMs: startMs, endMs: endMs, values: values,
+                         source: "wear", quality: "measured", payloadBase64: payload))
         }
         let marker = HealthRecord(id: UUID().uuidString.lowercased(), kind: "sleepSession",
                                   startMs: first, endMs: first + 61 * 30_000,
