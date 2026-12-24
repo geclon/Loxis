@@ -3,10 +3,8 @@ package com.gw7.netbridge.health
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,6 +13,9 @@ import com.gw7.netbridge.health.background.HealthBackground
 import com.gw7.netbridge.health.background.HealthRecordStore
 import com.gw7.netbridge.health.background.HealthSettings
 import com.gw7.netbridge.health.measure.MeasurementActivity
+import com.gw7.netbridge.health.ipc.HealthPermissions
+import com.gw7.netbridge.health.ipc.HealthTrackers
+import com.gw7.netbridge.health.ipc.SensorSource
 import com.gw7.netbridge.health.sync.HealthWatchSync
 import com.gw7.netbridge.ui.*
 import kotlinx.coroutines.CancellationException
@@ -31,6 +32,7 @@ class HealthWorkspaceActivity : ComponentActivity() {
     private var synced by mutableStateOf(false)
     private var candidate by mutableStateOf<String?>(null)
     private var revision by mutableIntStateOf(0)
+    private val client by lazy { com.gw7.netbridge.health.ipc.HealthPlatformClient(this) }
     private val request = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         revision++
         message = if (it) "Permission granted." else "Permission was not granted. Other features remain available."
@@ -39,6 +41,7 @@ class HealthWorkspaceActivity : ComponentActivity() {
     private fun has(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         setContent { NetBridgeWearTheme { Workspace() } }
     }
     override fun onResume() {
@@ -74,9 +77,15 @@ class HealthWorkspaceActivity : ComponentActivity() {
     @Composable private fun Workspace() {
         val settings = prefs
         var confirmErase by remember { mutableStateOf(false) }
+        var profile by remember { mutableStateOf<com.gw7.netbridge.health.sync.HealthUserProfile?>(null) }
+        var capabilities by remember { mutableStateOf<com.gw7.netbridge.health.ipc.HealthCapabilities?>(null) }
+        LaunchedEffect(revision, settings?.enabled) {
+            profile = HealthRecordStore(this@HealthWorkspaceActivity).profile()
+            capabilities = runCatching { client.capabilities() }.getOrNull()
+        }
         val grants = remember(revision) {
-            Triple(has(Manifest.permission.ACTIVITY_RECOGNITION), has(Manifest.permission.BODY_SENSORS),
-                Build.VERSION.SDK_INT < 33 || has("android.permission.BODY_SENSORS_BACKGROUND"))
+            Triple(has(Manifest.permission.ACTIVITY_RECOGNITION), HealthPermissions.missingFor(this@HealthWorkspaceActivity,HealthTrackers.HEART_RATE_CONTINUOUS).isEmpty(),
+                Build.VERSION.SDK_INT < 33 || has(HealthPermissions.background(Build.VERSION.SDK_INT,applicationInfo.targetSdkVersion)))
         }
         WatchPage {
             item { WatchHeading("Loxis Health", pageTitle = true) }
@@ -119,11 +128,10 @@ class HealthWorkspaceActivity : ComponentActivity() {
             }
             if (settings.passive || settings.overnight) {
                 if (!grants.first) item { WatchAction("Allow activity recognition", "For steps and sleep events.", enabled = !busy) { request.launch(Manifest.permission.ACTIVITY_RECOGNITION) } }
-                if (!grants.second) item { WatchAction("Allow body sensors", "Optional for passive HR; required for overnight HR.", enabled = !busy) { request.launch(Manifest.permission.BODY_SENSORS) } }
+                if (!grants.second) item { WatchAction("Allow body sensors", "Optional for passive HR; required for overnight HR.", enabled = !busy) { request.launch(HealthPermissions.requiredFor(this@HealthWorkspaceActivity,HealthTrackers.HEART_RATE_CONTINUOUS).single()) } }
                 if (grants.second && !grants.third) item {
                     WatchAction("Background sensor access", "Review permissions in system settings. If unavailable, use foreground measurements.", enabled = !busy) {
-                        runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
-                            .onFailure { message = "Open Settings > Apps > Loxis > Permissions on your watch." }
+                        request.launch(HealthPermissions.background(Build.VERSION.SDK_INT,applicationInfo.targetSdkVersion))
                     }
                 }
                 item { WatchAction("Apply current permissions", enabled = !busy) { configure(settings) } }
@@ -138,7 +146,23 @@ class HealthWorkspaceActivity : ComponentActivity() {
                 else message = if (desired) "Health sync enabled for this paired iPhone." else "Health sync off."
                 synced = HealthWatchSync.isEnabled(this@HealthWorkspaceActivity)
             } }
-            item { WatchDetail("ECG, raw PPG, body composition and other proprietary Samsung metrics require an authorized integration. They are not collected by this adapter.") }
+            capabilities?.let { status ->
+                item { WatchDetail("Samsung: ${status.samsung.size} trackers; Wear: ${status.public.size} sensors") }
+                val missing = status.samsung.flatMap { HealthPermissions.missingFor(this@HealthWorkspaceActivity,it,SensorSource.SAMSUNG) }.distinct()
+                for (permission in missing) item { WatchAction("Allow ${permission.substringAfterLast('.').replace('_',' ').lowercase()}") { request.launch(permission) } }
+            }
+            profile?.let { value ->
+                item { WatchDetail("Profile: ${value.heightCm} cm, ${value.weightKg} kg, ${value.sex}, age ${value.age}") }
+                item { WatchAction("Delete profile") { scope.launch { HealthRecordStore(this@HealthWorkspaceActivity).deleteProfile(); revision++ } } }
+            }
+            if (synced) item { WatchAction(if (HealthWatchSync.isRawExportEnabled(this@HealthWorkspaceActivity)) "Stop raw PPG sharing" else "Share raw PPG") {
+                HealthWatchSync.setRawExportEnabled(this@HealthWorkspaceActivity,!HealthWatchSync.isRawExportEnabled(this@HealthWorkspaceActivity)); revision++
+            } }
+            if (settings.overnight) item { WatchAction(if (settings.rawPpg) "Stop raw PPG recording" else "Record raw PPG") { configure(settings.copy(rawPpg = !settings.rawPpg)) } }
+            if (client.policyBlocked()) {
+                item { WatchDetail(com.gw7.netbridge.health.ipc.SAMSUNG_POLICY_GUIDANCE) }
+                item { WatchAction("Retry") { client.retryPolicy(); revision++ } }
+            }
             item { WatchDetail("For fitness and wellness only. Not a medical device.") }
         }
     }

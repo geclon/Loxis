@@ -1,7 +1,9 @@
 package com.gw7.netbridge.health.background
 
-import android.util.Base64
+import java.util.Base64
 import com.gw7.netbridge.health.ipc.SensorSample
+import com.gw7.netbridge.health.ipc.SensorSource
+import com.gw7.netbridge.health.measure.RespiratoryEstimator
 import com.gw7.netbridge.health.sync.HealthRecord
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -25,22 +27,33 @@ private fun List<Double>.median():Double {
     return if(a.size%2==1) a[i] else (a[i-1]+a[i])/2
 }
 
-/** At most one active capture window in RAM. No interpolation, no BPM-derived IBI, no breathing
- * rates or sleep stages from motion. Unknown features remain absent rather than zero. */
+/** One observed capture window. Respiratory estimates use contiguous measured beat intervals.
+ * Missing features are omitted. */
 internal class OvernightWindow(private val window:Long,private val withRaw:Boolean,private val beatSensor:Boolean) {
+    private var samsung = false
     private var first=Long.MAX_VALUE; private var last=Long.MIN_VALUE
     private val hr=ArrayList<Double>(); private val temp=ArrayList<Double>(); private val oxy=ArrayList<Double>()
+    private val respiration = mutableListOf<Int?>()
     private val ibi=ArrayList<Double>(); private var prevIbi:Double?=null
     private var lastBeat=0L; private var diffs=0; private var sqDiff=0.0
     private var motionCount=0; private var motionMean=0.0; private var m2=0.0
     private val raw=ArrayList<IntArray>(); private val rawTime=ArrayList<Long>()
     private fun beat(t:Long,ms:Int?,ok:Boolean) {
-        if(ms==null || ms !in 300..2000 || !ok || ibi.size>=1024) { prevIbi=null; return }
+        if(ms==null || ms !in 300..2000 || !ok || ibi.size>=1024 || t <= lastBeat) { prevIbi=null; respiration.add(null); return }
         val v=ms.toDouble()
-        if(ibi.size>=5 && abs(v-ibi.takeLast(5).median())>0.25*ibi.takeLast(5).median()) { prevIbi=null; return }
+        if(ibi.size>=5 && abs(v-ibi.takeLast(5).median())>0.25*ibi.takeLast(5).median()) { prevIbi=null; respiration.add(null); return }
+        if (lastBeat > 0 && abs(t-lastBeat-ms)>100) { prevIbi=null; respiration.add(null) }
+        respiration.add(ms)
         ibi.add(v)
         if(t-lastBeat in 0..2_500) prevIbi?.let { val d=v-it; sqDiff+=d*d; diffs++ }
         prevIbi=v; lastBeat=t
+    }
+
+    fun addBeat(t: Long, interval: Int?, source: SensorSource) {
+        if (bucket(t) != window) return
+        val before = ibi.size
+        beat(t, interval, interval != null)
+        if (ibi.size != before) { if (source == SensorSource.SAMSUNG) samsung = true; first = minOf(first,t); last = maxOf(last,t) }
     }
 
     fun add(s:SensorSample) {
@@ -53,7 +66,7 @@ internal class OvernightWindow(private val window:Long,private val withRaw:Boole
                 if(i(2)!=1) { prevIbi=null; return }
                 val bpm=i(0)
                 if(bpm!=null && bpm in 20..250 && hr.size<2048) { hr.add(bpm.toDouble()); accepted=true }
-                if(!beatSensor || s.trackerType=="HEART_BEAT_CONTINUOUS") {
+                if(s.source == SensorSource.WEAR && (!beatSensor || s.trackerType=="HEART_BEAT_CONTINUOUS")) {
                     val n=i(3) ?: 0
                     if(n in 1..32 && s.values.size>=4+2*n) {
                         val old=ibi.size
@@ -63,8 +76,9 @@ internal class OvernightWindow(private val window:Long,private val withRaw:Boole
                 }
             }
             "ACCELEROMETER_CONTINUOUS" -> {
-                // Approved platform provider reports SI float axes. Do not guess units of raw vendor integers.
-                val x=f(0) ?: return; val y=f(1) ?: return; val z=f(2) ?: return
+                // Samsung axes use the documented integer scale; public axes already use SI.
+                fun axis(n: Int) = if (s.source == SensorSource.SAMSUNG) i(n)?.takeIf { it in -16384..16384 }?.let { it * 9.81 / (16383.75 / 4.0) } else f(n)
+                val x=axis(0) ?: return; val y=axis(1) ?: return; val z=axis(2) ?: return
                 val mag=sqrt(x*x+y*y+z*z)
                 if(mag<=200 && motionCount<65_536) {
                     motionCount++; val d=mag-motionMean; motionMean+=d/motionCount
@@ -80,14 +94,27 @@ internal class OvernightWindow(private val window:Long,private val withRaw:Boole
                 if(i(0)==2 && v in 70..100 && oxy.size<64) { oxy.add(v.toDouble()); accepted=true }
             }
             "PPG_CONTINUOUS" -> {
-                if(!withRaw || raw.size>=4096 || i(1)!=0 || i(3)!=0 || i(5)!=0) return
+                if(!withRaw || raw.size>=512 || i(1)!=0 || i(3)!=0 || i(5)!=0) return
                 val g=i(0) ?: return; val r=i(2) ?: return; val ir=i(4) ?: return
                 raw.add(intArrayOf(g,r,ir)); rawTime.add(t)
+                if (s.source == SensorSource.SAMSUNG) samsung = true
             }
         }
-        if(accepted) { first=minOf(first,t); last=maxOf(last,t) }
+        if(accepted) { if (s.source == SensorSource.SAMSUNG) samsung = true; first=minOf(first,t); last=maxOf(last,t) }
     }
 
+    fun drainRaw(): List<HealthRecord> = buildList {
+        raw.indices.sortedBy { rawTime[it] }.chunked(512).forEach { indexes ->
+            val buf=ByteBuffer.allocate(indexes.size*20).order(ByteOrder.LITTLE_ENDIAN)
+            indexes.forEach { j -> buf.putLong(rawTime[j]); raw[j].forEach { buf.putInt(it) } }
+            val a=rawTime[indexes.first()]; val b=rawTime[indexes.last()]
+            add(HealthRecord(stableId("ppg/$a/$b"),"ppg",a,b,
+                mapOf("encodingVersion" to 1.0,"frames" to indexes.size.toDouble()),if (samsung) "samsung" else "wear","measured",
+                Base64.getEncoder().encodeToString(buf.array())))
+        }
+        raw.clear(); rawTime.clear()
+    }
+    fun fullRaw() = raw.size >= 512
     fun records():List<HealthRecord> = buildList {
         val values=mutableMapOf<String,Double>()
         if(hr.isNotEmpty()) { values["hrMinBpm"]=hr.minOrNull()!!; values["hrMedianBpm"]=hr.median() }
@@ -96,20 +123,12 @@ internal class OvernightWindow(private val window:Long,private val withRaw:Boole
             values["sdnnMs"]=sqrt(ibi.sumOf { (it-mean)*(it-mean) }/(ibi.size-1))
             if(diffs>=19) values["rmssdMs"]=sqrt(sqDiff/diffs)
         }
+        RespiratoryEstimator.estimate(respiration)?.let { values["respiratoryEstimatePerMin"] = it }
         if(motionCount>=2) values["motionVariance"]=(m2/(motionCount-1)).coerceAtLeast(0.0)
         if(temp.isNotEmpty()) values["skinTempCelsius"]=temp.median()
-        if(oxy.isNotEmpty()) values["spo2Percent"]=oxy.median()
+        if(oxy.isNotEmpty()) { values["spo2Percent"]=oxy.median(); values["spo2MinPercent"]=oxy.min() }
         if(values.isNotEmpty()) add(HealthRecord(stableId("night/$first/$last"),"overnightWindow",first,last,
-            values,"wear","measured"))
-        // Binary research format 1: repeated (Unix ms Int64, green Int32, red Int32, IR Int32), all LE.
-        // No invented sample rates; each frame carries its observed timestamp.
-        raw.indices.sortedBy { rawTime[it] }.chunked(512).forEach { indexes ->
-            val buf=ByteBuffer.allocate(indexes.size*20).order(ByteOrder.LITTLE_ENDIAN)
-            indexes.forEach { j -> buf.putLong(rawTime[j]); raw[j].forEach { buf.putInt(it) } }
-            val a=rawTime[indexes.first()]; val b=rawTime[indexes.last()]
-            add(HealthRecord(stableId("ppg/$a/$b"),"ppg",a,b,
-                mapOf("encodingVersion" to 1.0,"frames" to indexes.size.toDouble()),"wear","measured",
-                Base64.encodeToString(buf.array(),Base64.NO_WRAP)))
-        }
+            values,if (samsung) "samsung" else "wear","measured"))
+        addAll(drainRaw())
     }
 }

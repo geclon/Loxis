@@ -56,7 +56,7 @@ class MeasurementActivity : ComponentActivity() {
         val scope=rememberCoroutineScope()
         var choice by remember { mutableStateOf<Measure?>(null) }
         var minutes by remember { mutableIntStateOf(1) }
-        var caps by remember { mutableStateOf<Set<String>?>(null) }
+        var caps by remember { mutableStateOf<com.gw7.netbridge.health.ipc.HealthCapabilities?>(null) }
         var consent by remember { mutableStateOf(false) }
         val revision by HealthBackground.consentRevision.collectAsState()
         val remote by HealthWatchSync.pending.collectAsState()
@@ -64,12 +64,13 @@ class MeasurementActivity : ComponentActivity() {
             if (!resumed) return@LaunchedEffect
             consent=try { store.settings().enabled } catch (e:CancellationException) { throw e } catch (_:Exception) { false }
             if (!consent) { stop(); message="Enable health collection on this watch first." }
-            caps=try { client.getSupportedHealthTrackerTypes() } catch (e:CancellationException) { throw e } catch (_:Exception) { emptySet() }
+            caps=try { client.capabilities() } catch (e:CancellationException) { throw e } catch (_:Exception) { null }
         }
         val selected=choice
         val live=progress
-        val type=selected?.tracker
-        val missing=remember(selected,permissionRefresh) { type?.let { HealthPermissions.missingFor(this@MeasurementActivity,it) }.orEmpty() }
+        val runStatus by SweatLossService.status.collectAsState()
+        val type=selected?.let { choice -> caps?.let(choice::resolve) }
+        val missing=remember(selected,permissionRefresh) { type?.let { HealthPermissions.missingFor(this@MeasurementActivity,it, if (caps?.samsungName(it) != null) com.gw7.netbridge.health.ipc.SensorSource.SAMSUNG else com.gw7.netbridge.health.ipc.SensorSource.WEAR) }.orEmpty() }
         fun back() { stop(); if (selected == null) finish() else { choice=null;message=null } }
         BackHandler { back() }
         WatchPage {
@@ -78,8 +79,14 @@ class MeasurementActivity : ComponentActivity() {
                 val pending=remote
                 if (pending?.profile != null) {
                     item { WatchHeading("Paired iPhone profile") }
-                    item { WatchDetail("This build has no authorized body-composition sensor. Your profile will not be saved or used.") }
-                    item { WatchAction("Dismiss profile") { HealthWatchSync.take(pending.id) } }
+                    val proposed = pending.profile
+                    item { WatchDetail("${proposed.heightCm} cm, ${proposed.weightKg} kg, age ${proposed.age}, ${proposed.sex}") }
+                    item { WatchAction("Save on watch") { scope.launch {
+                        val acceptedAt = System.currentTimeMillis()
+                        val confirmed = HealthWatchSync.take(pending.id)?.profile ?: return@launch
+                        message = if (runCatching { store.saveProfile(confirmed,acceptedAt) }.getOrDefault(false)) "Profile saved" else "Profile could not be saved"
+                    } } }
+                    item { WatchAction("Decline") { HealthWatchSync.take(pending.id) } }
                 }
                 if (pending?.measurement != null) {
                     val target=Measure.entries.firstOrNull { it.key == pending.measurement } ?:
@@ -91,10 +98,10 @@ class MeasurementActivity : ComponentActivity() {
                     item { WatchAction("Decline request") { HealthWatchSync.take(pending.id) } }
                 }
                 item { WatchDetail("Choose a session. Opening a measurement does not start it.") }
-                for (option in Measure.entries) item {
+                for (option in Measure.primary) item {
                     WatchAction(option.title, detail=when {
                         caps==null -> "Checking watch"
-                        !option.supported(caps.orEmpty()) -> "Unavailable"
+                        option != Measure.BREATHING && caps?.let(option::resolve) == null -> "Unavailable"
                         option == Measure.BREATHING -> "1, 3 or 5 min"
                         else -> "${option.seconds} s"
                     }) { choice=option;message=null }
@@ -106,21 +113,34 @@ class MeasurementActivity : ComponentActivity() {
                 item { WatchAction("Stop",glyph=WatchGlyph.Stop) { stop() } }
             } else {
                 item { WatchDetail(when {
-                    selected.needsPartner -> "No authorized sensor provider for this measurement in this build. Changing watch settings will not make it available."
                     caps==null -> "Checking this watch's sensors."
-                    !selected.supported(caps.orEmpty()) -> "This watch does not expose the required public sensor."
+                    selected != Measure.BREATHING && type == null -> "This watch does not expose the required sensor."
                     selected==Measure.BREATHING -> "Follow the pace at a comfortable depth. No sensor is used. Only the completed duration is saved."
-                    selected==Measure.VARIABILITY -> "Hold still for 60 seconds after a signal appears. Loxis saves beat variability, not a stress score or rhythm diagnosis."
+                    selected == Measure.OXYGEN -> "Wear the watch snugly and hold your wrist still until the oxygen reading completes."
+                    selected == Measure.TEMPERATURE -> "Keep the sensor against your wrist and remain still."
+                    selected == Measure.BODY || selected == Measure.MFBIA -> "Confirm your profile, keep your arms apart and touch the electrodes with two fingers."
+                    selected == Measure.ECG -> "Rest your arm and lightly touch the ECG electrode with a finger from the opposite hand."
+                    selected == Measure.RUN -> "Start a run; finish after at least five minutes and two kilometers."
+                    selected in setOf(Measure.VARIABILITY, Measure.STRESS) -> "Hold still for 60 seconds after a signal appears. Loxis saves beat variability, not a stress score or rhythm diagnosis."
                     else -> "Hold still for 20 seconds after a signal appears. Loxis saves your median heart rate."
                 }) }
                 if (selected==Measure.ECG) item { WatchDetail("For fitness and wellness only; not a medical device. Does not diagnose AFib or any heart condition.") }
-                if (selected.supported(caps.orEmpty()) && consent) {
+                if (selected == Measure.BODY && caps?.let(Measure.MFBIA::resolve) != null) item { WatchAction("Multi-frequency BIA") { choice=Measure.MFBIA } }
+                if (selected == Measure.VARIABILITY) item { WatchAction("Experimental stress") { choice=Measure.STRESS } }
+                if (client.policyBlocked()) item { WatchAction("Retry Samsung sensor access") { client.retryPolicy(); scope.launch { caps = runCatching { client.capabilities() }.getOrNull() } } }
+                if ((selected == Measure.BREATHING || type != null) && consent) {
                     if (selected==Measure.BREATHING) item { WatchAction("Duration: $minutes min",detail="Tap to change") {
                         minutes=when(minutes) { 1->3;3->5;else->1 }
                     } }
                     item { WatchDetail("Saved on this watch; shared with your paired iPhone only if health sync is on.") }
                     if (missing.isNotEmpty()) item { WatchAction("Allow sensor access") { request.launch(missing.toTypedArray()) } }
-                    else item { WatchAction("Start and save",primary=true,enabled=resumed) {
+                    else if (selected == Measure.RUN) {
+                        item { WatchDetail("Run at least five minutes and two kilometers. Finish to request an estimated result.") }
+                        runStatus?.let { text -> item { WatchDetail(text) } }
+                        item { WatchAction("Start run") { startForegroundService(android.content.Intent(this@MeasurementActivity,SweatLossService::class.java)) } }
+                        item { WatchAction("Finish run") { startService(android.content.Intent(this@MeasurementActivity,SweatLossService::class.java).setAction("FINISH")) } }
+                        item { WatchAction("Cancel run") { stopService(android.content.Intent(this@MeasurementActivity,SweatLossService::class.java)) } }
+                    } else item { WatchAction("Start and save",primary=true,enabled=resumed) {
                         if (active?.isCompleted != false && resumed) {
                             message=null
                             progress=Progress("Starting",if (selected==Measure.BREATHING) minutes*60 else selected.seconds,0f)
@@ -128,16 +148,21 @@ class MeasurementActivity : ComponentActivity() {
                             active=scope.launch {
                                 try {
                                     if (!store.settings().enabled || !resumed) throw SessionIssue("Health collection is off.")
-                                    if (!selected.supported(client.getSupportedHealthTrackerTypes())) throw SessionIssue("Sensor unavailable.")
-                                    val record=MeasurementSession(client).run(selected,minutes) { progress=it }
+                                    if (selected != Measure.BREATHING && selected.resolve(client.capabilities()) == null) throw SessionIssue("Sensor unavailable.")
+                                    val profile = store.profile()?.let { com.gw7.netbridge.health.ipc.TrackerUserProfile(it.heightCm.toFloat(),it.weightKg.toFloat(),if (it.sex == "female") 0 else 1,it.age) }
+                                    val measured=MeasurementSession(client,profile).run(selected,minutes) { progress=it }
+                                    val record = if (selected == Measure.STRESS) store.stressWithBaseline(measured) else measured
                                     ensureActive()
-                                    if (type!=null && HealthPermissions.missingFor(this@MeasurementActivity,type).isNotEmpty())
+                                    if (selected != Measure.BREATHING && client.policyBlocked()) throw HealthClientException(com.gw7.netbridge.health.ipc.HealthFailure.SDK_POLICY_ERROR,com.gw7.netbridge.health.ipc.SAMSUNG_POLICY_GUIDANCE)
+                                    if (type!=null && HealthPermissions.missingFor(this@MeasurementActivity,type,if (caps?.samsungName(type) != null) com.gw7.netbridge.health.ipc.SensorSource.SAMSUNG else com.gw7.netbridge.health.ipc.SensorSource.WEAR).isNotEmpty())
                                         throw SessionIssue("Sensor permission was revoked. Nothing was saved.")
                                     if (!store.append(record)) throw SessionIssue("Not saved. Check health collection and free storage.")
                                     message=when (selected) {
                                         Measure.HEART -> "Saved: ${record.values.getValue("bpm").toInt()} bpm"
+                                        Measure.STRESS -> record.values["variabilityRelativePercent"]?.let { "Experimental personal variability change: ${it.toInt()}%" } ?: "HRV saved. Baseline ${record.values["baselineSessions"]?.toInt() ?: 0}/7 sessions. SDNN ${record.values["sdnnMs"]?.toInt()} ms, RMSSD ${record.values["rmssdMs"]?.toInt()} ms"
                                         Measure.VARIABILITY -> String.format(Locale.getDefault(),"Saved: SDNN %.1f ms · RMSSD %.1f ms",record.values["sdnnMs"],record.values["rmssdMs"])
-                                        else -> "Saved: $minutes min of breathing"
+                                        Measure.BREATHING -> "Saved: $minutes min of breathing"
+                                        else -> "Saved: " + record.values.entries.joinToString(" · ") { (key,value) -> "$key ${String.format(Locale.getDefault(), "%.1f",value)}" }
                                     }
                                 } catch (e:CancellationException) { throw e }
                                   catch (e:SessionIssue) { message=e.display }

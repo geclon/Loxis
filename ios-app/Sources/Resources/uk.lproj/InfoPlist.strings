@@ -5,5 +5,5 @@
 "NSContactsUsageDescription" = "Loxis синхронізує контакти з iPhone на годинник Wear OS за вашим запитом.";
 "NSLocalNetworkUsageDescription" = "Loxis маршрутизує TCP та UDP запити з годинника через локальну або мобільну мережу iPhone та передає файли через Wi-Fi між iPhone і годинником Wear OS.";
 "NSPhotoLibraryAddUsageDescription" = "Loxis зберігає отримані з годинника Wear OS фото, скріншоти та відео до медіатеки Фото.";
-"NSHealthShareUsageDescription" = "Loxis читає дані «Здоров’я» для запобігання дублюванню записів під час синхронізації з годинником Wear OS.";
-"NSHealthUpdateUsageDescription" = "Loxis записує кроки, пульс, фази сну та тренування з годинника Wear OS у «Здоров’я».";
+"NSHealthShareUsageDescription" = "Loxis за бажанням читає зріст, вагу, вік і біологічну стать для створення профілю годинника.";
+"NSHealthUpdateUsageDescription" = "Loxis експортує вибрані вами вимірювання у Здоров’я. Оцінені фази сну потребують окремого дозволу.";

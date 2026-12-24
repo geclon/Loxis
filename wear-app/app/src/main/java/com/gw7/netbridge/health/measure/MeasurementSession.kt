@@ -4,6 +4,11 @@ import android.os.SystemClock
 import com.gw7.netbridge.health.ipc.HealthPlatformClient
 import com.gw7.netbridge.health.ipc.HealthTrackers
 import com.gw7.netbridge.health.ipc.SensorSample
+import com.gw7.netbridge.health.ipc.SensorSource
+import com.gw7.netbridge.health.ipc.TrackerUserProfile
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.withTimeoutOrNull
 import com.gw7.netbridge.health.sync.HealthRecord
 import java.util.UUID
 import kotlinx.coroutines.cancelAndJoin
@@ -16,22 +21,29 @@ internal enum class Measure(val key: String, val title: String, val seconds: Int
     HEART("heartRate","Heart rate",20,HealthTrackers.HEART_RATE_CONTINUOUS),
     VARIABILITY("hrv","Beat variability",60,HealthTrackers.HEART_BEAT_CONTINUOUS),
     BREATHING("breathing","Guided breathing",60),
-    OXYGEN("spo2","Blood oxygen",30),
-    TEMPERATURE("skinTemp","Wrist temperature",10),
-    BODY("bia","Body composition",0),
-    ECG("ecg","ECG trace",30),
-    RUN("sweatLoss","Run sweat loss",0);
+    OXYGEN("spo2","Blood oxygen",30,HealthTrackers.SPO2_ON_DEMAND),
+    TEMPERATURE("skinTemp","Wrist temperature",30,HealthTrackers.SKIN_TEMPERATURE_ON_DEMAND),
+    BODY("bia","Body composition",30,HealthTrackers.BIA_ON_DEMAND),
+    ECG("ecg","ECG trace",30,HealthTrackers.ECG_ON_DEMAND),
+    RUN("sweatLoss","Run sweat loss",0,HealthTrackers.SWEAT_LOSS),
+    STRESS("stress","Experimental stress",60,HealthTrackers.HEART_BEAT_CONTINUOUS),
+    MFBIA("mfbia","Multi-frequency BIA",30,HealthTrackers.MFBIA_ON_DEMAND);
 
-    fun supported(capabilities: Set<String>) = this == BREATHING || tracker in capabilities
-    val needsPartner get() = this != BREATHING && tracker == null
+    fun supported(capabilities: Set<String>) = this == BREATHING || tracker in capabilities || (this == MFBIA && HealthTrackers.MF_BIA_ON_DEMAND in capabilities)
+    fun resolve(capabilities: com.gw7.netbridge.health.ipc.HealthCapabilities): String? =
+        if (this in setOf(VARIABILITY, STRESS) && HealthTrackers.HEART_RATE_CONTINUOUS in capabilities.samsung) HealthTrackers.HEART_RATE_CONTINUOUS else tracker?.takeIf { supported(capabilities.all) }
+    companion object { val primary = entries.filter { it != STRESS && it != MFBIA } }
+
 }
 
 internal data class Progress(val guidance: String, val remaining: Int, val fraction: Float)
 
 internal class SessionIssue(val display: String) : Exception(display)
 
-/** Bounded accumulator for the public HR / true beat-event backends. Never infer IBI from BPM. */
+/** Bounded accumulator for measured heart rates and genuine beat intervals. */
 internal class SpotCollector(private val kind: Measure, private val startUtc: Long) {
+    var source = SensorSource.WEAR
+        private set
     private var first: Long? = null
     private var last: Long? = null
     private val pulses = ArrayList<Int>()
@@ -39,23 +51,23 @@ internal class SpotCollector(private val kind: Measure, private val startUtc: Lo
     var lockElapsed: Long? = null
         private set
     fun add(s: SensorSample, elapsed: Long) {
-        if (s.trackerType != kind.tracker || s.timestampMs < startUtc || s.timestampMs > startUtc + elapsed + 1_000 ||
-            s.timestampMs <= (last ?: -1L) || s.values.getOrNull(2)?.intValue != 1) return
+        if ((s.trackerType != kind.tracker && !(kind in setOf(Measure.VARIABILITY, Measure.STRESS) && s.source == SensorSource.SAMSUNG && s.trackerType == HealthTrackers.HEART_RATE_CONTINUOUS)) || s.timestampMs < startUtc || s.timestampMs > startUtc + elapsed + 1_000 ||
+            s.timestampMs <= (last ?: -1L)) return
+        if (kind == Measure.HEART && s.values.getOrNull(2)?.intValue != 1) return
+        source = s.source
         val lastAt = last
         when (kind) {
             Measure.HEART -> {
-                val bpm = s.values.firstOrNull()?.intValue?.takeIf { it in 1..500 } ?: return
+                val bpm = s.values.firstOrNull()?.intValue?.takeIf { it in 20..250 } ?: return
                 if (pulses.size >= 512) throw SessionIssue("Too many sensor updates. Nothing was saved.")
                 pulses.add(bpm)
             }
-            Measure.VARIABILITY -> {
-                val interval = s.values.getOrNull(4)?.intValue
-                if (s.values.getOrNull(3)?.intValue != 1 || s.values.getOrNull(5)?.intValue != 0 ||
-                    interval == null || interval !in 300..2000) return
-                if (intervals.size >= 512) throw SessionIssue("Too many sensor updates. Nothing was saved.")
-                // The public sensor sends one accepted peak at a time. Never bridge a missed peak.
-                if (lastAt != null && kotlin.math.abs((s.timestampMs - lastAt) - interval) > 10) intervals.add(null)
-                intervals.add(interval)
+            Measure.VARIABILITY, Measure.STRESS -> {
+                val values = SamsungMeasurements.intervals(s)
+                if (values.isEmpty()) return
+                if (intervals.size + values.size > 512) throw SessionIssue("Too many sensor updates. Nothing was saved.")
+                if (lastAt != null && kotlin.math.abs((s.timestampMs - lastAt) - values.filterNotNull().sum()) > (if (s.source == SensorSource.WEAR) 10 else 1000)) intervals.add(null)
+                intervals.addAll(values)
             }
             else -> return
         }
@@ -74,7 +86,7 @@ internal class SpotCollector(private val kind: Measure, private val startUtc: Lo
                 val sorted = pulses.sorted()
                 mapOf("bpm" to (sorted[(sorted.size-1)/2] + sorted[sorted.size/2])/2.0)
             }
-            Measure.VARIABILITY -> {
+            Measure.VARIABILITY, Measure.STRESS -> {
                 val h = if (b-a >= 55_000) Intervals.analyze(intervals) else null
                 if (h == null) throw SessionIssue("Not enough clean beat intervals. Nothing was saved.")
                 mapOf("sdnnMs" to h.sdnnMs, "rmssdMs" to h.rmssdMs)
@@ -90,16 +102,43 @@ internal class MeasurementSession(
     private val utc: () -> Long = System::currentTimeMillis,
     private val wait: suspend (Long) -> Unit = { delay(it) },
 ) {
-    constructor(client: HealthPlatformClient) : this({ client.samples(it) })
+    private var client: HealthPlatformClient? = null
+    private var profile: TrackerUserProfile? = null
+    constructor(client: HealthPlatformClient, profile: TrackerUserProfile? = null) : this({ client.samples(it, profile) }) { this.client = client; this.profile = profile }
 
     suspend fun run(kind: Measure, breathingMinutes: Int, progress: (Progress) -> Unit): HealthRecord = coroutineScope {
-        if (kind.needsPartner) throw SessionIssue("This build has no authorized source for this sensor.")
+        if (kind in setOf(Measure.OXYGEN, Measure.TEMPERATURE, Measure.BODY, Measure.MFBIA, Measure.ECG)) {
+            val type = kind.tracker!!
+            val started = utc()
+            val timer = launch {
+                val clock = monotonic()
+                while (true) {
+                    val elapsed = (monotonic() - clock).coerceIn(0,30_000)
+                    progress(Progress("Hold still and follow watch positioning", ((30_000-elapsed+999)/1000).toInt(), elapsed/30_000f))
+                    delay(1000)
+                }
+            }
+            try {
+                if (kind == Measure.ECG) {
+                    val collector = EcgContactCollector()
+                    return@coroutineScope withTimeoutOrNull(30_000) {
+                        samples(type).mapNotNull { collector.add(it); collector.result() }.first().record("samsung")
+                    } ?: throw SessionIssue("ECG contact or signal timed out.")
+                }
+                if (kind in setOf(Measure.BODY, Measure.MFBIA) && profile == null) throw SessionIssue("Save a confirmed profile first.")
+                val result = withTimeoutOrNull(30_000) { samples(type).mapNotNull(SamsungMeasurements::terminal).first() }
+                    ?: throw SessionIssue("Measurement timed out.")
+                return@coroutineScope HealthRecord(UUID.randomUUID().toString(),kind.key,started,utc(),result,"samsung","measured")
+            } finally { timer.cancelAndJoin() }
+        }
+        if (kind == Measure.RUN) throw SessionIssue("Running exercise session is unavailable.")
         require(breathingMinutes in setOf(1,3,5))
         val start = monotonic()
         val startUtc = utc()
         val duration = (if (kind == Measure.BREATHING) breathingMinutes*60 else kind.seconds)*1000L
         val collector = SpotCollector(kind, startUtc)
-        val sensorJob = kind.tracker?.let { type -> launch {
+        val tracker = if (kind == Measure.BREATHING) null else client?.capabilities()?.let { kind.resolve(it) } ?: kind.tracker
+        val sensorJob = tracker?.let { type -> launch {
             samples(type).collect { collector.add(it, monotonic()-start) }
             throw SessionIssue("The sensor stopped. Nothing was saved.")
         } }
@@ -126,7 +165,7 @@ internal class MeasurementSession(
         val result = if (kind == Measure.BREATHING) startUtc to mapOf("durationSec" to (duration/1000).toDouble())
             else collector.finish(end)
         HealthRecord(id=UUID.randomUUID().toString(),kind=kind.key,startMs=result.first,endMs=end,
-            values=result.second,source=if (kind == Measure.BREATHING) "manual" else "wear",
-            quality="measured")
+            values=result.second,source=if (kind == Measure.BREATHING) "manual" else collector.source.name.lowercase(),
+            quality=if (kind == Measure.STRESS) "unknown" else "measured")
     }
 }

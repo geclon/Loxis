@@ -13,7 +13,8 @@ import android.os.SystemClock
 import com.gw7.netbridge.health.ipc.HealthPlatformClient
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.takeWhile
+import com.gw7.netbridge.health.ipc.SensorSource
+import com.gw7.netbridge.health.measure.SamsungMeasurements
 
 /** User-visible bounded capture. Sensor flows (and hence listeners) are cancelled between cycles.
  * Health Services does the idle sleep detection; no always-on movement polling. */
@@ -64,10 +65,11 @@ class OvernightService : Service() {
             val elapsed=SystemClock.elapsedRealtime()-start
             val rest=cycle.toNextActive(elapsed)
             if(rest>0) { delay(rest); continue }
-            val caps=client.getSupportedHealthTrackerTypes()
+            val capabilities=client.capabilities()
+            val caps=capabilities.all
             val wanted=listOf("HEART_RATE_CONTINUOUS","HEART_BEAT_CONTINUOUS","ACCELEROMETER_CONTINUOUS",
-                "SKIN_TEMPERATURE_CONTINUOUS","SPO2_ON_DEMAND") + if(config.rawPpg) listOf("PPG_CONTINUOUS") else emptyList()
-            val available=wanted.filter { it in caps }
+                "SKIN_TEMPERATURE_CONTINUOUS") + if(config.rawPpg) listOf("PPG_CONTINUOUS") else emptyList()
+            val available=wanted.filter { it in caps && com.gw7.netbridge.health.ipc.HealthPermissions.backgroundAllowedFor(this,it,if (capabilities.samsungName(it)!=null) SensorSource.SAMSUNG else SensorSource.WEAR) && !(it == "HEART_BEAT_CONTINUOUS" && "HEART_RATE_CONTINUOUS" in capabilities.samsung) }
             if(available.isEmpty()) return
             val duration=cycle.remainingActive(SystemClock.elapsedRealtime()-start)
             if(duration<=0) continue
@@ -78,25 +80,42 @@ class OvernightService : Service() {
             val lock=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Loxis:HealthWindow")
             try {
                 lock.acquire(duration+2000)
-                withTimeoutOrNull(duration) {
-                    coroutineScope {
-                        available.forEach { tracker -> launch {
-                            // Stop an on-demand oxygen listener at its first valid outcome instead of
-                            // restarting it over the whole active phase.
-                            client.samples(tracker).takeWhile { sample ->
-                                val t=sample.timestampMs
-                                if(t in started..(System.currentTimeMillis()+1000) && t-started<=duration+1000) {
-                                    synchronized(windows) { windows.getOrPut(bucket(t)) {
-                                        OvernightWindow(bucket(t),config.rawPpg,"HEART_BEAT_CONTINUOUS" in available)
-                                    }.add(sample) }
+                coroutineScope {
+                    var lastSamsungBeat = 0L
+                    val jobs = available.map { tracker -> launch {
+                        client.batches(tracker).collect { batch ->
+                            if (!com.gw7.netbridge.health.ipc.HealthPermissions.backgroundAllowedFor(this@OvernightService,tracker,batch.source)) throw com.gw7.netbridge.health.ipc.HealthClientException(com.gw7.netbridge.health.ipc.HealthFailure.PERMISSION_DENIED,"Background sensor permission revoked")
+                            val chunks = mutableListOf<com.gw7.netbridge.health.sync.HealthRecord>()
+                            synchronized(windows) {
+                                fun window(t: Long) = windows.getOrPut(bucket(t)) { OvernightWindow(bucket(t),config.rawPpg,"HEART_BEAT_CONTINUOUS" in available) }
+                                if (batch.source == SensorSource.SAMSUNG && tracker == "HEART_RATE_CONTINUOUS") {
+                                    val ordered = SamsungMeasurements.timedIntervals(batch)
+                                    for ((time, interval) in ordered) {
+                                        if (time !in started..System.currentTimeMillis()+1000 || time <= lastSamsungBeat) continue
+                                        window(time).addBeat(time, interval, batch.source)
+                                        if (interval != null) lastSamsungBeat = time
+                                    }
                                 }
-                                !(tracker=="SPO2_ON_DEMAND" && sample.values.getOrNull(0)?.intValue==2 &&
-                                    (sample.values.getOrNull(1)?.intValue ?: 0) in 70..100)
-                            }.collect()
+                                for (sample in batch.samples) {
+                                    val t = sample.timestampMs
+                                    if (t !in started..System.currentTimeMillis()+1000 || t-started > duration+2000) continue
+                                    val accumulator = window(t)
+                                    accumulator.add(sample)
+                                    if (accumulator.fullRaw()) chunks.addAll(accumulator.drainRaw())
+                                }
+                            }
+                            for (chunk in chunks) if (!store.append(chunk)) throw CancellationException("Raw recording stopped")
+                        }
+                    } }
+                    try {
+                        delay(duration)
+                        withTimeoutOrNull(2000) { coroutineScope {
+                            available.filter { it in capabilities.samsung && it.endsWith("CONTINUOUS") }.forEach { tracker -> launch { client.flush(tracker) } }
                         } }
-                    }
+                    } finally { jobs.forEach { it.cancel() }; jobs.joinAll() }
                 }
             } finally { if(lock.isHeld) lock.release() }
+            if (available.any { !com.gw7.netbridge.health.ipc.HealthPermissions.backgroundAllowedFor(this,it,if (it in capabilities.samsung) SensorSource.SAMSUNG else SensorSource.WEAR) }) return
             val records=synchronized(windows) { windows.values.flatMap { it.records() } }
             if(!HealthBackground.shouldRun(this,store.settings(),store,System.currentTimeMillis())) return
             for(record in records) if(!store.append(record)) return

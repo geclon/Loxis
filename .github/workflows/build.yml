@@ -1,4 +1,4 @@
-name: Build Loxis
+﻿name: Build Loxis
 
 on:
   push:
@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 env:
-  RELEASE_TAG: v1.0.0-beta.3-test.12
-  IOS_BUILD: '46474'
+  RELEASE_TAG: v1.0.0-beta.3-test.13
+  IOS_BUILD: '46475'
 
 jobs:
   installer:

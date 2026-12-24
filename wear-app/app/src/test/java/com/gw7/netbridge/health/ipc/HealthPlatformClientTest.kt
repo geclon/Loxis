@@ -38,6 +38,14 @@ class HealthPlatformClientTest {
         error("Expected failure")
     }
 
+    @Test fun samsungCapabilityNamesPreserveTheAdvertisedAlias() {
+        val caps = HealthCapabilities(setOf(hr,HealthTrackers.MF_BIA_ON_DEMAND),setOf(hr,accel))
+        assertEquals(hr,caps.samsungName(hr))
+        assertEquals(HealthTrackers.MF_BIA_ON_DEMAND,caps.samsungName(HealthTrackers.MFBIA_ON_DEMAND))
+        assertNull(caps.samsungName(accel))
+        assertEquals(setOf(hr,accel,HealthTrackers.MF_BIA_ON_DEMAND),caps.all)
+    }
+
     @Test fun capabilitiesReflectOnlyActualSensorsAndNeverRegister() = runBlocking {
         val s = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER)
         manager.addSensor(s)
@@ -49,7 +57,7 @@ class HealthPlatformClientTest {
 
     @Test fun unknownRestrictedMissingAndDeniedNeverRegister() = runBlocking {
         assertEquals(HealthFailure.UNSUPPORTED_TRACKER, failure("arbitrary"))
-        for (t in HealthTrackers.partnerOnly) assertEquals(HealthFailure.SDK_POLICY_ERROR, failure(t))
+        for (t in HealthTrackers.samsungTypes - HealthTrackers.publicTypes.keys) assertEquals(HealthFailure.SENSOR_UNAVAILABLE, failure(t))
         assertEquals(HealthFailure.SENSOR_UNAVAILABLE, failure(accel))
         manager.addSensor(ShadowSensor.newInstance(Sensor.TYPE_HEART_RATE))
         shadowOf(app).denyPermissions(Manifest.permission.BODY_SENSORS)

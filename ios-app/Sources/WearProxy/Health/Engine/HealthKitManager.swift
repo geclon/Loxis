@@ -57,6 +57,23 @@ enum HealthExportPlan {
     }
 }
 
+struct HealthSleepExportSample {
+    let window: HealthSleepStageWindow
+    let syncID: String
+}
+enum HealthSleepExportPlan {
+    static func samples(_ windows: [HealthSleepStageWindow], includeSleepStages: Bool = false, now: Date = Date()) -> [HealthSleepExportSample] {
+        guard includeSleepStages else { return [] }
+        var seen = Set<String>(), previousEnd = Date.distantPast
+        return windows.sorted { ($0.start, $0.end, $0.recordID) < ($1.start, $1.end, $1.recordID) }.compactMap { window in
+            guard window.stage != .unknown, window.start >= previousEnd, window.end > window.start, window.end <= now,
+                  UUID(uuidString: window.recordID) != nil, seen.insert(window.recordID).inserted else { return nil }
+            previousEnd = window.end
+            return HealthSleepExportSample(window: window, syncID: "com.loxis.health.v1.\(window.recordID).sleepStage")
+        }
+    }
+}
+
 struct HealthExportReport {
     // HealthKit silently ignores an already submitted sync identifier/version.
     let submitted: Int
@@ -94,14 +111,15 @@ actor HealthKitManager {
     private let store = HKHealthStore()
 
     // These methods are user-initiated separately. Export never needs read authorization.
-    func requestExportAuthorization(for records: [HealthRecord]) async throws {
+    func requestExportAuthorization(for records: [HealthRecord], sleepWindows: [HealthSleepStageWindow] = [], includeSleepStages: Bool = false) async throws {
         guard HKHealthStore.isHealthDataAvailable() else { throw Failure.unavailable }
         let metrics = Set(records.flatMap { HealthExportPlan.samples($0).map(\.metric) })
-        let types = Set(metrics.compactMap { Self.type($0) })
+        var types = Set(metrics.compactMap { Self.type($0) })
+        if !HealthSleepExportPlan.samples(sleepWindows, includeSleepStages: includeSleepStages).isEmpty, let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) { types.insert(type) }
         if !types.isEmpty { try await store.requestAuthorization(toShare: types, read: []) }
     }
 
-    func export(records: [HealthRecord]) async throws -> HealthExportReport {
+    func export(records: [HealthRecord], sleepWindows: [HealthSleepStageWindow] = [], includeSleepStages: Bool = false) async throws -> HealthExportReport {
         guard HKHealthStore.isHealthDataAvailable() else { throw Failure.unavailable }
         var selection = HealthExportSelection(), submitted = 0, unsupported = 0
         var batch = [HKSample]()
@@ -129,6 +147,22 @@ actor HealthKitManager {
                     submitted += batch.count
                     batch.removeAll(keepingCapacity: true)
                 }
+            }
+        }
+        if let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) {
+            for candidate in HealthSleepExportPlan.samples(sleepWindows, includeSleepStages: includeSleepStages) {
+                guard store.authorizationStatus(for: type) == .sharingAuthorized else { unsupported += 1; continue }
+                let value: HKCategoryValueSleepAnalysis
+                switch candidate.window.stage {
+                case .awake: value = .awake
+                case .light: value = .asleepCore
+                case .deep: value = .asleepDeep
+                case .rem: value = .asleepREM
+                case .unknown: continue
+                }
+                batch.append(HKCategorySample(type: type, value: value.rawValue, start: candidate.window.start, end: candidate.window.end,
+                    metadata: [HKMetadataKeySyncIdentifier: candidate.syncID, HKMetadataKeySyncVersion: NSNumber(value: 1)]))
+                if batch.count == 128 { try await store.save(batch); submitted += batch.count; batch.removeAll(keepingCapacity: true) }
             }
         }
         if !batch.isEmpty { try await store.save(batch); submitted += batch.count }

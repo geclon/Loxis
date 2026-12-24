@@ -39,6 +39,21 @@ class HealthIntegration(unittest.TestCase):
             strings = (ios / f"Sources/WearProxy/Resources/{locale}.lproj/Localizable.strings").read_text(encoding="utf8")
             self.assertIn('"tab.health"', strings)
 
+    def test_samsung_query_permissions_and_measurement_actions(self):
+        base = ROOT / "wear-app/app/src/main"
+        manifest = ET.parse(base / "AndroidManifest.xml").getroot()
+        self.assertIsNotNone(manifest.find(f"queries/package[@{ANDROID}name='com.samsung.android.service.health']"))
+        permissions = {p.get(ANDROID + "name") for p in manifest.findall("uses-permission")}
+        self.assertTrue({"android.permission.health.READ_HEART_RATE", "android.permission.health.READ_OXYGEN_SATURATION",
+                         "android.permission.health.READ_SKIN_TEMPERATURE", "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND",
+                         "com.samsung.android.hardware.sensormanager.permission.READ_ADDITIONAL_HEALTH_DATA"} <= permissions)
+        dashboard = (ROOT / "ios-app/Sources/UI/Health/HealthDashboardView.swift").read_text(encoding="utf8")
+        for key in ("heartRate", "hrv", "breathing", "spo2", "skinTemp", "bia", "ecg", "sweatLoss"):
+            self.assertIn(f'("{key}",', dashboard)
+        self.assertFalse(list((ROOT / "wear-app/app").glob("libs/*.aar")))
+        run_service = manifest.find(f"application/service[@{ANDROID}name='.health.measure.SweatLossService']")
+        self.assertEqual(run_service.get(ANDROID + "exported"), "false")
+
     def test_legacy_installer_keeps_health_permissions_and_battery_unchanged(self):
         for file in ("setup-watch.bat", "setup-watch-unix.ps1"):
             text = (ROOT / "tools" / file).read_text(encoding="utf8").lower()

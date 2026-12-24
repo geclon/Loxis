@@ -48,6 +48,37 @@ class BackgroundFeaturesTest {
         assertEquals(40.0,r.values.getValue("rmssdMs"),0.01)
         assertEquals(2.0,r.values.getValue("motionVariance"),0.01)
     }
+    @Test fun samsungIntegerAxesMatchPublicSIAndPreserveSource() {
+        val wear=OvernightWindow(0,false,false); val samsung=OvernightWindow(0,false,false)
+        val scale=9.81/(16383.75/4)
+        for ((t,z) in listOf(1000L to 4000,2000L to 4500)) {
+            wear.add(SensorSample("ACCELEROMETER_CONTINUOUS",t,listOf(f(0f),f(0f),f((z*scale).toFloat()))))
+            samsung.add(SensorSample("ACCELEROMETER_CONTINUOUS",t,listOf(i(0),i(0),i(z)),com.gw7.netbridge.health.ipc.SensorSource.SAMSUNG))
+        }
+        assertEquals(wear.records().single().values.getValue("motionVariance"),samsung.records().single().values.getValue("motionVariance"),.00001)
+        assertEquals("samsung",samsung.records().single().source)
+    }
+    @Test fun screenOffBatchTimesCrossRealBucketBoundaries() {
+        val source = com.gw7.netbridge.health.ipc.SensorSource.SAMSUNG
+        val tracker = "HEART_RATE_CONTINUOUS"
+        val first = SensorSample(tracker,299000,listOf(65,0,1,2,1000,0,1000,0).map(::i),source)
+        val last = SensorSample(tracker,300500,listOf(64,0,1,0).map(::i),source)
+        val batch = com.gw7.netbridge.health.ipc.SensorBatch(tracker,source,listOf(first,last))
+        val beats = com.gw7.netbridge.health.measure.SamsungMeasurements.timedIntervals(batch)
+        assertEquals(listOf(299500L to 1000,300500L to 1000),beats)
+        assertEquals(listOf(0L,300000L),beats.map { bucket(it.first) })
+    }
+    @Test fun ppgCaptureDrainsAllFramesInBoundedChunks() {
+        val window=OvernightWindow(0,true,false)
+        val records=mutableListOf<com.gw7.netbridge.health.sync.HealthRecord>()
+        for (index in 0 until 1025) {
+            window.add(SensorSample("PPG_CONTINUOUS",index.toLong(),listOf(1,0,2,0,3,0).map(::i),com.gw7.netbridge.health.ipc.SensorSource.SAMSUNG))
+            if (window.fullRaw()) records.addAll(window.drainRaw())
+        }
+        records.addAll(window.records())
+        assertEquals(listOf(512.0,512.0,1.0),records.map { it.values.getValue("frames") })
+        assertTrue(records.all { it.source == "samsung" })
+    }
     @Test fun noContactAndOffWristNeverProduceValues() {
         val w=OvernightWindow(0,false,false)
         w.add(SensorSample("HEART_RATE_CONTINUOUS",12,listOf(i(66),i(0),i(0),i(0))))

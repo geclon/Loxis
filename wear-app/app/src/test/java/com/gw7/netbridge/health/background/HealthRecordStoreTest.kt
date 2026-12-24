@@ -28,6 +28,21 @@ class HealthRecordStoreTest {
     @After fun close()=HealthRecordStore.closeForTest(ctx)
     private fun record(n:Int)=HealthRecord(stableId("test$n"),"heartRate",t+n,t+n,mapOf("bpm" to 60.0),"wear","measured")
 
+    @Test fun profileRequiresConsentAndIsErased() = runBlocking {
+        val profile = com.gw7.netbridge.health.sync.HealthUserProfile(170.0,65.0,"female",33)
+        assertFalse(store.saveProfile(profile)); assertNull(store.profile())
+        store.configure(HealthSettings(enabled=true),t)
+        assertTrue(store.saveProfile(profile)); assertEquals(profile,store.profile())
+        HealthRecordStore.closeForTest(ctx); store=HealthRecordStore(ctx)
+        assertEquals(profile,store.profile())
+        store.deleteProfile(); assertNull(store.profile())
+        assertTrue(store.saveProfile(profile)); store.clear(); assertNull(store.profile())
+        assertTrue(store.saveProfile(profile)); store.configure(HealthSettings(),t+10); assertNull(store.profile())
+        assertFalse(store.saveProfile(profile))
+        store.configure(HealthSettings(enabled=true),t+20)
+        assertFalse(store.saveProfile(profile,t))
+        assertNull(store.profile())
+    }
     @Test fun masterOffIsDefaultAndRevocationPurges()=runBlocking {
         assertFalse(store.settings().enabled); assertFalse(store.append(record(1)))
         store.configure(HealthSettings(enabled=true),t)

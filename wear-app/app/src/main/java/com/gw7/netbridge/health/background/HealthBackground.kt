@@ -16,6 +16,9 @@ import androidx.health.services.client.data.DataType
 import androidx.health.services.client.data.PassiveListenerConfig
 import androidx.health.services.client.data.UserActivityState
 import com.gw7.netbridge.health.ipc.HealthPlatformClient
+import com.gw7.netbridge.health.ipc.HealthPermissions
+import com.gw7.netbridge.health.ipc.HealthTrackers
+import com.gw7.netbridge.health.ipc.SensorSource
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,8 +38,8 @@ object HealthBackground {
     private const val EXPIRY_JOB=0x4c48003
     private fun has(c:Context,name:String) = c.checkSelfPermission(name)==PackageManager.PERMISSION_GRANTED
     internal fun activityGranted(c:Context)=has(c,Manifest.permission.ACTIVITY_RECOGNITION)
-    internal fun sensorsGranted(c:Context) = has(c,Manifest.permission.BODY_SENSORS) &&
-        (Build.VERSION.SDK_INT<33 || has(c,"android.permission.BODY_SENSORS_BACKGROUND"))
+    internal fun sensorsGranted(c:Context) = HealthPermissions.missingFor(c,HealthTrackers.HEART_RATE_CONTINUOUS).isEmpty() &&
+        (Build.VERSION.SDK_INT<33 || has(c,HealthPermissions.background(Build.VERSION.SDK_INT,c.applicationInfo.targetSdkVersion)))
 
     /** Local settings screen only. Never requests or grants OS permissions. */
     suspend fun configure(context:Context, settings:HealthSettings):String=withContext(Dispatchers.IO) {
@@ -53,6 +56,7 @@ object HealthBackground {
             store.configure(next,System.currentTimeMillis())
             changes.value+=1
             if(previous!=next) c.stopService(Intent(c,OvernightService::class.java))
+            if(!next.enabled) c.stopService(Intent(c,com.gw7.netbridge.health.measure.SweatLossService::class.java))
             configureSchedule(c,next)
             val report=if(!previous.passive && !previous.overnight && !next.passive && !next.overnight)
                 if(next.enabled) "Local collection enabled; background monitoring off." else "Local health data cleared. Collection off."
@@ -62,14 +66,20 @@ object HealthBackground {
     }
 
     internal suspend fun shouldRun(c:Context, s:HealthSettings, store:HealthRecordStore, now:Long):Boolean {
-        if(!s.enabled || !s.overnight || !sensorsGranted(c) || store.paused(now)) return false
+        if(!s.enabled || !s.overnight || HealthPlatformClient(c).policyBlocked() || store.paused(now)) return false
         val hour=Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).hour
-        if(s.scheduleStartHour!=null) return s.insideSchedule(hour)
-        if(!activityGranted(c)) return false
-        val since=store.asleepSince() ?: return false
-        // A reboot invalidates the previous system sleep state. Await a fresh event instead
-        // of silently rearming while the wearer may already be awake.
-        return since >= now-android.os.SystemClock.elapsedRealtime() && now-since in 0 until 12L*60*60_000
+        if (s.scheduleStartHour != null) {
+            if (!s.insideSchedule(hour)) return false
+        } else {
+            if (!activityGranted(c)) return false
+            val since = store.asleepSince() ?: return false
+            if (since < now-android.os.SystemClock.elapsedRealtime() || now-since !in 0 until 12L*60*60_000) return false
+        }
+        val caps = try { HealthPlatformClient(c).capabilities() } catch (e: CancellationException) { throw e } catch (_: Exception) { return false }
+        val candidates = setOf(HealthTrackers.HEART_RATE_CONTINUOUS,HealthTrackers.HEART_BEAT_CONTINUOUS,HealthTrackers.ACCELEROMETER_CONTINUOUS,HealthTrackers.SKIN_TEMPERATURE_CONTINUOUS) + if (s.rawPpg) setOf(HealthTrackers.PPG_CONTINUOUS) else emptySet()
+        return candidates.any { tracker ->
+            tracker in caps.all && HealthPermissions.backgroundAllowedFor(c,tracker,if (tracker in caps.samsung) SensorSource.SAMSUNG else SensorSource.WEAR)
+        }
     }
     internal suspend fun updateOvernight(c:Context):Boolean {
         val store=HealthRecordStore(c); val intent=Intent(c,OvernightService::class.java)

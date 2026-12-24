@@ -29,6 +29,34 @@ class MeasurementSessionTest {
         assertEquals(1500L,start);assertEquals(74.0,values["bpm"]!!,.001)
         assertThrows(SessionIssue::class.java) { c.finish(30_000) }
     }
+    @Test fun samsungBatchConsumesEveryValidIbiAndKeepsInvalidMarkers() {
+        val batch = SensorSample(HealthTrackers.HEART_RATE_CONTINUOUS,1000,
+            listOf(60,0,1,3,900,0,1000,1,1100,0).map { SensorValue(intValue=it) },
+            com.gw7.netbridge.health.ipc.SensorSource.SAMSUNG)
+        assertEquals(listOf(900,null,1100),SamsungMeasurements.intervals(batch))
+    }
+    @Test fun oxygenAndTemperatureRequireTerminalStatus() {
+        val oxygen = SensorSample(HealthTrackers.SPO2_ON_DEMAND,1000,listOf(2,97,70,1).map { SensorValue(intValue=it) })
+        assertEquals(97.0,SamsungMeasurements.terminal(oxygen)!!.getValue("percent"),0.0)
+        assertNull(SamsungMeasurements.terminal(oxygen.copy(values=listOf(1,97,70,1).map { SensorValue(intValue=it) })))
+        val temp = SensorSample(HealthTrackers.SKIN_TEMPERATURE_ON_DEMAND,1000,listOf(SensorValue(floatValue=33f),SensorValue(floatValue=24f),SensorValue(intValue=0)))
+        assertEquals(33.0,SamsungMeasurements.terminal(temp)!!.getValue("celsius"),0.0)
+    }
+    @Test fun compositionAndSweatLossRequireCompleteTerminalValues() {
+        val body = SensorSample(HealthTrackers.BIA_ON_DEMAND,1000,listOf(SensorValue(intValue=0)) + listOf(24f,15f,40f,35f,22f,1500f,76f,50f,100f,450f,-10f).map { SensorValue(floatValue=it) })
+        val composition = SamsungMeasurements.terminal(body)!!
+        assertEquals(24.0,composition.getValue("bodyFatPercent"),0.0)
+        assertEquals(50.0,composition.getValue("leanMassKg"),0.0)
+        assertEquals(10,composition.size)
+        assertNull(SamsungMeasurements.terminal(body.copy(values=body.values.dropLast(1))))
+        val mfValues = listOf(100f,1f,200f,2f,300f,3f,400f,4f).map { SensorValue(floatValue=it) }
+        val mf = SensorSample(HealthTrackers.MF_BIA_ON_DEMAND,1000,mfValues+listOf(SensorValue(intValue=0),SensorValue(floatValue=100f)))
+        assertEquals(8,SamsungMeasurements.terminal(mf)!!.size)
+        assertNull(SamsungMeasurements.terminal(mf.copy(values=mfValues+listOf(SensorValue(intValue=23),SensorValue(floatValue=25f)))))
+        val sweat = SensorSample(HealthTrackers.SWEAT_LOSS,1000,listOf(SensorValue(floatValue=500f),SensorValue(intValue=0)))
+        assertEquals(500.0,SamsungMeasurements.terminal(sweat)!!.getValue("sweatLossMl"),0.0)
+        assertNull(SamsungMeasurements.terminal(sweat.copy(values=sweat.values.reversed())))
+    }
     @Test fun breathingCompletesWithoutRegisteringASensor() = runBlocking {
         var time=0L
         val kinds=mutableSetOf<String>()

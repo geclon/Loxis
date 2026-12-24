@@ -5,5 +5,5 @@
 "NSContactsUsageDescription" = "Loxis syncs iPhone contacts to your Wear OS watch at your request.";
 "NSLocalNetworkUsageDescription" = "Loxis routes TCP and UDP requests from your watch over the iPhone local or cellular network and transfers files over Wi-Fi between iPhone and Wear OS watch.";
 "NSPhotoLibraryAddUsageDescription" = "Loxis saves photos, screenshots, and videos received from your Wear OS watch to your Photo Library.";
-"NSHealthShareUsageDescription" = "Loxis reads Health data to prevent duplicate entries while syncing with your Wear OS watch.";
-"NSHealthUpdateUsageDescription" = "Loxis writes steps, heart rate, sleep stages, and workouts from your Wear OS watch into Health.";
+"NSHealthShareUsageDescription" = "Loxis optionally reads height, weight, age and biological sex to prepare a profile for your watch.";
+"NSHealthUpdateUsageDescription" = "Loxis exports measurements you select to Health. Estimated sleep stages require separate authorization.";

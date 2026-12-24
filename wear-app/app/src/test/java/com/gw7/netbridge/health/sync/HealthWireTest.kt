@@ -21,6 +21,18 @@ class HealthWireTest {
         assertTrue(HealthWire.isAck(HealthWire.ack(id),id))
         assertFalse(HealthWire.isAck(HealthWire.ack(id),id.replace("1","2")))
     }
+    @Test fun samsungMeasurementsAndRealSizedPayloadsRoundTrip() {
+        for (kind in HealthWire.measures) {
+            val record = row.copy(kind=kind,source="samsung")
+            assertEquals(record,HealthWire.decodeRecord(HealthWire.encodeRecord(record)))
+        }
+        for ((kind, bytes) in listOf("ecg" to 12500,"ecg" to 15000,"ppg" to 10240)) {
+            val payload = java.util.Base64.getEncoder().encodeToString(ByteArray(bytes) { it.toByte() })
+            val record = row.copy(kind=kind,source="samsung",payloadBase64=payload)
+            assertEquals(record,HealthWire.decodeRecord(HealthWire.encodeRecord(record)))
+            assertTrue(HealthWire.records(record).size < HealthWire.MAX_BYTES)
+        }
+    }
     @Test fun rejectsBadData(){
         for(r in listOf(row.copy(id="watch"),row.copy(values=mapOf("x" to Double.NaN)),
             row.copy(startMs=10),row.copy(payloadBase64="AA=="),row.copy(kind="ecg",payloadBase64="AA=="),

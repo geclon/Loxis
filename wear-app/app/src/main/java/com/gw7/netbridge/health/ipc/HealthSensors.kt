@@ -1,16 +1,19 @@
 package com.gw7.netbridge.health.ipc
 
-import android.Manifest
-import android.content.Context
-import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorManager
-import android.os.Build
 import kotlin.math.roundToInt
 
-/** Contract for public watch sensors. An empty slot means unavailable, never a zero reading. */
+/** Typed slots from supported watch sensors. An empty slot means unavailable, never a zero reading. */
 data class SensorValue(val intValue: Int? = null, val floatValue: Float? = null, val longValue: Long? = null)
-data class SensorSample(val trackerType: String, val timestampMs: Long, val values: List<SensorValue>)
+enum class SensorSource { SAMSUNG, WEAR }
+data class SensorSample(val trackerType: String, val timestampMs: Long, val values: List<SensorValue>, val source: SensorSource = SensorSource.WEAR)
+data class SensorBatch(val trackerType: String, val source: SensorSource, val samples: List<SensorSample>)
+data class HealthCapabilities(val samsung: Set<String>, val public: Set<String>) {
+    val all get() = samsung + public
+    fun samsungName(tracker: String): String? = tracker.takeIf { it in samsung } ?:
+        if (tracker == HealthTrackers.MFBIA_ON_DEMAND) HealthTrackers.MF_BIA_ON_DEMAND.takeIf { it in samsung } else null
+}
 data class TrackerUserProfile(val heightCm: Float, val weightKg: Float, val gender: Int, val age: Int)
 
 object HealthTrackers {
@@ -23,34 +26,22 @@ object HealthTrackers {
         HEART_BEAT_CONTINUOUS to Sensor.TYPE_HEART_BEAT,
         ACCELEROMETER_CONTINUOUS to Sensor.TYPE_ACCELEROMETER,
     )
-    internal val partnerOnly = setOf(
-        "SPO2_ON_DEMAND", "SKIN_TEMPERATURE_ON_DEMAND", "SKIN_TEMPERATURE_CONTINUOUS",
-        "ECG_ON_DEMAND", "BIA_ON_DEMAND", "MFBIA_ON_DEMAND", "SWEAT_LOSS",
-        "PPG_CONTINUOUS", "PPG_ON_DEMAND", "EDA_CONTINUOUS",
-    )
+    const val SPO2_ON_DEMAND = "SPO2_ON_DEMAND"
+    const val SKIN_TEMPERATURE_ON_DEMAND = "SKIN_TEMPERATURE_ON_DEMAND"
+    const val SKIN_TEMPERATURE_CONTINUOUS = "SKIN_TEMPERATURE_CONTINUOUS"
+    const val ECG_ON_DEMAND = "ECG_ON_DEMAND"
+    const val BIA_ON_DEMAND = "BIA_ON_DEMAND"
+    const val MFBIA_ON_DEMAND = "MFBIA_ON_DEMAND"
+    const val MF_BIA_ON_DEMAND = "MF_BIA_ON_DEMAND"
+    const val SWEAT_LOSS = "SWEAT_LOSS"
+    const val PPG_CONTINUOUS = "PPG_CONTINUOUS"
+    const val PPG_ON_DEMAND = "PPG_ON_DEMAND"
+    const val EDA_CONTINUOUS = "EDA_CONTINUOUS"
+    internal val samsungTypes = setOf(HEART_RATE_CONTINUOUS, ACCELEROMETER_CONTINUOUS, SPO2_ON_DEMAND, SKIN_TEMPERATURE_ON_DEMAND, SKIN_TEMPERATURE_CONTINUOUS, ECG_ON_DEMAND, BIA_ON_DEMAND, MFBIA_ON_DEMAND, MF_BIA_ON_DEMAND, SWEAT_LOSS, PPG_CONTINUOUS, PPG_ON_DEMAND, EDA_CONTINUOUS)
 }
 
-enum class HealthFailure { PERMISSION_DENIED, SENSOR_UNAVAILABLE, SDK_POLICY_ERROR, UNSUPPORTED_TRACKER, SENSOR_FAILURE }
+enum class HealthFailure { PERMISSION_DENIED, SENSOR_UNAVAILABLE, SDK_POLICY_ERROR, UNSUPPORTED_TRACKER, SENSOR_FAILURE, SERVICE_DISCONNECTED, PROTOCOL_ERROR, TIMEOUT, BUSY }
 class HealthClientException(val reason: HealthFailure, message: String) : IllegalStateException(message)
-
-object HealthPermissions {
-    private const val READ_HEART_RATE = "android.permission.health.READ_HEART_RATE"
-
-    /** Foreground sensor access only. The caller asks the wearer before collecting. */
-    fun requiredFor(context: Context, trackerType: String): Set<String> =
-        requiredFor(trackerType, Build.VERSION.SDK_INT, context.applicationInfo.targetSdkVersion)
-
-    internal fun requiredFor(trackerType: String, sdk: Int, target: Int): Set<String> = when (trackerType) {
-        HealthTrackers.HEART_RATE_CONTINUOUS, HealthTrackers.HEART_BEAT_CONTINUOUS ->
-            setOf(if (sdk >= 36 && target >= 36) READ_HEART_RATE else Manifest.permission.BODY_SENSORS)
-        else -> emptySet()
-    }
-
-    fun missingFor(context: Context, trackerType: String): Set<String> =
-        requiredFor(context, trackerType).filterTo(mutableSetOf()) {
-            context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
-        }
-}
 
 /** Session-local UTC anchor keeps elapsed-time intervals independent of wall-clock corrections. */
 internal class SampleDecoder(

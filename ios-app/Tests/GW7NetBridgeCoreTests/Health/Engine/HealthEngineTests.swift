@@ -76,7 +76,7 @@ final class HealthEngineTests: XCTestCase {
         }
     }
 
-    func testNightWindowsNeverFillDutyCycleGapsOrClaimSleepStages() throws {
+    func testNightWindowsPreserveDutyCycleGapsAndProvisionalReadiness() throws {
         let entries = night(0)
         let summary = HealthAnalytics.dashboard(records: entries + entries, now: now, calendar: utc)
         let night = try XCTUnwrap(summary.latestNight)
@@ -85,7 +85,9 @@ final class HealthEngineTests: XCTestCase {
         XCTAssertEqual(night.windows[0].activity, .still)
         XCTAssertEqual(night.windows[1].activity, .moving)
         XCTAssertEqual(night.meanSpO2, 97)
-        XCTAssertNil(summary.readiness)
+        XCTAssertEqual(summary.readiness, 50)
+        XCTAssertTrue(summary.readinessIsProvisional)
+        XCTAssertEqual(night.stageWindows.count, 8)
         XCTAssertNil(night.wristDeltaCelsius)
     }
 
@@ -101,8 +103,8 @@ final class HealthEngineTests: XCTestCase {
         XCTAssertNil(HealthAnalytics.dashboard(records: Array(night(0).prefix(2)) + baseline,
                                                now: now, calendar: utc).readiness)
         XCTAssertNil(HealthAnalytics.dashboard(records: baseline, now: now, calendar: utc).readiness)
-        XCTAssertNil(HealthAnalytics.dashboard(records: night(0) + (15...21).flatMap { night($0) },
-                                               now: now, calendar: utc).readiness)
+        XCTAssertTrue(HealthAnalytics.dashboard(records: night(0) + (15...21).flatMap { night($0) },
+                                               now: now, calendar: utc).readinessIsProvisional)
     }
 
     func testMissingMotionAndRejectedFieldsStayUnknown() throws {
@@ -111,8 +113,79 @@ final class HealthEngineTests: XCTestCase {
                        start: dateMs - 120_000, end: dateMs)
         let data = HealthAnalytics.dashboard(records: [w], now: now, calendar: utc)
         XCTAssertEqual(data.latestNight?.windows.first?.activity, .unknown)
+        XCTAssertEqual(data.latestNight?.stageWindows.first?.stage, .unknown)
         XCTAssertNil(data.latestNight?.meanSpO2); XCTAssertNil(data.latestNight?.medianHR)
         XCTAssertNil(data.readiness)
+    }
+
+    func testNoonGroupingAcrossDSTAndOverlapRejection() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let first = try XCTUnwrap(calendar.date(from: DateComponents(year: 2025, month: 3, day: 8, hour: 23, minute: 55)))
+        let second = try XCTUnwrap(calendar.date(from: DateComponents(year: 2025, month: 3, day: 9, hour: 3, minute: 5)))
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2025, month: 3, day: 9, hour: 12)))
+        func window(_ date: Date) -> HealthRecord {
+            let start = Int64(date.timeIntervalSince1970 * 1000)
+            return record("overnightWindow", ["hrMedianBpm": 65, "sdnnMs": 45, "motionVariance": 0.01], start: start, end: start+180_000)
+        }
+        let a = window(first), b = window(second), overlap = window(first.addingTimeInterval(60))
+        let summary = HealthAnalytics.dashboard(records: [a,b,a,overlap], now: now, calendar: calendar)
+        XCTAssertEqual(summary.nights.count,1)
+        let night = try XCTUnwrap(summary.latestNight)
+        XCTAssertEqual(night.coverageMinutes,6,accuracy:0.00001)
+        XCTAssertEqual(night.stageWindows.map(\.recordID),[a.id,b.id])
+        XCTAssertNil(summary.readiness)
+    }
+
+    func testInjectedStagesAndNightMetrics() throws {
+        struct Fixed: HealthSleepStageClassifying {
+            func classify(_ windows: [HealthSleepFeatures]) -> [HealthSleepStage] {
+                let stages: [HealthSleepStage] = [.awake, .light, .deep, .rem, .unknown]
+                return windows.indices.map { stages[$0 % 5] }
+            }
+        }
+        let records = night(0).enumerated().map { index, entry in
+            record(entry.kind, entry.values.merging(["spo2MinPercent": Double(93-index), "hrMinBpm": Double(60-index), "rmssdMs": Double(20+index), "respiratoryEstimatePerMin": 15]) { _, new in new }, id: entry.id, start: entry.startMs, end: entry.endMs)
+        }
+        let summary = HealthAnalytics.dashboard(records: records, now: now, calendar: utc, stageClassifier: Fixed())
+        let night = try XCTUnwrap(summary.latestNight)
+        XCTAssertEqual(night.minSpO2, 86)
+        XCTAssertEqual(night.minHR, 53)
+        XCTAssertEqual(night.medianRMSSDMs, 23.5)
+        XCTAssertEqual(night.meanRespiratoryRate, 15)
+        XCTAssertEqual(night.stageWindows.count, 8)
+        XCTAssertEqual(night.stageWindows[4].stage, .unknown)
+        XCTAssertEqual(try XCTUnwrap(night.sleepEfficiencyPercent), 500.0/7.0, accuracy: 0.0001)
+    }
+
+    func testSixPriorNightsRemainProvisional() {
+        let summary = HealthAnalytics.dashboard(records: night(0) + (1...6).flatMap { night($0) }, now: now, calendar: utc)
+        XCTAssertEqual(summary.readiness, 50)
+        XCTAssertTrue(summary.readinessIsProvisional)
+        XCTAssertEqual(summary.baselineNights, 6)
+    }
+
+    func testSleepExportOptInAndStableIdentifiers() {
+        let stages: [HealthSleepStage] = [.awake, .light, .deep, .rem, .unknown]
+        let windows = stages.enumerated().map { index, stage in
+            HealthSleepStageWindow(recordID: UUID().uuidString.lowercased(), start: now.addingTimeInterval(Double(index*60-600)), end: now.addingTimeInterval(Double(index*60-540)), stage: stage)
+        }
+        XCTAssertTrue(HealthSleepExportPlan.samples(windows).isEmpty)
+        let export = HealthSleepExportPlan.samples(windows, includeSleepStages: true, now: now)
+        XCTAssertEqual(export.count, 4)
+        XCTAssertEqual(export.map(\.window.stage), [.awake,.light,.deep,.rem])
+        XCTAssertEqual(export.map(\.syncID), HealthSleepExportPlan.samples(windows, includeSleepStages: true, now: now).map(\.syncID))
+    }
+
+    func testSleepExportRejectsOverlapFutureAndDuplicateUUIDs() {
+        let id = UUID().uuidString.lowercased()
+        let a = HealthSleepStageWindow(recordID: id, start: now.addingTimeInterval(-120), end: now.addingTimeInterval(-60), stage: .light)
+        let overlapping = HealthSleepStageWindow(recordID: UUID().uuidString.lowercased(), start: now.addingTimeInterval(-90), end: now.addingTimeInterval(-30), stage: .deep)
+        let duplicate = HealthSleepStageWindow(recordID: id, start: now.addingTimeInterval(-60), end: now, stage: .rem)
+        let future = HealthSleepStageWindow(recordID: UUID().uuidString.lowercased(), start: now, end: now.addingTimeInterval(60), stage: .awake)
+        let result = HealthSleepExportPlan.samples([a, overlapping, duplicate, future], includeSleepStages: true, now: now)
+        XCTAssertEqual(result.count, 1)
+        XCTAssertEqual(result.first?.window.recordID, id)
     }
 
     private func ecg(seconds: Int) -> HealthRecord {
@@ -125,6 +198,7 @@ final class HealthEngineTests: XCTestCase {
     func testTraceDecodingChecksEndiannessAndRejectsMismatches() throws {
         let trace = try ECGTrace(record: ecg(seconds: 30))
         XCTAssertEqual(trace.samples.count, 7_500)
+        XCTAssertEqual(try ECGTrace(record: ecg(seconds: 25)).samples.count, 6_250)
         XCTAssertEqual(Array(trace.samples.prefix(2)), [1_000, -1_000])
         let values = ["sampleRateHz": 250.0, "durationSec": 30.0]
         for payload in ["AQ==", "AQI=", "not base64"] {

@@ -17,9 +17,9 @@ class PublicSensorDecoderTest {
         assertEquals(legacy, HealthPermissions.requiredFor(hr, 36, 30))
         assertEquals(granular, HealthPermissions.requiredFor(hr, 36, 36))
         assertEquals(granular, HealthPermissions.requiredFor(beat, 37, 37))
-        for (t in HealthTrackers.partnerOnly + accel + "UNKNOWN") {
-            assertTrue(HealthPermissions.requiredFor(t, 36, 36).isEmpty())
-        }
+        assertTrue(HealthPermissions.requiredFor(accel, 36, 36, SensorSource.WEAR).isEmpty())
+        assertEquals(setOf("android.permission.ACTIVITY_RECOGNITION"), HealthPermissions.requiredFor(accel, 36, 36))
+        assertEquals(setOf(HealthPermissions.ADDITIONAL), HealthPermissions.requiredFor(HealthTrackers.ECG_ON_DEMAND, 36, 36))
     }
 
     @Test fun heartRateIsMeasuredAndNeverFabricatesBeatIntervals() {

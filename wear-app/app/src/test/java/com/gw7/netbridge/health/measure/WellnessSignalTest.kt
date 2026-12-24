@@ -34,6 +34,13 @@ class WellnessSignalTest {
             assertTrue(if(invert) bb.getShort(250)<-750 else bb.getShort(250)>750)
         }
     }
+    @Test fun dcOffsetsAreRemovedBeforeResidualValidation() {
+        for (offset in listOf(-40.0,40.0)) {
+            val result = EcgTrace.process(trace().map { it.copy(mv = it.mv + offset) },500)
+            assertNotNull(result)
+            assertEquals(15000,result!!.littleEndianMicrovolts.size)
+        }
+    }
     @Test fun mainsSuppressedWithoutShiftingPeakTime() {
         fun floats(noisy:Boolean):List<Double> {
             val b=ByteBuffer.wrap(EcgTrace.process(trace(mains=noisy),500)!!.littleEndianMicrovolts).order(ByteOrder.LITTLE_ENDIAN)
@@ -47,12 +54,32 @@ class WellnessSignalTest {
     @Test fun invalidTracesNotExported() {
         val points=trace().toMutableList()
         val p=points[5000]
-        for (bad in listOf(p.copy(timeMs=p.timeMs+5),p.copy(contact=false),p.copy(mv=Double.NaN),p.copy(mv=80.0))) {
+        for (bad in listOf(p.copy(timeMs=p.timeMs+5),p.copy(contact=false),p.copy(mv=Double.NaN),p.copy(mv=200.0))) {
             points[5000]=bad;assertNull(EcgTrace.process(points,500))
         }
         assertNull(EcgTrace.process(points.drop(1),500))
         assertNull(EcgTrace.process(points,333))
         assertNull(EcgTrace.process(List(8_000){EcgTrace.Point(4L*it,.1,true)},250))
+    }
+    @Test fun ecgContactCarriesAcrossBatchesAndSequenceWrap() {
+        fun sample(index: Int, lead: Int, seq: Int) = com.gw7.netbridge.health.ipc.SensorSample(
+            com.gw7.netbridge.health.ipc.HealthTrackers.ECG_ON_DEMAND,index*2L,
+            listOf(com.gw7.netbridge.health.ipc.SensorValue(floatValue=sin(2*PI*index/500).toFloat()),
+                com.gw7.netbridge.health.ipc.SensorValue(intValue=0),com.gw7.netbridge.health.ipc.SensorValue(intValue=lead),
+                com.gw7.netbridge.health.ipc.SensorValue(intValue=seq)))
+        val good = EcgContactCollector()
+        val gap = EcgContactCollector()
+        for (index in 0 until 13_500) {
+            val point = sample(index,if(index%10==0) 0 else -1,(250+index/10)%256)
+            good.add(point)
+            if(index !in 7000..7009) gap.add(point)
+        }
+        assertEquals(12500,good.result()!!.littleEndianMicrovolts.size)
+        assertEquals(2000L,good.result()!!.startMs)
+        assertNull(gap.result())
+        val unknown = EcgContactCollector()
+        for (index in 0 until 13_500) unknown.add(sample(index,-1,0))
+        assertNull(unknown.result())
     }
     @Test fun cadenceSuppressesResetsAndGaps() {
         val c=RunCadence()

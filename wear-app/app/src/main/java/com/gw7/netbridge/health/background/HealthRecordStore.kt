@@ -59,6 +59,35 @@ class HealthRecordStore(context: Context) {
             j.getInt("active"), j.getInt("rest"))
     } ?: HealthSettings()
 
+    suspend fun saveProfile(profile: com.gw7.netbridge.health.sync.HealthUserProfile, acceptedAt: Long = System.currentTimeMillis()): Boolean = tx { d ->
+        require(profile.heightCm in 40.0..250.0 && profile.weightKg in 5.0..400.0 && profile.age in 1..120 && profile.sex in setOf("female", "male"))
+        if (!d.settings().enabled || acceptedAt < (d.key("masterSince")?.toLongOrNull() ?: Long.MAX_VALUE)) return@tx false
+        d.put("profile.v1", JSONObject().put("heightCm", profile.heightCm).put("weightKg", profile.weightKg).put("sex", profile.sex).put("age", profile.age))
+        true
+    }
+    suspend fun profile(): com.gw7.netbridge.health.sync.HealthUserProfile? = tx { d ->
+        if (!d.settings().enabled) return@tx null
+        d.key("profile.v1")?.let { JSONObject(it) }?.let { com.gw7.netbridge.health.sync.HealthUserProfile(it.getDouble("heightCm"), it.getDouble("weightKg"), it.getString("sex"), it.getInt("age")) }
+            ?.takeIf { it.heightCm in 40.0..250.0 && it.weightKg in 5.0..400.0 && it.age in 1..120 && it.sex in setOf("female", "male") }
+    }
+    suspend fun deleteProfile() { tx { it.delete("kv", "k=?", arrayOf("profile.v1")) } }
+
+    suspend fun stressWithBaseline(record: HealthRecord): HealthRecord = tx { d ->
+        require(record.kind == "stress")
+        val list = d.key("hrv.baseline.v1")?.let { org.json.JSONArray(it) } ?: org.json.JSONArray()
+        val previous = (0 until list.length()).map { list.getJSONObject(it) }
+            .filter { it.getLong("at") >= record.startMs - 14*DAY }
+            .map { it.getDouble("rmssd") }.filter { it.isFinite() && it > 0 }.sorted()
+        val values = record.values.toMutableMap()
+        values["baselineSessions"] = previous.size.toDouble()
+        val rmssd = values["rmssdMs"]
+        if (previous.size >= 7 && rmssd != null && rmssd > 0) {
+            val median = (previous[(previous.size-1)/2] + previous[previous.size/2])/2
+            values["variabilityRelativePercent"] = 100*(rmssd/median-1)
+            record.copy(values=values,quality="estimated")
+        } else record.copy(values=values,quality="unknown")
+    }
+
     internal suspend fun expire() { tx { purge(it,System.currentTimeMillis()) } }
     suspend fun settings(): HealthSettings = tx { it.settings() }
     internal suspend fun configure(settings: HealthSettings, now: Long) {
@@ -121,7 +150,19 @@ class HealthRecordStore(context: Context) {
         val now = System.currentTimeMillis()
         if (record.startMs < since || record.endMs !in (now-14*DAY)..(now+1000)) return@tx false
         purge(d,now)
-        insert(d,record,mode,now)
+        val inserted = insert(d,record,mode,now)
+        if (inserted && record.kind in setOf("hrv", "stress")) {
+            val rmssd = record.values["rmssdMs"]
+            if (rmssd != null && rmssd.isFinite() && rmssd > 0) {
+                val old = d.key("hrv.baseline.v1")?.let { org.json.JSONArray(it) } ?: org.json.JSONArray()
+                val entries = (0 until old.length()).map { old.getJSONObject(it) }.filter { it.getLong("at") >= now-14*DAY && it.getString("id") != record.id }
+                val updated = org.json.JSONArray()
+                entries.takeLast(29).forEach { updated.put(it) }
+                updated.put(JSONObject().put("id",record.id).put("at",record.endMs).put("rmssd",rmssd))
+                d.put("hrv.baseline.v1",updated)
+            }
+        }
+        inserted
     }.also { if(it) notifySync() }
     suspend fun pending(limit: Int, includeRaw: Boolean = true): List<HealthRecord> = tx { d ->
         if (!d.settings().enabled || limit <= 0) return@tx emptyList()
@@ -155,7 +196,7 @@ class HealthRecordStore(context: Context) {
         HealthWatchSync.invalidateLocalData(app)
         tx { d ->
         d.delete("queue",null,null); d.delete("seen",null,null)
-        d.execSQL("DELETE FROM kv WHERE k LIKE 'day:%' OR k LIKE 'rawEnd:%' OR k LIKE 'dayEnd:%' OR k IN ('hrLast','asleep','sleepAt','pauseUntil','ackPeer','ackId')")
+        d.execSQL("DELETE FROM kv WHERE k LIKE 'day:%' OR k LIKE 'rawEnd:%' OR k LIKE 'dayEnd:%' OR k IN ('hrLast','asleep','sleepAt','pauseUntil','ackPeer','ackId','profile.v1','hrv.baseline.v1')")
         // Reject buffered observations from before the wipe.
         val now=System.currentTimeMillis(); listOf("masterSince","passiveSince","nightSince","rawSince").forEach { d.put(it,now) }
         }

@@ -16,6 +16,13 @@ class EcgRecordTest {
         assertEquals(250.0,r.values["sampleRateHz"]!!,0.0)
         assertEquals(setOf("durationSec","sampleRateHz"),r.values.keys)
     }
+    @Test fun samsungRetainsTwentyFiveSeconds() {
+        val data = ByteArray(12500)
+        val record = EcgTrace.Result(data,0,1234).record("samsung")
+        assertEquals(26234L,record.endMs)
+        assertEquals(25.0,record.values.getValue("durationSec"),0.0)
+        assertArrayEquals(data,Base64.getDecoder().decode(record.payloadBase64))
+    }
     @Test fun neverLabelSimulationOrMalformedPayloadAsMeasured() {
         assertThrows(IllegalArgumentException::class.java){EcgTrace.Result(ByteArray(15000),0,50).record("estimated")}
         assertThrows(IllegalArgumentException::class.java){EcgTrace.Result(ByteArray(20),0,50).record("wear")}

@@ -24,6 +24,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- The main APK targets 30: legacy BODY_SENSORS applies even on Wear OS 6. -->
     <uses-permission android:name="android.permission.BODY_SENSORS" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION" />
+    <uses-permission android:name="android.permission.health.READ_SKIN_TEMPERATURE" />
+    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
+    <uses-permission android:name="com.samsung.android.hardware.sensormanager.permission.READ_ADDITIONAL_HEALTH_DATA" />
     <uses-permission android:name="android.permission.BODY_SENSORS_BACKGROUND" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
@@ -50,6 +55,7 @@
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 
     <queries>
+        <package android:name="com.samsung.android.service.health" />
         <package android:name="com.android.shell" />
         <package android:name="org.telegram.messenger" />
         <package android:name="com.samsung.android.mediacontroller" />
@@ -78,6 +84,7 @@
         <activity android:name=".health.measure.MeasurementActivity" android:exported="false" />
         <service android:name=".health.background.HealthPassiveService" android:exported="true"
             android:permission="com.google.android.wearable.healthservices.permission.PASSIVE_DATA_BINDING" />
+        <service android:name=".health.measure.SweatLossService" android:exported="false" android:foregroundServiceType="health" />
         <service android:name=".health.background.OvernightService" android:exported="false"
             android:foregroundServiceType="health" />
         <service android:name=".health.background.HealthRegistrationJob" android:exported="true"

@@ -22,24 +22,25 @@ internal object Intervals {
     }
 }
 
-/** Research waveform processing, for a future authorized, calibrated ECG source only.
+/** Wellness waveform processing for an authorized, calibrated ECG source.
  * Input in mV at 250 or 500 Hz. No diagnosis, clinical rhythm labels or gap filling. */
 internal object EcgTrace {
     const val RATE = 250
-    private const val DURATION_MS = 30_000
     private const val SETTLE_MS = 2_000
     data class Point(val timeMs: Long, val mv: Double, val contact: Boolean)
-    data class Result(val littleEndianMicrovolts: ByteArray, val peakCount: Int, val startMs: Long)
+    data class Result(val littleEndianMicrovolts: ByteArray, val peakCount: Int, val startMs: Long, val durationSec: Int = littleEndianMicrovolts.size / (RATE * 2))
 
-    fun process(points: List<Point>, inputHz: Int): Result? {
+    fun process(points: List<Point>, inputHz: Int, retainedSeconds: Int = 30): Result? {
         if (inputHz != RATE && inputHz != 2*RATE) return null
-        val required = (DURATION_MS + SETTLE_MS) / 1000 * inputHz
+        if (retainedSeconds !in setOf(25, 30)) return null
+        val durationMs = retainedSeconds * 1000
+        val required = (durationMs + SETTLE_MS) / 1000 * inputHz
         if (points.size != required) return null
         val period = 1000 / inputHz
         val origin = points.first().timeMs
-        if (origin < 0 || origin > Long.MAX_VALUE - (DURATION_MS + SETTLE_MS)) return null
+        if (origin < 0 || origin > Long.MAX_VALUE - (durationMs + SETTLE_MS)) return null
         if (points.withIndex().any { (i,p) ->
-                !p.contact || !p.mv.isFinite() || abs(p.mv) > 30.0 ||
+                !p.contact || !p.mv.isFinite() ||
                     abs(p.timeMs.toDouble() - (origin + i.toLong()*period).toDouble()) > period/2.0 ||
                     (i > 0 && p.timeMs <= points[i-1].timeMs)
             }) return null
@@ -63,6 +64,7 @@ internal object EcgTrace {
             val a=max(0,i-RATE/2); val b=min(x.size,i+RATE/2+1)
             x[i] -= (sum[b]-sum[a])/(b-a)
         }
+        if (x.any { !it.isFinite() || abs(it) > 30.0 }) return null
         for (hz in listOf(50,60)) {
             notch(x,hz); x.reverse(); notch(x,hz); x.reverse()
         }
