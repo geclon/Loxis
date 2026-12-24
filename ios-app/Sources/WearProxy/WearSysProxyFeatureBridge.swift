@@ -49,6 +49,16 @@ internal final class WearSysProxyFeatureBridge {
             guard let manager else {done(false);return}
             manager.healthMailbox.confirm(data,for:id,done:done)
         }
+        HealthPhoneSync.shared.installPull { [weak manager] id, authorization, done in
+            guard let manager else { done(false); return }
+            manager.bleQueue.async(execute: DispatchWorkItem { [weak manager] in
+                guard let manager, HealthPhoneSync.shared.authorizationToken(id) == authorization,
+                      manager.healthMailbox.start(id, completion: done) else {
+                    done(false)
+                    return
+                }
+            })
+        }
         manager.featureChannel.healthReady = { [weak manager] id in manager?.healthMailbox.start(id) == true }
         manager.featureChannel.onLog = { [weak manager] message in manager?.logMessage(message) }
         manager.featureChannel.matchesWatch = { [weak manager] id in

@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 env:
-  RELEASE_TAG: v1.0.0-beta.3-test.15
-  IOS_BUILD: '46476'
+  RELEASE_TAG: v1.0.0-beta.3-test.16
+  IOS_BUILD: '46477'
 
 jobs:
   installer:

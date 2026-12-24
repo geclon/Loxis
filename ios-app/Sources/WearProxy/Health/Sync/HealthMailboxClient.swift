@@ -32,6 +32,9 @@ final class HealthMailboxClient {
     private enum Phase {case idle,confirming,discoveringService,discovering,rewinding,reading,advancing,saving,acknowledging}
     private var phase=Phase.idle, token=UUID(), cursor=HealthReadCursor()
     private var authorization:UUID?
+    private var pulling = false
+    private var repeatPull = false
+    private var completions: [(Bool) -> Void] = []
     private var confirmation:(Data,(Bool)->Void)?
     private var queuedProof: (Data, (Bool) -> Void)?
     // A background pull can yield between ATT operations. The next pull rewinds the
@@ -108,7 +111,16 @@ final class HealthMailboxClient {
               m.featureChannel.activeFileControlRoute(generation:m.sessionGeneration)?.peer==w.identifier else {return false}
         return true
     }
-    func clear() {
+    func clear() { finish(success: false) }
+
+    private func finish(success: Bool) {
+        let callbacks = completions
+        completions.removeAll()
+        if pulling, let authorization {
+            HealthPhoneSync.shared.pullFinished(authorization, success: success)
+        }
+        pulling = false
+        repeatPull = false
         timeout?.cancel()
         timeout = nil
         let done = confirmation?.1
@@ -123,13 +135,25 @@ final class HealthMailboxClient {
         authorization = nil
         done?(false)
         queued?(false)
+        callbacks.forEach { $0(success) }
     }
     func disconnect(_ p:CBPeripheral){if p===stalled {stalled=nil};if p===watch {clear()}}
     func sessionEnded(){if phase != .idle {stalled=watch};clear()}
-    func start(_ id:UUID)->Bool {
-        guard let p=manager?.connector.watchPeripheral,p !== stalled,p.identifier==id,valid(p) else {return false}
-        if phase != .idle { return p===watch }
-        begin(p)
+    // Only called on bleQueue. Join an active pull, or wait for the current
+    // command proof to finish before touching its characteristic.
+    func start(_ id: UUID, completion: ((Bool) -> Void)? = nil) -> Bool {
+        guard let p = manager?.connector.watchPeripheral, p !== stalled, p.identifier == id,
+              valid(p), let consent = HealthPhoneSync.shared.authorizationToken(id),
+              phase == .idle || watch === p else { return false }
+        if let completion { completions.append(completion) }
+        if !pulling {
+            pulling = true
+            HealthPhoneSync.shared.pullStarted(consent)
+        } else if phase == .reading {
+            // A new commit can race an outstanding empty read.
+            repeatPull = true
+        }
+        if phase == .idle { begin(p) }
         return true
     }
     func discovered(_ p:CBPeripheral,_ s:CBService,_ error:Swift.Error?) {
@@ -160,7 +184,13 @@ final class HealthMailboxClient {
             let done = confirmation?.1
             confirmation = nil
             let ok = valid(p)
-            clear()
+            if ok && pulling {
+                // A command may have interrupted a partial record. Rewind the
+                // unacknowledged queue before accepting more data.
+                start(p, c)
+            } else {
+                clear()
+            }
             done?(ok)
             return
         }
@@ -172,21 +202,31 @@ final class HealthMailboxClient {
         guard p===watch,c===ch else {return}
         guard e==nil,valid(p),phase == .reading,let v=c.value else {clear();return}
         if yieldToCommand(p) { return }
-        if v==Data([0]) {clear();return}
+        if v == Data([0]) {
+            if repeatPull {
+                repeatPull = false
+                start(p, c)
+            } else {
+                finish(success: true)
+            }
+            return
+        }
+        repeatPull = false
         guard let complete=try? cursor.accept(v) else {clear();return}
         if !complete {
             phase = .advancing;arm()
             p.writeValue(cursor.next,for:c,type:.withResponse);return
         }
         phase = .saving;arm();let t=token
+        guard let queue = manager?.bleQueue else { clear(); return }
         HealthPhoneSync.shared.persist(cursor.buffer,from:p.identifier){ [weak self,weak p,weak c] id in
-            self?.manager?.bleQueue.async { [weak self,weak p,weak c] in
+            queue.async(execute: DispatchWorkItem { [weak self,weak p,weak c] in
                 guard let self,let p,let c,self.token==t,self.watch===p,self.ch===c else {return}
                 guard let id,let u=UUID(uuidString:id),self.valid(p) else {self.clear();return}
                 var bytes=u.uuid
                 self.phase = .acknowledging;self.arm();self.cursor=HealthReadCursor()
                 p.writeValue(Data([2])+withUnsafeBytes(of:&bytes){Data($0)},for:c,type:.withResponse)
-            }
+            })
         }
     }
 }

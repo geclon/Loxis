@@ -2,6 +2,14 @@ package com.gw7.netbridge.health.sync
 
 import android.bluetooth.BluetoothGattCharacteristic as Ch
 import android.content.Context
+import android.app.NotificationManager
+import android.os.Looper
+import com.gw7.netbridge.health.background.HealthRecordStore
+import com.gw7.netbridge.health.background.HealthSettings
+import com.gw7.netbridge.health.background.HeartRateMode
+import com.gw7.netbridge.health.measure.MeasurementActivity
+import kotlinx.coroutines.runBlocking
+import org.robolectric.Shadows.shadowOf
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,7 +41,7 @@ class HealthWireTest {
             assertTrue(HealthWire.records(record).size < HealthWire.MAX_BYTES)
         }
     }
-    @Test fun settingsAreOnlyAProposalAndCannotGrantSharing() {
+    @Test fun settingsCannotGrantSharing() {
         val json = """{"v":1,"requestId":"$id","type":"settings","settings":{"hr":"CONTINUOUS","stress":"MANUAL_ONLY","sleep":1,"oxygen":1,"temperature":0,"start":23,"end":7,"high":120,"low":0}}"""
         val proposed = HealthWire.remote(json.toByteArray()).settings!!
         assertFalse(proposed.enabled || proposed.rawPpg || proposed.passive)
@@ -63,7 +71,7 @@ class HealthWireTest {
         try {
             assertTrue(HealthWatchSync.setEnabled(c,true,"phone"))
             val main=org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-            main.idleFor(java.time.Duration.ofSeconds(2))
+            main.idleFor(java.time.Duration.ofSeconds(3))
             repeat(100){if(!signaled){Thread.sleep(10);main.idle()}}
             assertTrue(signaled)
             assertNull(HealthWatchSync.read(c,"other",23))
@@ -90,6 +98,133 @@ class HealthWireTest {
             assertFalse(HealthWatchSync.control(c,"other",proof))
         } finally {HealthWatchSync.setEnabled(c,false);HealthWatchSync.disconnected(owner)}
     }
+    @Test fun rewindLoadsBodyCompositionBeforeAnnouncementAndDrainsNextPage() {
+        val c = RuntimeEnvironment.getApplication()
+        val owner = Any()
+        val store = HealthRecordStore(c)
+        val now = System.currentTimeMillis()
+        var signals = 0
+        runBlocking { store.configure(HealthSettings(enabled = true), now - 1000) }
+        HealthWatchSync.connected(c, owner, "phone") { signals++ }
+        try {
+            assertTrue(HealthWatchSync.setEnabled(c, true, "phone"))
+            val records = List(17) { index ->
+                if (index == 0) row.copy(kind = "bia", startMs = now, endMs = now,
+                    values = mapOf("bodyFatPercent" to 22.5, "skeletalMuscleMassKg" to 31.0))
+                else row.copy(id = java.util.UUID.randomUUID().toString(), startMs = now, endMs = now)
+            }
+            runBlocking { records.forEach { assertTrue(store.append(it)) } }
+            assertFalse(HealthWatchSync.control(c, "other", byteArrayOf(3, 0)))
+            assertTrue(HealthWatchSync.control(c, "phone", byteArrayOf(3, 0)))
+            for (record in records) {
+                val data = java.io.ByteArrayOutputStream()
+                val wanted = HealthWire.records(record)
+                while (data.size() < wanted.size) {
+                    val chunk = HealthWatchSync.read(c, "phone", 185)!!
+                    assertEquals(1, chunk.first().toInt())
+                    data.write(chunk, 5, chunk.size - 5)
+                    if (data.size() < wanted.size) assertTrue(HealthWatchSync.control(c, "phone",
+                        byteArrayOf(1, data.size().toByte(), (data.size() shr 8).toByte())))
+                }
+                assertArrayEquals(wanted, data.toByteArray())
+                val uuid = java.util.UUID.fromString(record.id)
+                val ack = java.nio.ByteBuffer.allocate(17).put(2).putLong(uuid.mostSignificantBits).putLong(uuid.leastSignificantBits).array()
+                assertTrue(HealthWatchSync.control(c, "phone", ack))
+            }
+            assertArrayEquals(byteArrayOf(0), HealthWatchSync.read(c, "phone", 185))
+            assertEquals(0, signals)
+            HealthWatchSync.syncNow(c)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, signals)
+        } finally {
+            HealthWatchSync.setEnabled(c, false)
+            HealthWatchSync.disconnected(owner)
+            HealthRecordStore.closeForTest(c)
+        }
+    }
+
+    @Test fun rawRequiresBothDevicesAndRevokedCommandsCannotRestoreConsent() {
+        val c = RuntimeEnvironment.getApplication()
+        val owner = Any()
+        val store = HealthRecordStore(c)
+        val now = System.currentTimeMillis()
+        val original = HealthSettings(enabled = true, overnight = true, rawPpg = true)
+        runBlocking {
+            store.configure(original, now - 1000)
+            assertTrue(store.append(row.copy(kind = "ppg", startMs = now, endMs = now, payloadBase64 = "AA==")))
+        }
+        HealthWatchSync.connected(c, owner, "phone") {}
+        try {
+            assertTrue(HealthWatchSync.setEnabled(c, true, "phone"))
+            fun pull(raw: Byte): Int {
+                assertTrue(HealthWatchSync.control(c, "phone", byteArrayOf(3, raw)))
+                return HealthWatchSync.read(c, "phone", 185)!!.first().toInt()
+            }
+            assertEquals(0, pull(1))
+            HealthWatchSync.setRawExportEnabled(c, true)
+            assertEquals(0, pull(0))
+            assertEquals(1, pull(1))
+            HealthWatchSync.setRawExportEnabled(c, false)
+            assertEquals(0, pull(1))
+
+            val change = HealthWatchSync.RemoteChange(original) { HealthWatchSync.isEnabled(c) }
+            HealthWatchSync.setEnabled(c, false)
+            runBlocking(change) {
+                assertFalse(store.saveProfile(HealthUserProfile(172.0, 67.0, "female", 30)))
+                assertTrue(runCatching { store.configure(original.copy(passive = true), now) }.isFailure)
+                assertEquals(original, store.settings())
+            }
+        } finally {
+            HealthWatchSync.setEnabled(c, false)
+            HealthWatchSync.disconnected(owner)
+            HealthRecordStore.closeForTest(c)
+        }
+    }
+
+    @Test fun confirmedProfileAndSettingsApplyWithLocalConsent() {
+        val c = RuntimeEnvironment.getApplication()
+        val store = HealthRecordStore(c)
+        val owner = Any()
+        val main = shadowOf(Looper.getMainLooper())
+        fun confirm(json: String) {
+            val bytes = json.toByteArray()
+            bytes.toList().chunked(120).forEachIndexed { i, chunk ->
+                val offset = i * 120
+                val flags = (if (i == 0) 1 else 0) or (if (offset + chunk.size == bytes.size) 2 else 0)
+                assertTrue(HealthWatchSync.remote(c, owner, "phone",
+                    byteArrayOf(flags.toByte(), offset.toByte(), (offset shr 8).toByte()) + chunk.toByteArray()))
+            }
+            val proof = byteArrayOf(4) + MessageDigest.getInstance("SHA-256").digest(bytes).copyOf(16)
+            assertTrue(HealthWatchSync.control(c, "phone", proof))
+        }
+        fun awaitChange(check: suspend () -> Boolean) {
+            repeat(200) {
+                main.idle()
+                if (runBlocking { check() }) { main.idle(); return }
+                Thread.sleep(10)
+            }
+            fail("Timed out waiting for confirmed watch change")
+        }
+        runBlocking { store.configure(HealthSettings(enabled = true, passive = true), System.currentTimeMillis() - 1000) }
+        HealthWatchSync.connected(c, owner, "phone") {}
+        try {
+            assertTrue(HealthWatchSync.setEnabled(c, true, "phone"))
+            confirm("""{"v":1,"requestId":"$id","type":"profile","profile":{"heightCm":172,"weightKg":67,"sex":"female","age":30}}""")
+            awaitChange { store.profile() == HealthUserProfile(172.0, 67.0, "female", 30) }
+            assertNull(HealthWatchSync.pending.value)
+            val nextId = java.util.UUID.randomUUID()
+            confirm("""{"v":1,"requestId":"$nextId","type":"settings","settings":{"hr":"MANUAL_ONLY","stress":"MANUAL_ONLY","sleep":0,"oxygen":0,"temperature":1,"start":-1,"end":-1,"high":0,"low":0}}""")
+            awaitChange { store.settings().heartRateMode == HeartRateMode.MANUAL_ONLY }
+            val settings = runBlocking { store.settings() }
+            assertTrue(settings.enabled && settings.passive && settings.sleepSkinTemp)
+            assertFalse(settings.rawPpg || settings.sleepSpo2)
+            assertNull(HealthWatchSync.pending.value)
+        } finally {
+            HealthWatchSync.setEnabled(c, false)
+            HealthWatchSync.disconnected(owner)
+        }
+    }
+
     @Test fun addressRotationRequiresTheApprovedBond() {
         assertTrue(HealthWatchSync.matches("bond","bond","alias","bond"))
         assertTrue(HealthWatchSync.matches("bond","alias","bond","bond"))
@@ -116,6 +251,13 @@ class HealthWireTest {
             assertFalse(HealthWatchSync.control(c,"other",proof))
             assertFalse(HealthWatchSync.control(c,"phone",ByteArray(17){4}))
             assertTrue(HealthWatchSync.control(c,"phone",proof))
+            val activity = shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
+            assertEquals(MeasurementActivity::class.java.name, activity.component?.className)
+            assertEquals("heartRate", activity.getStringExtra("loxis.extra.REMOTE_MEASURE"))
+            val notification = shadowOf(c.getSystemService(NotificationManager::class.java)).allNotifications
+                .single { it.channelId == "loxis_health_remote" }
+            assertNotNull(notification.fullScreenIntent)
+            assertEquals(60_000L, notification.timeoutAfter)
             assertEquals("heartRate",HealthWatchSync.take(id)?.measurement)
             assertNull(HealthWatchSync.take(id))
             HealthWatchSync.disconnected(owner);HealthWatchSync.connected(c,owner,"phone"){}

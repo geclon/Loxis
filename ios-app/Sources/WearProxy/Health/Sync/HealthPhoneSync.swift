@@ -91,7 +91,8 @@ public struct HealthSettingsProposal: Encodable, Sendable {
     public init() {}
 }
 
-public final class HealthPhoneSync {
+// Session state is protected by lock. The inbox and profile files are confined to disk.
+public final class HealthPhoneSync: @unchecked Sendable {
     public static let shared=HealthPhoneSync()
     public static let didChange=Notification.Name("LoxisHealthLocalDidChange")
     private let lock=NSRecursiveLock()
@@ -105,6 +106,48 @@ public final class HealthPhoneSync {
             return deliveryIssue ?? "Request interrupted. Check the watch connection and retry."
         }
     }
+    typealias Pull = (UUID, UUID, @escaping (Bool) -> Void) -> Void
+    private var pull: Pull?
+    private var pulling: UUID?
+    private var lastSuccess: (peer: UUID, date: Date)?
+    public var isSyncing: Bool { locked { pulling == epoch } }
+    public var lastSync: Date? { locked { lastSuccess?.peer == live ? lastSuccess?.date : nil } }
+    public var canSync: Bool { locked { live.map(allowed) == true } }
+
+    func installPull(_ start: @escaping Pull) {
+        locked { pull = start }
+    }
+
+    public func syncNow(completion: ((Bool) -> Void)? = nil) {
+        let (peer, authorization, start) = locked { (live, epoch, pull) }
+        guard let peer, let start, authorizationToken(peer) == authorization else {
+            completion?(false)
+            return
+        }
+        start(peer, authorization) { [weak self] ok in
+            completion?(ok && self?.authorizationToken(peer) == authorization)
+        }
+    }
+
+    func pullStarted(_ authorization: UUID) {
+        locked {
+            guard epoch == authorization else { return }
+            pulling = authorization
+            changed()
+        }
+    }
+
+    func pullFinished(_ authorization: UUID, success: Bool) {
+        locked {
+            guard pulling == authorization else { return }
+            pulling = nil
+            if success, let live, epoch == authorization, allowed(live) {
+                lastSuccess = (live, Date())
+            }
+            changed()
+        }
+    }
+
     private var live:UUID?
     private var send:((Data,UUID,@escaping(Bool)->Void)->Void)?
     private let defaults: UserDefaults
@@ -143,11 +186,14 @@ public final class HealthPhoneSync {
     public var isEnabled:Bool { locked{pinned() != nil} }
     public var candidatePeerId:String? { locked {live?.uuidString} }
     @discardableResult public func setEnabled(_ enabled:Bool,expectedPeerId:String?=nil)->Bool {
-        locked {
+        let updated = locked {
             if enabled {guard let live, live.uuidString==expectedPeerId else {return false};do {try pin(live)} catch {return false}}
             else {try? FileManager.default.removeItem(at:receipt);defaults.removeObject(forKey:Self.key);defaults.removeObject(forKey:"loxis_health_raw")}
+            if !enabled { lastSuccess = nil }
             epoch=UUID();changed();return true
         }
+        if updated && enabled { syncNow() }
+        return updated
     }
     public var rawExportEnabled:Bool {
         get {locked{isEnabled && defaults.bool(forKey:"loxis_health_raw")}}
@@ -192,19 +238,20 @@ public final class HealthPhoneSync {
     }
     func connected(_ id:UUID?,sender:((Data,UUID,@escaping(Bool)->Void)->Void)?=nil){
         locked { live=id;send=sender;epoch=UUID() };changed()
+        if id != nil && canSync { syncNow() }
     }
     func authorizationToken(_ peer:UUID)->UUID? {locked {allowed(peer) ? epoch:nil}}
     func allowed(_ peer:UUID)->Bool {locked {live==peer && pinned()==peer.uuidString}}
     func persist(_ data:Data,from peer:UUID,completion:@escaping(String?)->Void){
         let gen=locked{epoch}
-        disk.async {
+        disk.async(execute: DispatchWorkItem {
             let result:String?=try? self.locked {
                 guard self.epoch==gen,self.allowed(peer),let r=try HealthWire.decodeRecords(data).first,
                       r.kind != "ppg" || self.rawExportEnabled else {throw HealthWire.Error.disabled}
                 try self.inbox.commit(r);return r.id
             }
             if result != nil {self.changed()};completion(result)
-        }
+        })
     }
     public func requestMeasurement(_ kind:String,expectedPeerId:String,completion:@escaping(Bool)->Void){
         submit(try? HealthWire.remote(kind,nil),expectedPeerId,completion)

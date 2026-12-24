@@ -27,8 +27,8 @@ android {
         // Keep targetSdk at 30 so BluetoothHeadsetClient.connect (hiddenapi max-target-r) remains accessible via reflection.
         targetSdk = 30
         buildConfigField("String", "GIT_SHA", "\"$revision\"")
-        versionCode = 65
-        versionName = "1.0.0-beta.3-test.15"
+        versionCode = 66
+        versionName = "1.0.0-beta.3-test.16"
     }
 
     // Explicit local R8 verification without changing the shipping Beta 3 release policy.

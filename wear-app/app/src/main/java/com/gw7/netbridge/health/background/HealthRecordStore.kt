@@ -56,11 +56,15 @@ class HealthRecordStore(context: Context) {
         HealthSettings.fromJson(JSONObject(text))
     } ?: HealthSettings()
 
-    suspend fun saveProfile(profile: com.gw7.netbridge.health.sync.HealthUserProfile, acceptedAt: Long = System.currentTimeMillis()): Boolean = tx { d ->
-        require(profile.heightCm in 40.0..250.0 && profile.weightKg in 5.0..400.0 && profile.age in 1..120 && profile.sex in setOf("female", "male"))
-        if (!d.settings().enabled || acceptedAt < (d.key("masterSince")?.toLongOrNull() ?: Long.MAX_VALUE)) return@tx false
-        d.put("profile.v1", JSONObject().put("heightCm", profile.heightCm).put("weightKg", profile.weightKg).put("sex", profile.sex).put("age", profile.age))
-        true
+    suspend fun saveProfile(profile: com.gw7.netbridge.health.sync.HealthUserProfile, acceptedAt: Long = System.currentTimeMillis()): Boolean {
+        val remote = kotlin.coroutines.coroutineContext[HealthWatchSync.RemoteChange]
+        return tx { d ->
+            require(profile.heightCm in 40.0..250.0 && profile.weightKg in 5.0..400.0 && profile.age in 1..120 && profile.sex in setOf("female", "male"))
+            if (remote != null && !remote.valid()) return@tx false
+            if (!d.settings().enabled || acceptedAt < (d.key("masterSince")?.toLongOrNull() ?: Long.MAX_VALUE)) return@tx false
+            d.put("profile.v1", JSONObject().put("heightCm", profile.heightCm).put("weightKg", profile.weightKg).put("sex", profile.sex).put("age", profile.age))
+            true
+        }
     }
     suspend fun profile(): com.gw7.netbridge.health.sync.HealthUserProfile? = tx { d ->
         if (!d.settings().enabled) return@tx null
@@ -88,6 +92,9 @@ class HealthRecordStore(context: Context) {
     internal suspend fun expire() { tx { purge(it,System.currentTimeMillis()) } }
     suspend fun settings(): HealthSettings = tx { it.settings() }
     internal suspend fun configure(settings: HealthSettings, now: Long) {
+        kotlin.coroutines.coroutineContext[HealthWatchSync.RemoteChange]?.let { remote ->
+            check(remote.previous.enabled && this.settings() == remote.previous && remote.valid())
+        }
         if (!settings.enabled) HealthWatchSync.setEnabled(app,false) else HealthWatchSync.invalidateLocalData(app)
         tx { d ->
         val before = d.settings()

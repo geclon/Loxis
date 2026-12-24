@@ -10,6 +10,78 @@ final class HealthWireTests:XCTestCase {
         XCTAssertEqual(HealthDiscovery.next(service:true, characteristic:true, completed:false), .ready)
         XCTAssertEqual(HealthDiscovery.next(service:false, characteristic:false, completed:true), .unavailable)
     }
+    func testPullOnEnableManualRefreshAndStaleCompletion() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let sync = HealthPhoneSync(defaults: defaults, root: root)
+        let watch = UUID()
+        var pulls = [UUID]()
+        var finish: ((Bool) -> Void)?
+        sync.installPull { id, authorization, done in
+            XCTAssertEqual(id, watch)
+            pulls.append(authorization)
+            finish = done
+        }
+        sync.connected(watch)
+        sync.syncNow { XCTAssertFalse($0) }
+        XCTAssertTrue(pulls.isEmpty)
+        XCTAssertTrue(sync.setEnabled(true, expectedPeerId: watch.uuidString))
+        let authorization = try XCTUnwrap(pulls.first)
+        XCTAssertEqual(pulls.count, 1)
+        sync.pullStarted(authorization)
+        XCTAssertTrue(sync.isSyncing)
+        sync.pullFinished(authorization, success: true)
+        finish?(true)
+        XCTAssertFalse(sync.isSyncing)
+        XCTAssertNotNil(sync.lastSync)
+        XCTAssertTrue(try sync.summaries().isEmpty)
+
+        var result: Bool?
+        sync.syncNow { result = $0 }
+        XCTAssertEqual(pulls, [authorization, authorization])
+        sync.pullStarted(authorization)
+        sync.connected(UUID())
+        XCTAssertFalse(sync.canSync)
+        XCTAssertFalse(sync.isSyncing)
+        XCTAssertNil(sync.lastSync)
+        sync.pullFinished(authorization, success: true)
+        finish?(true)
+        XCTAssertEqual(result, false)
+        sync.syncNow { XCTAssertFalse($0) }
+        XCTAssertEqual(pulls.count, 2)
+        sync.connected(watch)
+        XCTAssertEqual(pulls.count, 3)
+        XCTAssertNotEqual(pulls.last, authorization)
+        XCTAssertTrue(sync.setEnabled(false))
+        XCTAssertNil(sync.lastSync)
+    }
+
+    func testBodyCompositionSurvivesDurablePull() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let sync = HealthPhoneSync(defaults: defaults, root: root)
+        let watch = UUID()
+        sync.connected(watch)
+        XCTAssertTrue(sync.setEnabled(true, expectedPeerId: watch.uuidString))
+        let bia = HealthRecord(id: id, kind: "bia", startMs: 1, endMs: 2,
+            values: ["bodyFatPercent": 22.5, "skeletalMuscleMassKg": 31, "totalBodyWaterLiters": 40],
+            source: "samsung", quality: "measured")
+        let saved = expectation(description: "Acknowledged after persistence")
+        sync.persist(try HealthWire.records(bia), from: watch) { recordID in
+            XCTAssertEqual(recordID, bia.id)
+            saved.fulfill()
+        }
+        wait(for: [saved], timeout: 5)
+        XCTAssertEqual(try sync.summaries(), [bia])
+        XCTAssertEqual(try HealthPhoneSync(defaults: defaults, root: root).record(id: id), bia)
+    }
+
     func testSettingsProposalRequiresPinnedConnectionAndOmitsPrivateControls() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

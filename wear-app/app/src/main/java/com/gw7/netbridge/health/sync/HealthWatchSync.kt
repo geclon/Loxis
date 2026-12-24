@@ -1,8 +1,20 @@
 package com.gw7.netbridge.health.sync
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.os.SystemClock
+import com.gw7.netbridge.health.background.HealthBackground
 import com.gw7.netbridge.health.background.HealthRecordStore
+import com.gw7.netbridge.health.background.HealthSettings
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import com.gw7.netbridge.health.measure.MeasurementActivity
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.nio.ByteBuffer
@@ -20,6 +32,8 @@ object HealthWatchSync {
     private var batch = listOf<HealthRecord>()
     private var bytes: ByteArray? = null
     private var started = false
+    private var includeRaw = false
+    private var applying: String? = null
     private var lastLength = 0
     private var pos = 0
     private val requests = MutableStateFlow<HealthRemoteRequest?>(null)
@@ -57,8 +71,7 @@ object HealthWatchSync {
             if(!edit.putString("peer",soleBond(c) ?: id).commit()) return false
             recordsAvailable(c)
         } else {
-            val last=prefs(c).getLong("lastElapsed",-1)
-            val saved=prefs(c).edit().clear().putLong("lastElapsed",last).commit()
+            val saved=prefs(c).edit().clear().commit()
             reset();return saved
         }
         return true
@@ -70,7 +83,7 @@ object HealthWatchSync {
         if(link !== owner) return
         reset();link=null;peer=null;announce=null
     }
-    private fun reset() { generation++;timer?.cancel();timer=null;clearBatch();requests.value=null;partial=ByteArray(0);staged=null }
+    private fun reset() { generation++;timer?.cancel();timer=null;clearBatch();applying=null;requests.value=null;partial=ByteArray(0);staged=null }
     private fun clearBatch(){batch=emptyList();bytes=null;pos=0;started=false}
     private fun allowed(c:Context,p:String?):Boolean {
         val pin = prefs(c).getString("peer", null) ?: return false
@@ -80,32 +93,69 @@ object HealthWatchSync {
     @Synchronized internal fun preflightDenied(c: Context, p: String) =
         !isEnabled(c) && peer != null && (peer == p || soleBond(c) == peer)
 
-    @Synchronized fun recordsAvailable(context:Context) {
-        val c=context.applicationContext
-        if(timer?.isActive==true || !allowed(c,peer)) return
-        val epoch=generation
-        timer=scope.launch {
-            // No faster announcements if wall time changes, the process restarts, or consent is toggled.
-            val last=prefs(c).getLong("lastElapsed",-1);val now=SystemClock.elapsedRealtime()
-            val elapsed=if(last<0) 120000L else (now-last).coerceIn(0,120000)
-            delay(maxOf(1500,120000-elapsed))
-            val rows=runCatching {
-                val store=HealthRecordStore(c)
-                val core=store.pending(16,false)
-                if(!isRawExportEnabled(c)) core else (core.take(12)+store.pending(16,true).filter {it.kind=="ppg"}.take(4)+core.drop(12)).distinctBy {it.id}
-            }.getOrDefault(emptyList())
-            val signal=synchronized(this@HealthWatchSync) {
-                if(epoch!=generation || !allowed(c,peer)) return@launch
-                val selected=rows.filter { it.kind!="ppg" || isRawExportEnabled(c) }.take(16)
-                if(selected.isEmpty()) { clearBatch();return@launch }
-                if(batch.isEmpty()) { batch=selected;bytes=null;pos=0;started=false }
-                if(!prefs(c).edit().putLong("lastElapsed",SystemClock.elapsedRealtime()).commit()) { clearBatch();return@launch }
-                announce
+    // The watch's Sync now button passes the activity. Store commits use app context.
+    fun recordsAvailable(context: android.app.Activity) = syncNow(context)
+
+    @Synchronized fun recordsAvailable(context: Context) {
+        if (timer?.isActive == true || peer == null || !isEnabled(context)) return
+        val c = context.applicationContext
+        val epoch = generation
+        timer = scope.launch {
+            delay(3_000L)
+            // A new commit during the query must be able to schedule another announcement.
+            synchronized(this@HealthWatchSync) {
+                if (generation != epoch || timer !== coroutineContext.job) return@launch
+                timer = null
             }
-            signal?.invoke()
-            synchronized(this@HealthWatchSync){ if(epoch==generation){ timer=null; recordsAvailable(c) } }
+            val pending = runCatching { HealthRecordStore(c).pending(1, isRawExportEnabled(c)) }
+            if (pending.getOrNull()?.isNotEmpty() == true) signal(c, epoch)
         }
     }
+
+    fun syncNow(context: Context) {
+        val epoch = synchronized(this) {
+            timer?.cancel()
+            timer = null
+            generation
+        }
+        val app = context.applicationContext
+        scope.launch { signal(app, epoch) }
+    }
+
+    private fun signal(c: Context, epoch: Long) {
+        val callback = synchronized(this) {
+            if (epoch != generation || !allowed(c, peer)) return
+            announce
+        }
+        callback?.invoke()
+    }
+
+    // The GATT worker is serial. Never hold the session monitor while SQLite is busy.
+    private fun rewind(c: Context, p: String, raw: Boolean, expected: Long? = null): Boolean {
+        val epoch = synchronized(this) {
+            if (!allowed(c, p) || (expected != null && generation != expected)) return false
+            clearBatch()
+            generation
+        }
+        val export = raw && isRawExportEnabled(c)
+        val rows = runBlocking {
+            val store = HealthRecordStore(c)
+            val rows = store.pending(16, export)
+            // Large PPG payloads should not delay a new vital behind an overnight backlog.
+            if (export && rows.any { it.kind == "ppg" }) {
+                val core = store.pending(16, false)
+                (core.take(12) + rows.filter { it.kind == "ppg" } + core.drop(12)).take(16)
+            } else rows
+        }
+        synchronized(this) {
+            if (epoch != generation || !allowed(c, p)) return false
+            includeRaw = export && isRawExportEnabled(c)
+            batch = if (includeRaw) rows else rows.filterNot { it.kind == "ppg" }
+            started = true
+        }
+        return true
+    }
+
     /** Called only by our encrypted health GATT read callback, never by the Feature channel. */
     @Synchronized internal fun read(c:Context,p:String,mtu:Int):ByteArray? {
         if(!allowed(c,p) || !started) return null
@@ -119,25 +169,13 @@ object HealthWatchSync {
     }
     /** Protected ATT writes are <=17 bytes even on the default MTU. Runs on the dedicated GATT worker. */
     internal fun control(c:Context,p:String,b:ByteArray):Boolean {
+        if (b.size == 2 && b[0] == 3.toByte() && b[1] in 0..1)
+            return rewind(c, p, b[1] == 1.toByte())
+        if (b.size == 17 && b[0] == 4.toByte())
+            return confirm(c.applicationContext, p, b.copyOfRange(1, 17))
         val commit=synchronized(this){
             if(!allowed(c,p)) return false
             if(b.contentEquals(byteArrayOf(5))) return true // Non-sensitive preflight; OS required encryption for this write.
-            if(b.size==17 && b[0]==4.toByte()) {
-                val (r,digest,expiry)=staged ?: return false
-                val now=SystemClock.elapsedRealtime()
-                if(now>=expiry || !java.security.MessageDigest.isEqual(digest,b.copyOfRange(1,17))) return false
-                val history=prefs(c).getString("recent","").orEmpty().split(',').filter {it.isNotEmpty()}
-                if(r.id in history) return requests.value?.id==r.id && deadline>now
-                if(requests.value!=null && deadline>now) return false
-                if(!prefs(c).edit().putString("recent",(history.takeLast(63)+r.id).joinToString(",")).commit()) return false
-                deadline=now+60000;requests.value=r;staged=null; synced(c)
-                scope.launch {delay(60000);synchronized(this@HealthWatchSync) { if(requests.value?.id==r.id) requests.value=null } }
-                return true
-            }
-            if(b.size==2 && b[0]==3.toByte() && b[1] in 0..1) {
-                if(b[1]==0.toByte()) batch=batch.filterNot {it.kind=="ppg"}
-                bytes=null;pos=0;started=true;return true
-            }
             if(b.size==3 && b[0]==1.toByte()) {
                 val next=(b[1].toInt() and 255) or ((b[2].toInt() and 255) shl 8)
                 if(next!=0 && (next!=pos+lastLength || next>=(bytes?.size ?: 0))) return false
@@ -152,8 +190,108 @@ object HealthWatchSync {
         val store=HealthRecordStore(c)
         if(!commit.third) return runBlocking {store.lastAcknowledged(p)==commit.first}
         runBlocking { store.acknowledgePeer(p,commit.first) }
-        synchronized(this){if(generation==commit.second && batch.firstOrNull()?.id==commit.first){synced(c);batch=batch.drop(1);pos=0;bytes=null}}
+        val raw = synchronized(this) {
+            if (generation != commit.second || batch.firstOrNull()?.id != commit.first) return false
+            synced(c)
+            batch = batch.drop(1)
+            pos = 0
+            bytes = null
+            if (batch.isNotEmpty()) return true
+            includeRaw
+        }
+        // Continue across page boundaries and pick up records committed during the pull.
+        return rewind(c, p, raw, commit.second)
+    }
+
+    private fun confirm(c: Context, p: String, proof: ByteArray): Boolean {
+        val request = synchronized(this) {
+            if (!allowed(c, p)) return false
+            val (r, digest, expiry) = staged ?: return false
+            val now = SystemClock.elapsedRealtime()
+            if (now >= expiry || !java.security.MessageDigest.isEqual(digest, proof)) return false
+            val history = prefs(c).getString("recent", "").orEmpty().split(',').filter { it.isNotEmpty() }
+            if (r.id in history) return requests.value?.id == r.id && deadline > now
+            if (applying != null || (requests.value != null && deadline > now)) return false
+            if (!prefs(c).edit().putString("recent", (history.takeLast(63) + r.id).joinToString(",")).commit()) return false
+            deadline = now + 60_000L
+            staged = null
+            synced(c)
+            requests.value = r.takeIf { it.measurement != null }
+            if (r.measurement == null) applying = r.id
+            r
+        }
+        runCatching {
+            c.getSystemService(Vibrator::class.java)
+                .vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+        if (request.measurement != null) openMeasurement(c, request.measurement)
+        else scope.launch { applyRequest(c, p, request) }
+        scope.launch {
+            delay(60_000L)
+            requests.compareAndSet(request, null)
+        }
         return true
+    }
+
+    // HealthBackground serializes configuration. Recheck consent *after* waiting
+    // for that mutex so an older phone request cannot undo a local opt-out.
+    internal class RemoteChange(val previous: HealthSettings, val valid: () -> Boolean) :
+        AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<RemoteChange>
+    }
+
+    private suspend fun applyRequest(c: Context, p: String, r: HealthRemoteRequest) {
+        val applied = runCatching {
+            val store = HealthRecordStore(c)
+            val current = store.settings()
+            val change = RemoteChange(current) {
+                synchronized(this) { applying == r.id && allowed(c, p) && SystemClock.elapsedRealtime() < deadline }
+            }
+            if (!current.enabled || !change.valid()) return@runCatching false
+            withContext(change) {
+                when {
+                    r.profile != null -> store.saveProfile(r.profile)
+                    r.settings != null -> {
+                        HealthBackground.configure(c, r.settings.copy(
+                            enabled = current.enabled, passive = current.passive,
+                            rawPpg = current.rawPpg && r.settings.overnight
+                        ))
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }.getOrDefault(false)
+        synchronized(this) {
+            if (applying != r.id) return
+            applying = null
+            if (!applied && allowed(c, p) && SystemClock.elapsedRealtime() < deadline) requests.value = r
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun openMeasurement(c: Context, kind: String) {
+        val intent = Intent(c, MeasurementActivity::class.java)
+            .putExtra("loxis.extra.REMOTE_MEASURE", kind)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        runCatching { c.startActivity(intent) }
+        // Background starts can be silently suppressed. Keep a tappable, private fallback.
+        runCatching {
+            val channel = "loxis_health_remote"
+            val manager = c.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel(channel, "Watch measurements", NotificationManager.IMPORTANCE_HIGH))
+            val pending = PendingIntent.getActivity(c, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            manager.notify(0x4c48006, Notification.Builder(c, channel)
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setContentTitle("Loxis Health")
+                .setContentText("Open the measurement requested on your iPhone")
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setContentIntent(pending)
+                .setFullScreenIntent(pending, true)
+                .setAutoCancel(true)
+                .setTimeoutAfter(60_000L)
+                .build())
+        }
     }
     @Synchronized internal fun remote(c:Context,owner:Any,p:String,b:ByteArray):Boolean = runCatching {
         require(link===owner && allowed(c,p) && b.size in 4..123)
