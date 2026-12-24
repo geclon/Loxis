@@ -4,6 +4,45 @@ import XCTest
 final class HealthWireTests:XCTestCase {
     let id="00000000-0000-4000-8000-000000000001"
     var row:HealthRecord { .init(id:id,kind:"heartRate",startMs:1,endMs:2,values:["bpm":72],source:"wear",quality:"measured") }
+    func testMailboxDiscoveryStartsOnCacheMissAndStopsOnNegativeResponse() {
+        XCTAssertEqual(HealthDiscovery.next(service:false, characteristic:false, completed:false), .service)
+        XCTAssertEqual(HealthDiscovery.next(service:true, characteristic:false, completed:true), .characteristic)
+        XCTAssertEqual(HealthDiscovery.next(service:true, characteristic:true, completed:false), .ready)
+        XCTAssertEqual(HealthDiscovery.next(service:false, characteristic:false, completed:true), .unavailable)
+    }
+    func testSettingsProposalRequiresPinnedConnectionAndOmitsPrivateControls() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let name = UUID().uuidString
+        let defaults = UserDefaults(suiteName:name)!
+        defer { defaults.removePersistentDomain(forName:name) }
+        let sync = HealthPhoneSync(defaults:defaults,root:root)
+        let watch = UUID()
+        var payload: Data?
+        sync.connected(watch) { data, _, done in payload = data; done(true) }
+        sync.proposeSettings(HealthSettingsProposal(), expectedPeerId:watch.uuidString) { XCTAssertFalse($0) }
+        XCTAssertNil(payload)
+        XCTAssertTrue(sync.setEnabled(true,expectedPeerId:watch.uuidString))
+        sync.proposeSettings(HealthSettingsProposal(), expectedPeerId:watch.uuidString) { XCTAssertTrue($0) }
+        let object = try JSONSerialization.jsonObject(with:XCTUnwrap(payload))
+        let request = try XCTUnwrap(object as? [String:Any])
+        let settings = try XCTUnwrap(request["settings"] as? [String:Any])
+        XCTAssertEqual(request["type"] as? String, "settings")
+        XCTAssertEqual(settings["hr"] as? String, "EVERY_10_MIN_STILL")
+        XCTAssertEqual(Set(settings.keys), ["hr","stress","sleep","oxygen","temperature","start","end","high","low"])
+    }
+    func testLocalProfileIndependentOfSyncAndErased() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let defaults = UserDefaults(suiteName:UUID().uuidString)!
+        let sync = HealthPhoneSync(defaults:defaults,root:root)
+        let profile = HealthUserProfile(heightCm:175,weightKg:70,sex:"male",age:30)
+        try sync.saveProfile(profile)
+        XCTAssertEqual(try sync.localProfile(),profile)
+        XCTAssertFalse(sync.isEnabled)
+        try sync.erase()
+        XCTAssertNil(try sync.localProfile())
+    }
     func testSameGoldenBytesAsKotlin() throws {
         let json=#"{"records":[{"endMs":2,"id":"00000000-0000-4000-8000-000000000001","kind":"heartRate","quality":"measured","source":"wear","startMs":1,"values":{"bpm":72}}],"type":"records","v":1}"#
         XCTAssertEqual(try HealthWire.records(row),Data(json.utf8))

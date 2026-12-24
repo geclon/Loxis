@@ -6,7 +6,10 @@ import kotlinx.coroutines.flow.*
 class HealthPlatformClient(context: Context) {
     private val public = PublicSensorClient(context)
     private val samsung = SamsungTrackerConnection.get(context)
-    suspend fun capabilities() = HealthCapabilities(samsung.discover(), public.getSupportedHealthTrackerTypes())
+    suspend fun capabilities() = HealthCapabilities(
+        try { samsung.discover() } catch (_: HealthClientException) { emptySet() },
+        public.getSupportedHealthTrackerTypes(),
+    )
     suspend fun getSupportedHealthTrackerTypes(): Set<String> = capabilities().all
     fun policyBlocked() = samsung.blocked()
     fun retryPolicy() = samsung.retry()
@@ -16,7 +19,8 @@ class HealthPlatformClient(context: Context) {
         when {
             vendor != null -> emitAll(samsung.batches(vendor, profile, exerciseType))
             trackerType in HealthTrackers.publicTypes -> emitAll(public.samples(trackerType).map { SensorBatch(trackerType, SensorSource.WEAR, listOf(it)) })
-            trackerType in HealthTrackers.samsungTypes -> throw HealthClientException(HealthFailure.SENSOR_UNAVAILABLE, "This sensor is unavailable on this watch")
+            trackerType in HealthTrackers.samsungTypes -> throw if (samsung.blocked()) HealthClientException(HealthFailure.SDK_POLICY_ERROR, SAMSUNG_POLICY_GUIDANCE)
+                else HealthClientException(HealthFailure.SENSOR_UNAVAILABLE, "This sensor is unavailable on this watch")
             else -> throw HealthClientException(HealthFailure.UNSUPPORTED_TRACKER, "Unknown measurement")
         }
     }

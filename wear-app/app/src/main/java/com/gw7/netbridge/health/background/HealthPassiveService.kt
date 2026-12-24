@@ -55,12 +55,6 @@ class HealthPassiveService : PassiveListenerService() {
             add(DataType.FLOORS,"floors",false); add(DataType.FLOORS_DAILY,"floors",true)
             add(DataType.CALORIES,"calories",false); add(DataType.CALORIES_DAILY,"calories",true)
         }
-        if(HealthBackground.sensorsGranted(this)) for(p in dataPoints.getData(DataType.HEART_RATE_BPM)) {
-            val status=(p.accuracy as? HeartRateAccuracy)?.sensorStatus
-            if(status!=null && status!=HeartRateAccuracy.SensorStatus.ACCURACY_HIGH && status!=HeartRateAccuracy.SensorStatus.ACCURACY_MEDIUM) continue
-            val t=p.timeDurationFromBoot.toMillis()
-            out.add(PassivePoint(stableId("$bootSeq/hr/$t"),"heartRate",boot+t,boot+t,p.value))
-        }
         store.ingest(out,now)
     }
     override fun onUserActivityInfoReceived(info: UserActivityInfo) = callback {

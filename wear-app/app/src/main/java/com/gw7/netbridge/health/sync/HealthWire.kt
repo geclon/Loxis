@@ -1,6 +1,9 @@
 package com.gw7.netbridge.health.sync
 
 import org.json.JSONObject
+import com.gw7.netbridge.health.background.HealthSettings
+import com.gw7.netbridge.health.background.HeartRateMode
+import com.gw7.netbridge.health.background.StressMode
 import java.util.Base64
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
@@ -8,7 +11,7 @@ import java.nio.charset.StandardCharsets
 data class HealthRecord(val id: String, val kind: String, val startMs: Long, val endMs: Long,
     val values: Map<String, Double>, val source: String, val quality: String, val payloadBase64: String? = null)
 data class HealthUserProfile(val heightCm: Double, val weightKg: Double, val sex: String, val age: Int)
-data class HealthRemoteRequest(val id: String, val measurement: String? = null, val profile: HealthUserProfile? = null)
+data class HealthRemoteRequest(val id: String, val measurement: String? = null, val profile: HealthUserProfile? = null, val settings: HealthSettings? = null)
 
 object HealthWire {
     const val MAX_BYTES = 40 * 1024
@@ -71,6 +74,22 @@ object HealthWire {
             "measure" -> {
                 exact(o,"v","type","requestId","measurement")
                 HealthRemoteRequest(id, measurement=o.str("measurement").also { require(it in measures) })
+            }
+            "settings" -> {
+                exact(o,"v","type","requestId","settings")
+                val p = o.getJSONObject("settings")
+                exact(p,"hr","stress","sleep","oxygen","temperature","start","end","high","low")
+                fun number(key: String, range: LongRange) = p.integer(key).also { require(it in range) }.toInt()
+                fun flag(key: String) = number(key,0L..1L) == 1
+                fun hour(key: String) = number(key,-1L..23L).takeIf { it >= 0 }
+                val high = number("high",0L..200L)
+                val low = number("low",0L..60L)
+                HealthRemoteRequest(id,settings=HealthSettings(
+                    heartRateMode = HeartRateMode.valueOf(p.str("hr")), stressMode = StressMode.valueOf(p.str("stress")),
+                    overnight = flag("sleep"), sleepSpo2 = flag("oxygen"), sleepSkinTemp = flag("temperature"),
+                    scheduleStartHour = hour("start"), scheduleEndHour = hour("end"),
+                    highAlert = high != 0, lowAlert = low != 0,
+                    highBpm = if (high == 0) 120 else high, lowBpm = if (low == 0) 40 else low))
             }
             "profile" -> {
                 exact(o,"v","type","requestId","profile")

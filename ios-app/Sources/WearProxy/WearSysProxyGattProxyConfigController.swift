@@ -3,6 +3,13 @@ import Foundation
 import os
 
 internal final class WearSysProxyGattProxyConfigController {
+    private static var discoveryServices: [CBUUID] {
+        #if os(iOS)
+        return [WearSysProxyManager.serviceUUID, HealthMailboxClient.service]
+        #else
+        return [WearSysProxyManager.serviceUUID]
+        #endif
+    }
     weak var manager: WearSysProxyManager!
     let bleQueue: DispatchQueue
 
@@ -223,7 +230,7 @@ internal final class WearSysProxyGattProxyConfigController {
             if target.state == .connected {
                 manager.logMessage("🔄 Checking again for 3675C0FF on Watch...")
                 startDiscoveryTimeoutTimer(for: target)
-                target.discoverServices([WearSysProxyManager.serviceUUID])
+                target.discoverServices(Self.discoveryServices)
             } else {
                 stopServiceUnavailableRetryTimer()
                 manager.connector.disconnectPeripheral(target, expectDisconnect: true)
@@ -246,7 +253,7 @@ internal final class WearSysProxyGattProxyConfigController {
             discoverAttempts += 1
             manager.logMessage("🔍 Retrying ProxyGattServer (3675C0FF) discovery on existing BLE ACL, attempt \(discoverAttempts)/\(WearSysProxyManager.maxDiscoverAttemptsPerConnection)...")
             startDiscoveryTimeoutTimer(for: peripheral)
-            peripheral.discoverServices([WearSysProxyManager.serviceUUID])
+            peripheral.discoverServices(Self.discoveryServices)
         } else {
             enterServiceUnavailable(peripheral: peripheral, discoveredServices: lastDiscoveredServiceUUIDs)
         }
@@ -393,7 +400,7 @@ internal final class WearSysProxyGattProxyConfigController {
         case .retrySpecificService(let attempt):
             manager.logMessage("🔍 Explicit ProxyGattServer (3675C0FF) discovery, attempt \(attempt)/\(WearSysProxyManager.maxDiscoverAttemptsPerConnection)...")
             startDiscoveryTimeoutTimer(for: peripheral)
-            peripheral.discoverServices([WearSysProxyManager.serviceUUID])
+            peripheral.discoverServices(Self.discoveryServices)
         case .serviceUnavailable(let discovered):
             enterServiceUnavailable(peripheral: peripheral, discoveredServices: discovered)
         }
@@ -602,7 +609,7 @@ internal final class WearSysProxyGattProxyConfigController {
             manager.logMessage("⚠️ Failed to write ProxyConfig: \(error.localizedDescription)")
             if recoverInvalidProxyConfigHandle(error, rediscover: {
                 self.startDiscoveryTimeoutTimer(for: peripheral)
-                peripheral.discoverServices([WearSysProxyManager.serviceUUID])
+                peripheral.discoverServices(Self.discoveryServices)
             }) { return }
             // Fallback to withoutResponse if needed
             if characteristic.uuid == WearSysProxyManager.configCharUUID,
@@ -722,7 +729,7 @@ internal final class WearSysProxyGattProxyConfigController {
     func probeLegacyProxyAfterKeepAliveRetries(on peripheral: CBPeripheral) {
         guard peripheral.state == .connected else { return }
         probeLegacyProxyAfterKeepAliveRetries(for: peripheral.identifier) {
-            peripheral.discoverServices([WearSysProxyManager.serviceUUID])
+            peripheral.discoverServices(Self.discoveryServices)
         }
     }
 

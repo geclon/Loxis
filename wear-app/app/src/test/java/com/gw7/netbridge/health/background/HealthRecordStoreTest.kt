@@ -28,6 +28,21 @@ class HealthRecordStoreTest {
     @After fun close()=HealthRecordStore.closeForTest(ctx)
     private fun record(n:Int)=HealthRecord(stableId("test$n"),"heartRate",t+n,t+n,mapOf("bpm" to 60.0),"wear","measured")
 
+    @Test fun modeStorageAndLegacyConsent() = runBlocking {
+        val legacy = org.json.JSONObject().put("on",true).put("passive",false).put("night",true)
+            .put("raw",false).put("start",23).put("end",7).put("active",3).put("rest",12)
+        val old = HealthSettings.fromJson(legacy)
+        assertEquals(HeartRateMode.MANUAL_ONLY,old.heartRateMode)
+        assertFalse(old.sleepSpo2)
+        assertTrue(old.sleepSkinTemp && old.insideSchedule(2))
+        for (hr in HeartRateMode.entries) for (stress in StressMode.entries) {
+            val current = old.copy(heartRateMode=hr,stressMode=stress,sleepSpo2=true,sleepSkinTemp=false,
+                highBpm=135,lowBpm=45,highAlert=true)
+            store.configure(current,t)
+            assertEquals(current,store.settings())
+        }
+    }
+
     @Test fun profileRequiresConsentAndIsErased() = runBlocking {
         val profile = com.gw7.netbridge.health.sync.HealthUserProfile(170.0,65.0,"female",33)
         assertFalse(store.saveProfile(profile)); assertNull(store.profile())

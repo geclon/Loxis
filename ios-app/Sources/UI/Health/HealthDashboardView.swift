@@ -18,6 +18,8 @@ struct HealthDashboardView: View {
     @State private var message: String?
     @State private var eraseConfirmation = false
     @State private var confirmProfile = false
+    @State private var editProfile = false
+    @State private var editedProfile: HealthUserProfile?
     @State private var profile: HealthUserProfile?
     @State private var profileDescription = ""
     @State private var profilePeerID: String?
@@ -102,6 +104,17 @@ struct HealthDashboardView: View {
                 }
             }
 
+            if syncEnabled {
+                Section("Measurement settings") {
+                    NavigationLink("Propose watch settings") { HealthSettingsEditor(peer: candidatePeerID) }
+                }
+            }
+            Section("Body profile") {
+                Button("Edit and save profile") { editProfile = true }
+                Button("Review Apple Health profile before sharing") { reviewProfile() }.disabled(!syncEnabled || busy)
+                Text("Profiles saved here stay on this phone until you choose to send them. Confirm changes on your watch.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             Section("Records") {
                 NavigationLink("Recent measurements (\(records.count))") {
                     List(records.sorted { $0.endMs > $1.endMs }, id: \.id) { record in
@@ -152,7 +165,6 @@ struct HealthDashboardView: View {
                     }))
                     Text("Receiving raw recordings is optional. Recording requires its own watch consent and a supported sensor.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Button("Review profile before sharing") { reviewProfile() }.disabled(busy)
                 }
                 Toggle("Export estimated sleep stages to Apple Health", isOn: $includeSleepStages)
                 Button("Export eligible records to Apple Health") { if includeSleepStages { confirmSleepExport = true } else { export() } }
@@ -166,6 +178,17 @@ struct HealthDashboardView: View {
             }
             Text("Experimental fitness and wellness information only. Not a medical device. Does not diagnose medical conditions or sleep disorders.")
                 .font(.footnote).foregroundStyle(.secondary)
+        }
+        .sheet(isPresented: $editProfile, onDismiss: {
+            guard let edited = editedProfile else { return }
+            editedProfile = nil
+            guard let peer = sync.candidatePeerId, peer == candidatePeerID, sync.isEnabled else {
+                message = "Watch disconnected. Your profile is saved locally."
+                return
+            }
+            prepareProfile(edited, peer: peer)
+        }) {
+            HealthProfileEditor(canShare: syncEnabled && candidatePeerID != nil) { editedProfile = $0 }
         }
         .task { await refresh() }
         .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.didChange)) { _ in Task { await refresh() } }
@@ -195,7 +218,7 @@ struct HealthDashboardView: View {
                 sync.sendProfile(profile, expectedPeerId: peer) { delivered in
                     Task { @MainActor in
                         busy = false; discardProfile()
-                        message = delivered ? "Profile sent for confirmation on your watch." : "Not delivered. Check the secure connection."
+                        message = delivered ? "Confirm in Loxis Health → Measurements on the watch within one minute." : sync.deliveryFailure
                     }
                 }
             }
@@ -243,7 +266,7 @@ struct HealthDashboardView: View {
         sync.requestMeasurement(kind, expectedPeerId: peer) { delivered in
             Task { @MainActor in
                 busy = false
-                message = delivered ? "Request delivered. Review it on the watch to begin." : "Not delivered. Check Health sync on both devices. The Bluetooth bond must support authenticated encryption."
+                message = delivered ? "Open Loxis Health → Measurements on the watch within one minute to review." : sync.deliveryFailure
             }
         }
     }
@@ -268,6 +291,13 @@ struct HealthDashboardView: View {
         confirmProfile = false; profile = nil; profileDescription = ""; profilePeerID = nil
     }
 
+    private func prepareProfile(_ value: HealthUserProfile, peer: String) {
+        profilePeerID = peer
+        profile = value
+        profileDescription = "Recipient: \(peer)\n\(value.heightCm.formatted()) cm · \(value.weightKg.formatted()) kg · \(value.sex) · Age \(value.age)"
+        confirmProfile = true
+    }
+
     private func reviewProfile() {
         guard let peer = sync.candidatePeerId, sync.isEnabled else { message = "Connect the intended watch to review a profile."; return }
         busy = true
@@ -283,12 +313,132 @@ struct HealthDashboardView: View {
                 guard scenePhase != .background, sync.isEnabled, sync.candidatePeerId == peer else {
                     discardProfile(); message = "The connection changed. Nothing was shared."; return
                 }
-                profilePeerID = peer
-                profile = HealthUserProfile(heightCm: h, weightKg: w, sex: sex, age: age)
-                profileDescription = "Recipient: \(peer)\n\(h.formatted()) cm · \(w.formatted()) kg · \(sex) · Age \(age)"
-                confirmProfile = true
+                guard ["male","female"].contains(sex) else {
+                    message = "Select male or female in the profile editor for body composition."
+                    return
+                }
+                prepareProfile(HealthUserProfile(heightCm: h, weightKg: w, sex: sex, age: age), peer: peer)
             } catch { message = "Profile access is unavailable. Nothing was shared." }
         }
+    }
+}
+
+@MainActor
+private struct HealthSettingsEditor: View {
+    let peer: String?
+    @State private var settings = HealthSettingsProposal()
+    @State private var sending = false
+    @State private var status: String?
+
+    private func toggle(_ path: WritableKeyPath<HealthSettingsProposal, Int>, on: Int = 1) -> Binding<Bool> {
+        Binding(get: { settings[keyPath:path] != 0 }, set: { settings[keyPath:path] = $0 ? on : 0 })
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Heart rate", selection: $settings.hr) {
+                    Text("Continuously").tag("CONTINUOUS")
+                    Text("Every 10 mins while still").tag("EVERY_10_MIN_STILL")
+                    Text("Manual only").tag("MANUAL_ONLY")
+                }
+                if settings.hr == "CONTINUOUS" {
+                    Toggle("High resting alert", isOn: toggle(\.high, on:120))
+                    if settings.high > 0 { Stepper("\(settings.high) bpm", value: $settings.high, in: 100...200) }
+                    Toggle("Low resting alert", isOn: toggle(\.low, on:40))
+                    if settings.low > 0 { Stepper("\(settings.low) bpm", value: $settings.low, in: 30...60) }
+                }
+                Picker("Stress", selection: $settings.stress) {
+                    Text("Continuously").tag("CONTINUOUS")
+                    Text("Manual only").tag("MANUAL_ONLY")
+                }
+            } footer: {
+                Text("This is a new proposal. Review all choices on your watch before applying them.")
+            }
+            Section("Sleep") {
+                Toggle("Sleep tracking", isOn: toggle(\.sleep))
+                if settings.sleep == 1 {
+                    Toggle("Custom schedule", isOn: Binding(get: { settings.start >= 0 }, set: {
+                        settings.start = $0 ? 23 : -1
+                        settings.end = $0 ? 7 : -1
+                    }))
+                    if settings.start >= 0 {
+                        Stepper("From \(settings.start):00", value: $settings.start, in: 0...23)
+                        Stepper("Until \(settings.end):00", value: $settings.end, in: 0...23)
+                    }
+                    Toggle("Blood oxygen", isOn: toggle(\.oxygen))
+                    Toggle("Skin temperature", isOn: toggle(\.temperature))
+                }
+            }
+            Button("Send for watch review") {
+                guard let peer else { status = "Watch disconnected."; return }
+                sending = true
+                HealthPhoneSync.shared.proposeSettings(settings, expectedPeerId: peer) { delivered in
+                    Task { @MainActor in
+                        sending = false
+                        status = delivered ? "Review in Loxis Health on the watch within one minute." : HealthPhoneSync.shared.deliveryFailure
+                    }
+                }
+            }.disabled(sending || (settings.start >= 0 && settings.start == settings.end))
+            if let status { Text(status) }
+        }.navigationTitle("Watch settings")
+    }
+}
+
+@MainActor
+private struct HealthProfileEditor: View {
+    let canShare: Bool
+    let share: (HealthUserProfile) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var height = 170.0
+    @State private var weight = 70.0
+    @State private var age = 30
+    @State private var sex = ""
+    @State private var failed = false
+    @State private var loaded = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Check all values") {
+                    Stepper("Height \(height.formatted()) cm", value: $height, in: 40...250, step: 1)
+                    Stepper("Weight \(weight.formatted()) kg", value: $weight, in: 5...400, step: 0.1)
+                    Stepper("Age \(age)", value: $age, in: 1...120)
+                    Picker("Sex", selection: $sex) {
+                        Text("Choose").tag("")
+                        Text("Male").tag("male")
+                        Text("Female").tag("female")
+                    }
+                }
+                Section {
+                    Button("Save on iPhone") { save(send: false) }
+                    Button("Save and review for sharing") { save(send: true) }.disabled(!canShare)
+                }.disabled(sex.isEmpty || !loaded)
+                if failed { Text("Profile storage unavailable. Unlock the phone and retry.") }
+            }
+            .navigationTitle("Body profile")
+            .toolbar { Button("Cancel") { dismiss() } }
+            .task {
+                do {
+                    if let p = try HealthPhoneSync.shared.localProfile() {
+                        height = p.heightCm
+                        weight = p.weightKg
+                        age = p.age
+                        sex = p.sex
+                    }
+                    loaded = true
+                } catch { failed = true }
+            }
+        }
+    }
+
+    private func save(send: Bool) {
+        let value = HealthUserProfile(heightCm: height, weightKg: (weight * 10).rounded()/10, sex: sex, age: age)
+        do {
+            try HealthPhoneSync.shared.saveProfile(value)
+            dismiss()
+            if send { share(value) }
+        } catch { failed = true }
     }
 }
 

@@ -743,6 +743,9 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
         onBleQueue { gatt.applyServiceUnavailableWaitingState(discoveredServices: discoveredServices, onMessage: onMessage) }
     }
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        #if os(iOS)
+        healthMailbox.discoveredServices(peripheral, error)
+        #endif
         gatt.peripheral(peripheral, didDiscoverServices: error)
     }
     public func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {

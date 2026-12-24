@@ -28,7 +28,7 @@ internal class PublicSensorClient(context: Context) {
     }
 
     @Suppress("UNUSED_PARAMETER") // Public Android sensors neither need nor transmit profile data.
-    fun samples(trackerType: String, profile: TrackerUserProfile? = null, exerciseType: String? = null): Flow<SensorSample> =
+    fun samples(trackerType: String, profile: TrackerUserProfile? = null, exerciseType: String? = null, batchUs: Int = 0): Flow<SensorSample> =
         callbackFlow {
             val type = HealthTrackers.publicTypes[trackerType] ?: throw HealthClientException(HealthFailure.UNSUPPORTED_TRACKER, "Unknown public sensor.")
             val required = HealthPermissions.requiredFor(app, trackerType, SensorSource.WEAR)
@@ -53,7 +53,7 @@ internal class PublicSensorClient(context: Context) {
             }
             try {
                 // Normal rate (~5 Hz when honored) is sufficient for wrist motion; HR/beat are on-change.
-                if (!sensors.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL)) {
+                if (!sensors.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL, batchUs)) {
                     throw HealthClientException(HealthFailure.SENSOR_FAILURE, "Sensor registration was declined.")
                 }
                 awaitClose()

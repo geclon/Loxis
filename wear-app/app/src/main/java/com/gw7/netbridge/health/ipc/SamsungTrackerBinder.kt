@@ -23,7 +23,7 @@ internal class SamsungTrackerBinder(private val remote: IBinder, private val app
         finally { reply.recycle(); data.recycle() }
     }
     private fun invoke(code: Int, tracker: String, write: Parcel.() -> Unit = {}) = call(code, {
-        writeString(appId); writeString(tracker); write()
+        writeString(appId); writeString(wireName(tracker)); write()
     }, { Unit })
     fun create(tracker: String, profile: TrackerUserProfile?, exercise: String?) = invoke(1, tracker) {
         writeInt(if (profile == null) 0 else 1)
@@ -33,11 +33,15 @@ internal class SamsungTrackerBinder(private val remote: IBinder, private val app
     fun register(tracker: String, listener: IBinder) = invoke(2, tracker) { writeStrongBinder(listener) }
     fun unregister(tracker: String) = invoke(3, tracker)
     fun flush(tracker: String) { require(tracker.endsWith("CONTINUOUS")); invoke(4, tracker) }
-    fun discover(): Set<String> = call(5, {}, { createStringArrayList()?.filter { it in HealthTrackers.samsungTypes }?.toSet() ?: throw protocol("Missing capabilities") })
+    fun discover(): Set<String> = call(5, {}, {
+        createStringArrayList()?.mapNotNull { wire ->
+            (FROM_WIRE[wire] ?: wire).takeIf { it in HealthTrackers.samsungTypes }
+        }?.toSet() ?: throw protocol("Missing capabilities")
+    })
     fun exerciseState(tracker: String, state: String) { require(state in setOf("START", "STOP")); invoke(6, tracker) { writeString(state) } }
     fun exerciseData(tracker: String, cadence: FloatArray, timestamps: LongArray) {
         require(cadence.size == timestamps.size && cadence.all { it.isFinite() && it >= 0 } && timestamps.all { it >= 0 })
-        invoke(7, tracker) { writeString("STEP_PER_MINUTE"); writeFloatArray(cadence); writeLongArray(timestamps) }
+        invoke(7, tracker) { writeString("SPM"); writeFloatArray(cadence); writeLongArray(timestamps) }
     }
     fun ppg(tracker: String) = invoke(8, tracker) { writeStringList(listOf("GREEN", "RED", "IR")) }
     companion object {
@@ -45,6 +49,17 @@ internal class SamsungTrackerBinder(private val remote: IBinder, private val app
         const val SERVICE = "$PACKAGE.tracking.requesthandler.WearTrackerService"
         const val ACTION = "$PACKAGE.wear.sts.ACTION_SERVICE"
         const val DESCRIPTOR = "$PACKAGE.tracking.IClientEventListener"
+        // WearTrackerService sends/accepts short wire tokens for legacy continuous/on-demand trackers.
+        private val TO_WIRE = mapOf(
+            HealthTrackers.HEART_RATE_CONTINUOUS to "HEART_RATE",
+            HealthTrackers.ACCELEROMETER_CONTINUOUS to "ACCELEROMETER",
+            HealthTrackers.ECG_ON_DEMAND to "ECG",
+            HealthTrackers.SPO2_ON_DEMAND to "SPO2",
+            HealthTrackers.BIA_ON_DEMAND to "BIA",
+            HealthTrackers.SKIN_TEMPERATURE_ON_DEMAND to "SKIN_TEMPERATURE",
+        )
+        private val FROM_WIRE = TO_WIRE.entries.associate { (logical, wire) -> wire to logical }
+        internal fun wireName(tracker: String): String = TO_WIRE[tracker] ?: tracker
     }
 }
 internal fun protocol(message: String) = HealthClientException(HealthFailure.PROTOCOL_ERROR, message)

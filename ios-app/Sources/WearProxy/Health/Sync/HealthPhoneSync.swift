@@ -78,11 +78,33 @@ final class HealthInbox {
     func erase()throws { defer {summaryCache=nil;usage=nil}; if fm.fileExists(atPath:dir.path){try fm.removeItem(at:dir)} }
 }
 
+public struct HealthSettingsProposal: Encodable, Sendable {
+    public var hr = "EVERY_10_MIN_STILL"
+    public var stress = "MANUAL_ONLY"
+    public var sleep = 0
+    public var oxygen = 1
+    public var temperature = 1
+    public var start = -1
+    public var end = -1
+    public var high = 0
+    public var low = 0
+    public init() {}
+}
+
 public final class HealthPhoneSync {
     public static let shared=HealthPhoneSync()
     public static let didChange=Notification.Name("LoxisHealthLocalDidChange")
     private let lock=NSRecursiveLock()
     private let disk=DispatchQueue(label:"loxis.health.inbox",qos:.utility)
+    private var deliveryIssue: String?
+    func report(_ text: String?) { locked { deliveryIssue = text } }
+    public var deliveryFailure: String {
+        locked {
+            guard let live else { return "Watch disconnected. Reconnect the watch." }
+            guard allowed(live) else { return "Enable Health sync for this watch on the iPhone." }
+            return deliveryIssue ?? "Request interrupted. Check the watch connection and retry."
+        }
+    }
     private var live:UUID?
     private var send:((Data,UUID,@escaping(Bool)->Void)->Void)?
     private let defaults: UserDefaults
@@ -134,9 +156,39 @@ public final class HealthPhoneSync {
     public func summaries()throws->[HealthRecord]{try disk.sync{try inbox.summaries()}}
     public func record(id:String)throws->HealthRecord?{try disk.sync{try inbox.record(id)}}
     public func records()throws->[HealthRecord]{try disk.sync{try inbox.records()}}
+    private var profileURL: URL { consentDirectory.appendingPathComponent("body-profile.json") }
+
+    public func localProfile() throws -> HealthUserProfile? {
+        try disk.sync {
+            guard FileManager.default.fileExists(atPath: profileURL.path) else { return nil }
+            let p = try JSONDecoder().decode(HealthUserProfile.self, from: Data(contentsOf:profileURL))
+            guard p.valid else { throw HealthWire.Error.invalid }
+            return p
+        }
+    }
+    public func saveProfile(_ profile: HealthUserProfile) throws {
+        guard profile.valid, ["male","female"].contains(profile.sex) else { throw HealthWire.Error.invalid }
+        try disk.sync {
+            try FileManager.default.createDirectory(at:consentDirectory, withIntermediateDirectories:true)
+            let data = try HealthWire.encode(profile)
+            #if os(iOS)
+            var directory = consentDirectory
+            var flags = URLResourceValues()
+            flags.isExcludedFromBackup = true
+            try directory.setResourceValues(flags)
+            try data.write(to: profileURL, options:[.atomic,.completeFileProtection])
+            #else
+            try data.write(to: profileURL, options:.atomic)
+            #endif
+        }
+    }
     public func erase()throws {
         locked{ _=setEnabled(false) }
-        try disk.sync {try inbox.erase()};changed()
+        try disk.sync {
+            if FileManager.default.fileExists(atPath: profileURL.path) { try FileManager.default.removeItem(at: profileURL) }
+            try inbox.erase()
+        }
+        changed()
     }
     func connected(_ id:UUID?,sender:((Data,UUID,@escaping(Bool)->Void)->Void)?=nil){
         locked { live=id;send=sender;epoch=UUID() };changed()
@@ -160,7 +212,17 @@ public final class HealthPhoneSync {
     public func sendProfile(_ p:HealthUserProfile,expectedPeerId:String,completion:@escaping(Bool)->Void){
         submit(try? HealthWire.remote(nil,p),expectedPeerId,completion)
     }
+    public func proposeSettings(_ settings: HealthSettingsProposal, expectedPeerId: String, completion: @escaping (Bool) -> Void) {
+        struct Request: Encodable {
+            let v = 1
+            let type = "settings"
+            let requestId = UUID().uuidString.lowercased()
+            let settings: HealthSettingsProposal
+        }
+        submit(try? HealthWire.encode(Request(settings: settings)), expectedPeerId, completion)
+    }
     private func submit(_ data:Data?,_ expected:String,_ done:@escaping(Bool)->Void){
+        report(nil)
         let (fn,authorization)=locked {(live?.uuidString==expected && live.map(allowed)==true ? send:nil,epoch)}
         guard let data,let fn else {done(false);return};fn(data,authorization,done)
     }

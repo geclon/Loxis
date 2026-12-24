@@ -9,7 +9,7 @@ import java.nio.ByteBuffer
 import java.util.UUID
 
 /** Only the existing bonded Feature session may nominate a peer. Health data is never
- * returned over that session: Android enforces encrypted MITM reads on the health attribute. */
+ * returned over that session: Android enforces encrypted reads on the health attribute. */
 object HealthWatchSync {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var link: Any? = null
@@ -29,6 +29,18 @@ object HealthWatchSync {
     @Synchronized fun invalidateLocalData(context:Context) { reset() }
     private var partial = ByteArray(0)
     private fun prefs(c:Context)=c.getSharedPreferences("loxis_health_link_v1",Context.MODE_PRIVATE)
+    // Both callers verify BOND_BONDED. Use the OS bond identity only if there is
+    // exactly one bond. Never substitute a newly paired phone for the approved one.
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun soleBond(c: Context) = runCatching {
+        c.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.bondedDevices.singleOrNull()?.address
+    }.getOrNull()
+    internal fun matches(pin: String?, active: String?, incoming: String?, sole: String?): Boolean =
+        pin != null && active != null && incoming != null &&
+            ((pin == active && active == incoming) || (pin == sole && (active == sole || active == incoming || incoming == sole)))
+
+    fun lastSync(c: Context) = prefs(c).getLong("lastSync",0)
+    private fun synced(c:Context) { prefs(c).edit().putLong("lastSync",System.currentTimeMillis()).apply() }
     fun isEnabled(c: Context) = prefs(c).contains("peer")
     fun isRawExportEnabled(c:Context) = prefs(c).getBoolean("raw",false)
     @Synchronized fun setRawExportEnabled(c:Context,enabled:Boolean) {
@@ -42,7 +54,7 @@ object HealthWatchSync {
             val id=peer?.takeIf { it==expectedPeerId } ?: return false
             val edit=prefs(c).edit()
             if(prefs(c).getString("peer",null)!=id) edit.remove("raw").remove("recent")
-            if(!edit.putString("peer",id).commit()) return false
+            if(!edit.putString("peer",soleBond(c) ?: id).commit()) return false
             recordsAvailable(c)
         } else {
             val last=prefs(c).getLong("lastElapsed",-1)
@@ -60,7 +72,14 @@ object HealthWatchSync {
     }
     private fun reset() { generation++;timer?.cancel();timer=null;clearBatch();requests.value=null;partial=ByteArray(0);staged=null }
     private fun clearBatch(){batch=emptyList();bytes=null;pos=0;started=false}
-    private fun allowed(c:Context,p:String?)=p!=null && p==peer && p==prefs(c).getString("peer",null)
+    private fun allowed(c:Context,p:String?):Boolean {
+        val pin = prefs(c).getString("peer", null) ?: return false
+        if (pin == peer && peer == p) return true
+        return matches(pin,peer,p,soleBond(c))
+    }
+    @Synchronized internal fun preflightDenied(c: Context, p: String) =
+        !isEnabled(c) && peer != null && (peer == p || soleBond(c) == peer)
+
     @Synchronized fun recordsAvailable(context:Context) {
         val c=context.applicationContext
         if(timer?.isActive==true || !allowed(c,peer)) return
@@ -102,7 +121,7 @@ object HealthWatchSync {
     internal fun control(c:Context,p:String,b:ByteArray):Boolean {
         val commit=synchronized(this){
             if(!allowed(c,p)) return false
-            if(b.contentEquals(byteArrayOf(5))) return true // Non-sensitive preflight; OS required MITM for this write.
+            if(b.contentEquals(byteArrayOf(5))) return true // Non-sensitive preflight; OS required encryption for this write.
             if(b.size==17 && b[0]==4.toByte()) {
                 val (r,digest,expiry)=staged ?: return false
                 val now=SystemClock.elapsedRealtime()
@@ -111,7 +130,7 @@ object HealthWatchSync {
                 if(r.id in history) return requests.value?.id==r.id && deadline>now
                 if(requests.value!=null && deadline>now) return false
                 if(!prefs(c).edit().putString("recent",(history.takeLast(63)+r.id).joinToString(",")).commit()) return false
-                deadline=now+60000;requests.value=r;staged=null
+                deadline=now+60000;requests.value=r;staged=null; synced(c)
                 scope.launch {delay(60000);synchronized(this@HealthWatchSync) { if(requests.value?.id==r.id) requests.value=null } }
                 return true
             }
@@ -133,7 +152,7 @@ object HealthWatchSync {
         val store=HealthRecordStore(c)
         if(!commit.third) return runBlocking {store.lastAcknowledged(p)==commit.first}
         runBlocking { store.acknowledgePeer(p,commit.first) }
-        synchronized(this){if(generation==commit.second && batch.firstOrNull()?.id==commit.first){batch=batch.drop(1);pos=0;bytes=null}}
+        synchronized(this){if(generation==commit.second && batch.firstOrNull()?.id==commit.first){synced(c);batch=batch.drop(1);pos=0;bytes=null}}
         return true
     }
     @Synchronized internal fun remote(c:Context,owner:Any,p:String,b:ByteArray):Boolean = runCatching {

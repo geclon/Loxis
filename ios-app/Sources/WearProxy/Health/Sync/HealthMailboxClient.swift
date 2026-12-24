@@ -1,3 +1,13 @@
+// Shared by command preflight and record pulls. An empty cache is not a negative discovery result.
+enum HealthDiscovery: Equatable {
+    case service, characteristic, ready, unavailable
+
+    static func next(service: Bool, characteristic: Bool, completed: Bool) -> Self {
+        guard service else { return completed ? .unavailable : .service }
+        return characteristic ? .ready : .characteristic
+    }
+}
+
 #if os(iOS)
 import Foundation
 import CoreBluetooth
@@ -15,24 +25,82 @@ final class HealthMailboxClient {
     private var timeout:DispatchWorkItem?
     private func arm() {
         timeout?.cancel();let expected=token
-        let t=DispatchWorkItem{[weak self] in guard let self,self.token==expected,self.phase != .idle else {return};self.stalled=self.watch;self.clear()}
+        let t=DispatchWorkItem{[weak self] in guard let self,self.token==expected,self.phase != .idle else {return};self.stalled=self.watch;self.fail("Health sync timed out. Reconnect the watch and try again.")}
         timeout=t;manager?.bleQueue.asyncAfter(deadline:.now()+30,execute:t)
     }
     private var ch:CBCharacteristic?
-    private enum Phase {case idle,confirming,discovering,rewinding,reading,advancing,saving,acknowledging}
+    private enum Phase {case idle,confirming,discoveringService,discovering,rewinding,reading,advancing,saving,acknowledging}
     private var phase=Phase.idle, token=UUID(), cursor=HealthReadCursor()
     private var authorization:UUID?
     private var confirmation:(Data,(Bool)->Void)?
+    private var queuedProof: (Data, (Bool) -> Void)?
+    // A background pull can yield between ATT operations. The next pull rewinds the
+    // unacknowledged record. Never interrupt a durable save or an in-flight write.
+    private func yieldToCommand(_ p: CBPeripheral) -> Bool {
+        guard let pending = queuedProof else { return false }
+        queuedProof = nil
+        confirmation = pending
+        guard valid(p) else { clear(); return true }
+        resolve(p, completed: true)
+        return true
+    }
     func authorize(_ id:UUID,done:@escaping(Bool)->Void){writeProof(Data([5]),for:id,done:done)}
     func confirm(_ data:Data,for id:UUID,done:@escaping(Bool)->Void){
         writeProof(Data([4])+Data(SHA256.hash(data:data).prefix(16)),for:id,done:done)
     }
     private func writeProof(_ proof:Data,for id:UUID,done:@escaping(Bool)->Void){
-        guard phase == .idle,let p=manager?.connector.watchPeripheral,p !== stalled,p.identifier==id,valid(p),
-              let service=p.services?.first(where:{$0.uuid==Self.service}) else {done(false);return}
-        watch=p;authorization=HealthPhoneSync.shared.authorizationToken(p.identifier);confirmation=(proof,done)
-        if let c=service.characteristics?.first(where:{$0.uuid==Self.mailbox}) {start(p,c)}
-        else {phase = .discovering;arm();p.discoverCharacteristics([Self.mailbox],for:service)}
+        if phase != .idle, confirmation == nil, queuedProof == nil, let watch,
+           watch.identifier == id, valid(watch) {
+            queuedProof = (proof,done)
+            return
+        }
+        guard phase == .idle else {
+            HealthPhoneSync.shared.report("Health records are transferring. Retry after sync finishes.")
+            done(false)
+            return
+        }
+        guard let p = manager?.connector.watchPeripheral, p !== stalled, p.identifier == id, valid(p) else {
+            HealthPhoneSync.shared.report("Watch disconnected or session expired. Reconnect the paired watch.")
+            done(false)
+            return
+        }
+        confirmation = (proof,done)
+        begin(p)
+    }
+    private func fail(_ reason: String) {
+        HealthPhoneSync.shared.report(reason)
+        clear()
+    }
+    private func begin(_ p: CBPeripheral) {
+        watch = p
+        authorization = HealthPhoneSync.shared.authorizationToken(p.identifier)
+        guard authorization != nil else { fail("Health sync is off on the iPhone."); return }
+        resolve(p, completed: false)
+    }
+    private func resolve(_ p: CBPeripheral, completed: Bool) {
+        let service = p.services?.first { $0.uuid == Self.service }
+        let mailbox = service?.characteristics?.first { $0.uuid == Self.mailbox }
+        switch HealthDiscovery.next(service: service != nil, characteristic: mailbox != nil, completed: completed) {
+        case .service:
+            phase = .discoveringService
+            arm()
+            p.discoverServices([Self.service])
+        case .characteristic:
+            guard let service else { clear(); return }
+            phase = .discovering
+            arm()
+            p.discoverCharacteristics([Self.mailbox], for: service)
+        case .ready:
+            guard let mailbox else { clear(); return }
+            start(p, mailbox)
+        case .unavailable:
+            fail("Watch Health service unavailable. Open Loxis on the watch and retry.")
+        }
+    }
+    func discoveredServices(_ p: CBPeripheral, _ error: Swift.Error?) {
+        guard phase == .discoveringService, watch === p else { return }
+        guard valid(p), error == nil else { fail("Watch Health service discovery failed. Reconnect the watch."); return }
+        resolve(p, completed: true)
     }
     private func valid(_ w:CBPeripheral)->Bool {
         guard let m=manager,m.shouldRun,m.connector.watchPeripheral===w,w.state == .connected,
@@ -40,41 +108,70 @@ final class HealthMailboxClient {
               m.featureChannel.activeFileControlRoute(generation:m.sessionGeneration)?.peer==w.identifier else {return false}
         return true
     }
-    func clear() {timeout?.cancel();timeout=nil;let done=confirmation?.1;confirmation=nil;defer{done?(false)};phase = .idle;watch=nil;ch=nil;token=UUID();cursor=HealthReadCursor();authorization=nil}
+    func clear() {
+        timeout?.cancel()
+        timeout = nil
+        let done = confirmation?.1
+        let queued = queuedProof?.1
+        confirmation = nil
+        queuedProof = nil
+        phase = .idle
+        watch = nil
+        ch = nil
+        token = UUID()
+        cursor = HealthReadCursor()
+        authorization = nil
+        done?(false)
+        queued?(false)
+    }
     func disconnect(_ p:CBPeripheral){if p===stalled {stalled=nil};if p===watch {clear()}}
     func sessionEnded(){if phase != .idle {stalled=watch};clear()}
     func start(_ id:UUID)->Bool {
         guard let p=manager?.connector.watchPeripheral,p !== stalled,p.identifier==id,valid(p) else {return false}
         if phase != .idle { return p===watch }
-        guard let s=p.services?.first(where:{$0.uuid==Self.service}) else {return false}
-        watch=p;authorization=HealthPhoneSync.shared.authorizationToken(p.identifier)
-        if let c=s.characteristics?.first(where:{$0.uuid==Self.mailbox}) {start(p,c)}
-        else {phase = .discovering;arm();p.discoverCharacteristics([Self.mailbox],for:s)}
+        begin(p)
         return true
     }
     func discovered(_ p:CBPeripheral,_ s:CBService,_ error:Swift.Error?) {
-        guard phase == .discovering,watch===p else {return}
-        guard valid(p),error==nil,let c=s.characteristics?.first(where:{$0.uuid==Self.mailbox}) else {clear();return}
+        guard phase == .discovering,watch===p,s.uuid==Self.service else {return}
+        guard valid(p),error==nil,let c=s.characteristics?.first(where:{$0.uuid==Self.mailbox}) else {fail("Watch Health mailbox unavailable. Reconnect the watch.");return}
         start(p,c)
     }
     private func start(_ p:CBPeripheral,_ c:CBCharacteristic){
         guard c.properties.contains(.read),c.properties.contains(.write),p.maximumWriteValueLength(for:.withResponse)>=17 else {clear();return}
         ch=c;cursor=HealthReadCursor();arm()
         if let (proof,_) = confirmation {phase = .confirming;p.writeValue(proof,for:c,type:.withResponse);return}
+        if yieldToCommand(p) { return }
         phase = .rewinding;p.writeValue(Data([3,HealthPhoneSync.shared.rawExportEnabled ? 1:0]),for:c,type:.withResponse)
     }
     func written(_ p:CBPeripheral,_ c:CBCharacteristic,_ e:Swift.Error?) {
         guard p===watch,c===ch else {return}
         if phase == .confirming {
-            let done=confirmation?.1;confirmation=nil
-            let ok=e==nil && valid(p);clear();done?(ok);return
+            if let error = e as NSError? {
+                if error.domain == CBATTErrorDomain && error.code == CBATTError.Code.insufficientAuthorization.rawValue {
+                    fail("Health sync is off on the watch. Enable iPhone sync in Loxis Health.")
+                } else if confirmation?.0.first == 4 {
+                    fail("Watch did not confirm. Review any pending request on the watch and retry.")
+                } else {
+                    fail("Watch rejected the encrypted connection. Check the paired device and reconnect.")
+                }
+                return
+            }
+            let done = confirmation?.1
+            confirmation = nil
+            let ok = valid(p)
+            clear()
+            done?(ok)
+            return
         }
         guard e==nil,valid(p),phase == .rewinding || phase == .advancing || phase == .acknowledging else {clear();return}
+        if yieldToCommand(p) { return }
         phase = .reading;arm();p.readValue(for:c)
     }
     func read(_ p:CBPeripheral,_ c:CBCharacteristic,_ e:Swift.Error?) {
         guard p===watch,c===ch else {return}
         guard e==nil,valid(p),phase == .reading,let v=c.value else {clear();return}
+        if yieldToCommand(p) { return }
         if v==Data([0]) {clear();return}
         guard let complete=try? cursor.accept(v) else {clear();return}
         if !complete {

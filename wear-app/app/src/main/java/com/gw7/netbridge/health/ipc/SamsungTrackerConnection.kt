@@ -94,7 +94,7 @@ internal class SamsungTrackerConnection(private val app: Context) {
             }
             val listener = SamsungEventListener(tracker, link.uid, { batch ->
                 if (HealthPermissions.missingFor(app, tracker).isNotEmpty()) close(HealthClientException(HealthFailure.PERMISSION_DENIED, "Sensor permission revoked"))
-                else if (trySend(batch).let { it.isFailure && !it.isClosed }) close(protocol("Sensor delivery overflow"))
+                else trySend(batch)
             }, { error ->
                 if (error.reason == HealthFailure.SDK_POLICY_ERROR) {
                     prefs.edit().putBoolean("blocked", true).apply()
@@ -113,7 +113,7 @@ internal class SamsungTrackerConnection(private val app: Context) {
                 release()
             }
         }
-    }.flowOn(Dispatchers.IO).onEach { if (blocked()) throw policyError() }
+    }.buffer(256, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST).flowOn(Dispatchers.IO).onEach { if (blocked()) throw policyError() }
     suspend fun awaitRegistration(tracker: String) = withTimeout(5000) {
         var session: Active? = null
         while (session == null) { session = mutex.withLock { active[tracker] }; if (session == null) delay(20) }

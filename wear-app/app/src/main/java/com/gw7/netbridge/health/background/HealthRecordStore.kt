@@ -53,10 +53,7 @@ class HealthRecordStore(context: Context) {
     private fun SQLiteDatabase.put(k: String, v: Any) =
         execSQL("INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)", arrayOf(k,v.toString()))
     private fun SQLiteDatabase.settings(): HealthSettings = key("settings")?.let { text ->
-        val j = JSONObject(text)
-        HealthSettings(j.getBoolean("on"), j.getBoolean("passive"), j.getBoolean("night"), j.getBoolean("raw"),
-            j.optInt("start",-1).takeIf { it >= 0 }, j.optInt("end",-1).takeIf { it >= 0 },
-            j.getInt("active"), j.getInt("rest"))
+        HealthSettings.fromJson(JSONObject(text))
     } ?: HealthSettings()
 
     suspend fun saveProfile(profile: com.gw7.netbridge.health.sync.HealthUserProfile, acceptedAt: Long = System.currentTimeMillis()): Boolean = tx { d ->
@@ -111,9 +108,9 @@ class HealthRecordStore(context: Context) {
             if (before.rawPpg != s.rawPpg) {
                 d.put("rawSince",now); if(!s.rawPpg) d.delete("queue","mode=?",arrayOf("raw"))
             }
-            d.put("settings", JSONObject().put("on",true).put("passive",s.passive).put("night",s.overnight)
-                .put("raw",s.rawPpg).put("start",s.scheduleStartHour ?: -1).put("end",s.scheduleEndHour ?: -1)
-                .put("active",s.activeMinutes).put("rest",s.restMinutes))
+            if (!before.enabled || before.heartRateMode != s.heartRateMode || before.stressMode != s.stressMode)
+                d.put("monitorSince",now)
+            d.put("settings", s.json())
         }
         Unit
         }
@@ -142,8 +139,9 @@ class HealthRecordStore(context: Context) {
         return true
     }
 
-    suspend fun append(record: HealthRecord): Boolean = tx { d ->
+    suspend fun append(record: HealthRecord, monitoring: HealthSettings? = null): Boolean = tx { d ->
         val s = d.settings()
+        if (monitoring != null && (s != monitoring || record.startMs < (d.key("monitorSince")?.toLongOrNull() ?: 0L))) return@tx false
         val mode = when (record.kind) { "overnightWindow" -> "overnight"; "ppg" -> "raw"; else -> "manual" }
         if (!s.enabled || (mode == "overnight" && !s.overnight) || (mode == "raw" && !s.rawPpg)) return@tx false
         val since = d.key(when(mode) { "manual" -> "masterSince"; "raw" -> "rawSince"; else -> "nightSince" })?.toLongOrNull() ?: return@tx false

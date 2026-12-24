@@ -33,6 +33,15 @@ class HealthWireTest {
             assertTrue(HealthWire.records(record).size < HealthWire.MAX_BYTES)
         }
     }
+    @Test fun settingsAreOnlyAProposalAndCannotGrantSharing() {
+        val json = """{"v":1,"requestId":"$id","type":"settings","settings":{"hr":"CONTINUOUS","stress":"MANUAL_ONLY","sleep":1,"oxygen":1,"temperature":0,"start":23,"end":7,"high":120,"low":0}}"""
+        val proposed = HealthWire.remote(json.toByteArray()).settings!!
+        assertFalse(proposed.enabled || proposed.rawPpg || proposed.passive)
+        assertTrue(proposed.overnight && proposed.sleepSpo2 && proposed.highAlert)
+        assertFalse(proposed.sleepSkinTemp)
+        for (bad in listOf(json.replace("120","90"),json.replace("23","7"),json.replace("120","120,\"raw\":1")))
+            assertThrows(IllegalArgumentException::class.java) { HealthWire.remote(bad.toByteArray()) }
+    }
     @Test fun rejectsBadData(){
         for(r in listOf(row.copy(id="watch"),row.copy(values=mapOf("x" to Double.NaN)),
             row.copy(startMs=10),row.copy(payloadBase64="AA=="),row.copy(kind="ecg",payloadBase64="AA=="),
@@ -81,9 +90,16 @@ class HealthWireTest {
             assertFalse(HealthWatchSync.control(c,"other",proof))
         } finally {HealthWatchSync.setEnabled(c,false);HealthWatchSync.disconnected(owner)}
     }
+    @Test fun addressRotationRequiresTheApprovedBond() {
+        assertTrue(HealthWatchSync.matches("bond","bond","alias","bond"))
+        assertTrue(HealthWatchSync.matches("bond","alias","bond","bond"))
+        assertFalse(HealthWatchSync.matches("old","new","new","new"))
+        assertFalse(HealthWatchSync.matches("bond","bond","other",null))
+        assertFalse(HealthWatchSync.matches(null,"bond","bond","bond"))
+    }
     @Test fun secureAttributeAndExplicitPeerConsent(){
         val ch=HealthGatt.service().getCharacteristic(HealthGatt.mailbox)
-        assertEquals(Ch.PERMISSION_READ_ENCRYPTED_MITM or Ch.PERMISSION_WRITE_ENCRYPTED_MITM,ch.permissions)
+        assertEquals(Ch.PERMISSION_READ_ENCRYPTED or Ch.PERMISSION_WRITE_ENCRYPTED,ch.permissions)
         val c:Context=RuntimeEnvironment.getApplication();val owner=Any()
         HealthWatchSync.setEnabled(c,false); HealthWatchSync.connected(c,owner,"phone"){}
         try {

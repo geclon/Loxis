@@ -171,7 +171,14 @@ internal class WatchBatteryServer(private val context: Context) {
             preparedWrite:Boolean, responseNeeded:Boolean, offset:Int, value:ByteArray) = dispatch {
             val ok = responseNeeded && !preparedWrite && offset==0 && bonded(device) && characteristic.uuid==HealthGatt.mailbox &&
                 characteristic.service?.uuid==HealthGatt.serviceId && runCatching { HealthWatchSync.control(context,device.address,value) }.getOrDefault(false)
-            if(responseNeeded) server?.sendResponse(device,requestId,if(ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE,0,null)
+            // ATT insufficient authorization distinguishes disabled watch consent from a link failure.
+            val status = when {
+                ok -> BluetoothGatt.GATT_SUCCESS
+                characteristic.uuid == HealthGatt.mailbox && bonded(device) && value.contentEquals(byteArrayOf(5)) &&
+                    HealthWatchSync.preflightDenied(context,device.address) -> 0x08
+                else -> 0x0e // ATT unlikely error
+            }
+            if(responseNeeded) server?.sendResponse(device,requestId,status,0,null)
         }
 
         override fun onDescriptorReadRequest(

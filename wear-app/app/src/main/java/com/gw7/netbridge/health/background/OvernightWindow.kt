@@ -85,7 +85,7 @@ internal class OvernightWindow(private val window:Long,private val withRaw:Boole
                     m2+=d*(mag-motionMean); accepted=true
                 }
             }
-            "SKIN_TEMPERATURE_CONTINUOUS" -> {
+            "SKIN_TEMPERATURE_CONTINUOUS", "SKIN_TEMPERATURE_ON_DEMAND" -> {
                 val v=f(0) ?: return
                 if(i(2)==0 && v in 10.0..45.0 && temp.size<1024) { temp.add(v); accepted=true }
             }

@@ -1,7 +1,6 @@
 package com.gw7.netbridge.health.ipc
 
 import android.os.Binder
-import android.os.Build
 import android.os.IBinder
 import android.os.Parcel
 
@@ -18,7 +17,7 @@ internal class SamsungEventListener(
         try {
             data.enforceInterface(DESCRIPTOR)
             when (code) {
-                1 -> { val batch = decode(data, tracker, Build.VERSION.SDK_INT >= 33); publish(batch) }
+                1 -> { val batch = decode(data, tracker); publish(batch) }
                 2 -> {
                     val ordinal = data.readInt()
                     check(data.dataAvail() == 0)
@@ -36,22 +35,35 @@ internal class SamsungEventListener(
     }
     companion object {
         const val DESCRIPTOR = "com.samsung.android.service.health.tracking.IServiceEventListener"
-        fun decode(data: Parcel, tracker: String, prefixed: Boolean): SensorBatch {
-            fun count(max: Int): Int = data.readInt().also { check(it in 0..max) }
+        private fun serviceValue(name: String?) = name != null &&
+            name.startsWith(SamsungTrackerBinder.PACKAGE + ".") && name.endsWith(".ServiceValue")
+
+        fun decode(data: Parcel, tracker: String): SensorBatch {
+            fun count(max: Int): Int { check(data.dataAvail() >= 4); return data.readInt().also { check(it in 0..max) } }
             val samples = List(count(4096)) {
                 check(data.dataAvail() >= 16 && data.readInt() == 1)
                 val timestamp = data.readLong(); check(timestamp >= 0)
                 val size = count(4096)
                 val values = List(size) { index ->
                     check(data.dataAvail() >= 20 && data.readInt() == 4)
-                    val length = if (prefixed) data.readInt().also { check(it in 20..data.dataAvail()) } else -1
-                    val start = data.dataPosition()
-                    val name = data.readString(); check(name != null && name.startsWith(SamsungTrackerBinder.PACKAGE) && name.endsWith(".ServiceValue"))
+                    val afterTag = data.dataPosition()
+                    // Android writes either a class string or a bounded byte length and class string.
+                    // A shadow Parcel may reject a speculative string read on an integer.
+                    val direct = try { data.readString() } catch (_: RuntimeException) { null }
+                        catch (_: AssertionError) { null }
+                    val end = if (serviceValue(direct)) null else {
+                        data.setDataPosition(afterTag)
+                        val length = data.readInt()
+                        check(length in 20..data.dataAvail())
+                        val limit = data.dataPosition() + length
+                        check(serviceValue(data.readString()))
+                        limit
+                    }
                     check(data.dataAvail() >= 16)
                     val integer = data.readInt(); val floating = data.readFloat(); data.readLong()
-                    if (prefixed) check(data.dataPosition() - start == length)
+                    if (end != null) check(data.dataPosition() == end)
                     when (tracker) {
-                        HealthTrackers.HEART_RATE_CONTINUOUS -> if (index != 1) SensorValue(intValue = integer) else SensorValue()
+                        HealthTrackers.HEART_RATE_CONTINUOUS -> SensorValue(intValue = integer)
                         HealthTrackers.SKIN_TEMPERATURE_CONTINUOUS, HealthTrackers.SKIN_TEMPERATURE_ON_DEMAND -> if (index < 2) SensorValue(floatValue = floating) else SensorValue(intValue = integer)
                         HealthTrackers.ECG_ON_DEMAND -> if (index == 0 || index >= 4) SensorValue(floatValue = floating) else SensorValue(intValue = integer)
                         HealthTrackers.BIA_ON_DEMAND -> if (index == 0) SensorValue(intValue = integer) else SensorValue(floatValue = floating)
@@ -74,11 +86,9 @@ internal class SamsungEventListener(
                 check(values.size >= minimum)
                 if (tracker == HealthTrackers.SPO2_ON_DEMAND) check(values.size <= 4)
                 else if (tracker == HealthTrackers.ECG_ON_DEMAND) check(values.size <= 6)
-                else if (tracker != HealthTrackers.HEART_RATE_CONTINUOUS) check(values.size == minimum)
-                if (tracker == HealthTrackers.HEART_RATE_CONTINUOUS) {
-                    val count = values[3].intValue ?: error("Missing IBI count")
-                    check(count in 0..512 && values.size == 4 + 2*count)
-                }
+                else if (tracker != HealthTrackers.HEART_RATE_CONTINUOUS &&
+                    tracker != HealthTrackers.SKIN_TEMPERATURE_CONTINUOUS &&
+                    tracker != HealthTrackers.SKIN_TEMPERATURE_ON_DEMAND) check(values.size == minimum)
                 SensorSample(tracker, timestamp, values, SensorSource.SAMSUNG)
             }
             check(data.dataAvail() == 0)

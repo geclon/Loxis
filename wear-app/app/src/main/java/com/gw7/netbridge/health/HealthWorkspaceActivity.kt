@@ -9,9 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
-import com.gw7.netbridge.health.background.HealthBackground
-import com.gw7.netbridge.health.background.HealthRecordStore
-import com.gw7.netbridge.health.background.HealthSettings
+import com.gw7.netbridge.health.background.*
+import androidx.activity.compose.BackHandler
 import com.gw7.netbridge.health.measure.MeasurementActivity
 import com.gw7.netbridge.health.ipc.HealthPermissions
 import com.gw7.netbridge.health.ipc.HealthTrackers
@@ -36,7 +35,7 @@ class HealthWorkspaceActivity : ComponentActivity() {
     private val request = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         revision++
         message = if (it) "Permission granted." else "Permission was not granted. Other features remain available."
-        prefs?.takeIf { p -> p.enabled && (p.passive || p.overnight) }?.let { configure(it) }
+        prefs?.takeIf { p -> p.background }?.let { configure(it) }
     }
     private fun has(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -87,83 +86,178 @@ class HealthWorkspaceActivity : ComponentActivity() {
             Triple(has(Manifest.permission.ACTIVITY_RECOGNITION), HealthPermissions.missingFor(this@HealthWorkspaceActivity,HealthTrackers.HEART_RATE_CONTINUOUS).isEmpty(),
                 Build.VERSION.SDK_INT < 33 || has(HealthPermissions.background(Build.VERSION.SDK_INT,applicationInfo.targetSdkVersion)))
         }
-        WatchPage {
-            item { WatchHeading("Loxis Health", pageTitle = true) }
+        var page by remember { mutableStateOf("Health") }
+        var editing by remember { mutableStateOf(false) }
+        fun open(title: String) { page = title; message = "" }
+        if (editing) {
+            BackHandler { editing = false }
+            BodyProfileEditor(HealthRecordStore(this),profile,{ editing = false }) {
+                profile = it
+                editing = false
+                message = "Profile saved."
+            }
+            return
+        }
+        BackHandler(page != "Health") { open("Health") }
+        var paused by remember { mutableStateOf(powerPaused(this)) }
+        var lastSync by remember { mutableLongStateOf(HealthWatchSync.lastSync(this)) }
+        LaunchedEffect(page,revision) {
+            while (true) {
+                paused = powerPaused(this@HealthWorkspaceActivity)
+                candidate = HealthWatchSync.candidatePeerId
+                lastSync = HealthWatchSync.lastSync(this@HealthWorkspaceActivity)
+                kotlinx.coroutines.delay(5000)
+            }
+        }
+        val pending by HealthWatchSync.pending.collectAsState()
+        key(page, settings?.enabled, pending?.id) { WatchPage {
+            item { WatchHeading(if (page == "Health") "Loxis Health" else page, pageTitle = true) }
             if (message.isNotBlank()) item { WatchDetail(message) }
-            if (busy) item { WatchDetail("Applying settings...") }
+            if (busy) item { WatchDetail("Applying settings…") }
             if (settings == null) return@WatchPage
-            item { WatchAction(if (settings.enabled) "Turn off Health" else "Enable local Health",
-                detail = if (settings.enabled) "Stops collection and deletes local health records." else "Local only. No background sensors or sharing are enabled.",
-                enabled = !busy) {
-                if (settings.enabled) confirmErase = true else configure(HealthSettings(enabled = true))
-            } }
-            if (confirmErase) {
-                item { WatchAction("Confirm: stop and erase", enabled = !busy) { confirmErase = false; configure(HealthSettings()) } }
-                item { WatchAction("Keep local records") { confirmErase = false } }
-            }
-            if (!settings.enabled) return@WatchPage
-            item { WatchAction("Measurements", "Record here or review a request from your phone.", enabled = !busy) {
-                startActivity(Intent(this@HealthWorkspaceActivity, MeasurementActivity::class.java))
-            } }
-            item { WatchHeading("Background collection") }
-            item { WatchAction(if (settings.passive) "Stop passive monitoring" else "Enable passive monitoring",
-                "Watch activity and optional heart rate, when supported.", enabled = !busy) {
-                configure(settings.copy(passive = !settings.passive))
-            } }
-            item { WatchAction(if (settings.overnight) "Stop overnight monitoring" else "Enable overnight monitoring",
-                "Intermittent sampling while asleep or on your selected schedule. May increase battery use.", enabled = !busy) {
-                configure(settings.copy(overnight = !settings.overnight, rawPpg = false))
-            } }
-            if (settings.overnight) {
-                val scheduled = settings.scheduleStartHour != null
-                item { WatchAction("Overnight trigger",
-                    if (scheduled) "Scheduled: ${settings.scheduleStartHour}:00 to ${settings.scheduleEndHour}:00. Tap for watch sleep events instead." else "Watch sleep events. Tap to use 23:00 to 07:00 local time instead.",
-                    enabled = !busy) {
-                    configure(settings.copy(scheduleStartHour = if (scheduled) null else 23, scheduleEndHour = if (scheduled) null else 7))
+            if (!settings.enabled) {
+                item { WatchDetail("Fitness and wellness only. No sharing until you opt in.") }
+                item { WatchAction("Enable Health","Check heart rate every 10 mins while still, with background permission.",enabled = !busy) {
+                    configure(HealthSettings(enabled = true))
                 } }
-                item { WatchAction("Sampling interval", "${settings.activeMinutes} minutes on, ${settings.restMinutes} minutes off. Tap to switch preset.", enabled = !busy) {
-                    val light = settings.activeMinutes == 3
-                    configure(settings.copy(activeMinutes = if (light) 2 else 3, restMinutes = if (light) 15 else 12))
+                item { WatchAction("Manual only","Local measurements without background monitoring.",enabled = !busy) {
+                    configure(HealthSettings(enabled = true,heartRateMode = HeartRateMode.MANUAL_ONLY))
                 } }
+                return@WatchPage
             }
-            if (settings.passive || settings.overnight) {
-                if (!grants.first) item { WatchAction("Allow activity recognition", "For steps and sleep events.", enabled = !busy) { request.launch(Manifest.permission.ACTIVITY_RECOGNITION) } }
-                if (!grants.second) item { WatchAction("Allow body sensors", "Optional for passive HR; required for overnight HR.", enabled = !busy) { request.launch(HealthPermissions.requiredFor(this@HealthWorkspaceActivity,HealthTrackers.HEART_RATE_CONTINUOUS).single()) } }
-                if (grants.second && !grants.third) item {
-                    WatchAction("Background sensor access", "Review permissions in system settings. If unavailable, use foreground measurements.", enabled = !busy) {
-                        request.launch(HealthPermissions.background(Build.VERSION.SDK_INT,applicationInfo.targetSdkVersion))
+            if (paused && settings.background) item { WatchDetail("Paused by Power saving mode") }
+            when (page) {
+                "Health" -> {
+                    val proposal = pending?.takeIf { it.settings != null }
+                    if (proposal != null) {
+                        val proposed = checkNotNull(proposal.settings)
+                        item { WatchHeading("iPhone measurement settings") }
+                        item { WatchDetail(buildList {
+                            add("Heart rate · " + proposed.heartRateMode.label)
+                            if (proposed.highAlert) add("High alert at ${proposed.highBpm} bpm")
+                            if (proposed.lowAlert) add("Low alert at ${proposed.lowBpm} bpm")
+                            add("Stress · " + proposed.stressMode.label)
+                            add(when {
+                                !proposed.overnight -> "Sleep off. Clears queued sleep windows and raw PPG."
+                                proposed.scheduleStartHour == null -> "Automatic sleep"
+                                else -> "Sleep ${proposed.scheduleStartHour}:00 to ${proposed.scheduleEndHour}:00"
+                            })
+                            if (proposed.overnight) {
+                                add(if (proposed.sleepSpo2) "Oxygen on" else "Oxygen off")
+                                add(if (proposed.sleepSkinTemp) "Temperature on" else "Temperature off")
+                            }
+                        }.joinToString("\n")) }
+                        item { WatchAction("Apply on watch",enabled = !busy) {
+                            if (HealthWatchSync.take(proposal.id) != null) configure(proposed.copy(
+                                enabled = settings.enabled, passive = settings.passive, rawPpg = settings.rawPpg && proposed.overnight))
+                        } }
+                        item { WatchAction("Decline") { HealthWatchSync.take(proposal.id) } }
+                    }
+                    item { WatchAction("Measurements",if (pending != null && proposal == null) "Review iPhone request" else "Choose a session",primary = true) {
+                        startActivity(Intent(this@HealthWorkspaceActivity, MeasurementActivity::class.java))
+                    } }
+                    item { WatchHeading("Measurement settings") }
+                    item { WatchAction("Heart rate",settings.heartRateMode.label) { open("Heart rate") } }
+                    item { WatchAction("Stress",settings.stressMode.label) { open("Stress") } }
+                    item { WatchAction("Sleep",if (settings.overnight) "On" else "Off") { open("Sleep") } }
+                    item { WatchAction("Body profile",if (profile == null) "Set up" else "Edit or delete") { open("Body profile") } }
+                    item { WatchAction("iPhone sync",if (synced) "On" else "Off") { open("iPhone sync") } }
+                    item { WatchAction("Advanced","Activity, raw PPG and diagnostics") { open("Advanced") } }
+                }
+                "Heart rate" -> {
+                    for (mode in HeartRateMode.entries) item {
+                        WatchAction(mode.label,primary = mode == settings.heartRateMode,enabled = !busy) {
+                            configure(settings.copy(heartRateMode=mode))
+                        }
+                    }
+                    item { WatchDetail("Still checks are approximate. Rest alerts require continuous HR and 10 minutes of stillness.") }
+                    if (settings.continuous) {
+                        item { WatchAction("High HR alert",if (settings.highAlert) "On" else "Off",enabled = !busy) {
+                            configure(settings.copy(highAlert = !settings.highAlert))
+                        } }
+                        if (settings.highAlert) item { StepControl("${settings.highBpm} bpm", settings.highBpm,100..200) { configure(settings.copy(highBpm=it)) } }
+                        item { WatchAction("Low HR alert",if (settings.lowAlert) "On" else "Off",enabled = !busy) {
+                            configure(settings.copy(lowAlert = !settings.lowAlert))
+                        } }
+                        if (settings.lowAlert) item { StepControl("${settings.lowBpm} bpm",settings.lowBpm,30..60) { configure(settings.copy(lowBpm=it)) } }
                     }
                 }
-                item { WatchAction("Apply current permissions", enabled = !busy) { configure(settings) } }
+                "Stress" -> {
+                    for (mode in StressMode.entries) item {
+                        WatchAction(mode.label,primary = mode == settings.stressMode, enabled = !busy) { configure(settings.copy(stressMode=mode)) }
+                    }
+                    item { WatchDetail("Experimental variability trend. Uses the heart rate stream or periodic still-wrist beat windows.") }
+                }
+                "Sleep" -> {
+                    item { WatchAction("Sleep tracking",if (settings.overnight) "On" else "Off", enabled = !busy) {
+                        configure(settings.copy(overnight = !settings.overnight,rawPpg=false))
+                    } }
+                    item { WatchDetail("Includes intermittent heart rate, variability and estimated breathing rate. May use more battery.") }
+                    val start = settings.scheduleStartHour
+                    val end = settings.scheduleEndHour
+                    item { WatchAction("Sleep trigger", if (start == null) "Automatic · tap for schedule" else "Schedule · tap for automatic",enabled = !busy) {
+                        configure(settings.copy(scheduleStartHour=if(start == null) 23 else null,scheduleEndHour=if(start == null) 7 else null))
+                    } }
+                    if (start != null && end != null) {
+                        item { StepControl("From $start:00", start,0..23) { if (it != end) configure(settings.copy(scheduleStartHour=it)) } }
+                        item { StepControl("Until $end:00", end,0..23) { if (it != start) configure(settings.copy(scheduleEndHour=it)) } }
+                    }
+                    item { WatchAction("Blood oxygen during sleep",if(settings.sleepSpo2) "On" else "Off",enabled = !busy) {
+                        configure(settings.copy(sleepSpo2 = !settings.sleepSpo2))
+                    } }
+                    item { WatchAction("Skin temperature during sleep",if(settings.sleepSkinTemp) "On" else "Off",enabled = !busy) {
+                        configure(settings.copy(sleepSkinTemp = !settings.sleepSkinTemp))
+                    } }
+                }
+                "Body profile" -> {
+                    item { WatchAction("Edit body profile",profile?.let { "${it.heightCm} cm · ${it.weightKg} kg · ${it.sex} · ${it.age}" }) { editing=true } }
+                    if (profile != null) item { WatchAction("Delete profile") { scope.launch { HealthRecordStore(this@HealthWorkspaceActivity).deleteProfile(); revision++ } } }
+                }
+                "iPhone sync" -> {
+                    item { WatchDetail(if (candidate == null) "iPhone disconnected" else "Connected to $candidate") }
+                    item { WatchAction("Sync with paired iPhone",if (synced) "Health sync on" else "Health sync off",enabled = !busy) {
+                        val desired = !synced
+                        if (!HealthWatchSync.setEnabled(this@HealthWorkspaceActivity,desired,if (desired) candidate else null))
+                            message = "Connect your own bonded iPhone first."
+                        else message = if (desired) "Enabled for this iPhone." else "Health sync off."
+                        synced = HealthWatchSync.isEnabled(this@HealthWorkspaceActivity)
+                    } }
+                    item { WatchDetail(if (lastSync == 0L) "No completed sync yet" else "Last sync " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastSync))) }
+                    item { WatchDetail("Verify your paired phone and enable Health sync on both devices.") }
+                }
+                "Advanced" -> {
+                    item { WatchAction("Activity history",if (settings.passive) "On" else "Off", enabled = !busy) { configure(settings.copy(passive = !settings.passive)) } }
+                    item { WatchHeading("Samsung diagnostics") }
+                    capabilities?.let { status ->
+                        item { WatchDetail("Samsung: ${status.samsung.size} trackers; Wear: ${status.public.size} sensors") }
+                        val missing = status.samsung.flatMap { HealthPermissions.missingFor(this@HealthWorkspaceActivity,it,SensorSource.SAMSUNG) }.distinct()
+                        for (permission in missing) item { WatchAction("Allow ${permission.substringAfterLast('.').replace('_',' ').lowercase()}") { request.launch(permission) } }
+                    }
+                    if (synced) item { WatchAction(if (HealthWatchSync.isRawExportEnabled(this@HealthWorkspaceActivity)) "Stop raw PPG sharing" else "Share raw PPG") {
+                        HealthWatchSync.setRawExportEnabled(this@HealthWorkspaceActivity,!HealthWatchSync.isRawExportEnabled(this@HealthWorkspaceActivity)); revision++
+                    } }
+                    if (settings.overnight) item { WatchAction(if (settings.rawPpg) "Stop raw PPG recording" else "Record raw PPG") { configure(settings.copy(rawPpg = !settings.rawPpg)) } }
+                    if (client.policyBlocked()) {
+                        item { WatchDetail(com.gw7.netbridge.health.ipc.SAMSUNG_POLICY_GUIDANCE) }
+                        item { WatchAction("Retry") { client.retryPolicy(); revision++ } }
+                    }
+                    item { WatchAction("Turn off Health","Stop collection and erase local health records.",enabled = !busy) { confirmErase=true } }
+                    if (confirmErase) {
+                        item { WatchAction("Confirm stop and erase", enabled = !busy) { confirmErase=false;open("Health");configure(HealthSettings()) } }
+                        item { WatchAction("Keep records") { confirmErase=false } }
+                    }
+                }
             }
-            item { WatchHeading("Sharing") }
-            item { WatchAction("Connected iPhone", candidate ?: "None. Tap to refresh.", enabled = !busy) { candidate = HealthWatchSync.candidatePeerId } }
-            item { WatchAction(if (synced) "Stop health sync" else "Sync with my paired iPhone",
-                "Only choose this while your own paired iPhone is connected. Both devices must opt in.", enabled = !busy) {
-                val desired = !synced
-                if (!HealthWatchSync.setEnabled(this@HealthWorkspaceActivity, desired, if (desired) candidate else null))
-                    message = "Not enabled. Connect your own bonded iPhone securely first."
-                else message = if (desired) "Health sync enabled for this paired iPhone." else "Health sync off."
-                synced = HealthWatchSync.isEnabled(this@HealthWorkspaceActivity)
-            } }
-            capabilities?.let { status ->
-                item { WatchDetail("Samsung: ${status.samsung.size} trackers; Wear: ${status.public.size} sensors") }
-                val missing = status.samsung.flatMap { HealthPermissions.missingFor(this@HealthWorkspaceActivity,it,SensorSource.SAMSUNG) }.distinct()
-                for (permission in missing) item { WatchAction("Allow ${permission.substringAfterLast('.').replace('_',' ').lowercase()}") { request.launch(permission) } }
+            if (settings.background && page in listOf("Health","Heart rate","Sleep","Stress","Advanced")) {
+                if (!grants.first && (settings.passive || settings.overnight)) item { WatchAction("Allow activity recognition","For steps and sleep events.") { request.launch(Manifest.permission.ACTIVITY_RECOGNITION) } }
+                if (!grants.second) item { WatchAction("Allow body sensors") { request.launch(HealthPermissions.requiredFor(this@HealthWorkspaceActivity,HealthTrackers.HEART_RATE_CONTINUOUS).single()) } }
+                if (grants.second && !grants.third) item { WatchAction("Allow background sensors","Manual sessions remain available without background access.") {
+                    request.launch(HealthPermissions.background(Build.VERSION.SDK_INT,applicationInfo.targetSdkVersion))
+                } }
             }
-            profile?.let { value ->
-                item { WatchDetail("Profile: ${value.heightCm} cm, ${value.weightKg} kg, ${value.sex}, age ${value.age}") }
-                item { WatchAction("Delete profile") { scope.launch { HealthRecordStore(this@HealthWorkspaceActivity).deleteProfile(); revision++ } } }
-            }
-            if (synced) item { WatchAction(if (HealthWatchSync.isRawExportEnabled(this@HealthWorkspaceActivity)) "Stop raw PPG sharing" else "Share raw PPG") {
-                HealthWatchSync.setRawExportEnabled(this@HealthWorkspaceActivity,!HealthWatchSync.isRawExportEnabled(this@HealthWorkspaceActivity)); revision++
-            } }
-            if (settings.overnight) item { WatchAction(if (settings.rawPpg) "Stop raw PPG recording" else "Record raw PPG") { configure(settings.copy(rawPpg = !settings.rawPpg)) } }
-            if (client.policyBlocked()) {
-                item { WatchDetail(com.gw7.netbridge.health.ipc.SAMSUNG_POLICY_GUIDANCE) }
-                item { WatchAction("Retry") { client.retryPolicy(); revision++ } }
-            }
+            if (page != "Health") item { WatchAction("Back") { open("Health") } }
             item { WatchDetail("For fitness and wellness only. Not a medical device.") }
+        }
         }
     }
 }

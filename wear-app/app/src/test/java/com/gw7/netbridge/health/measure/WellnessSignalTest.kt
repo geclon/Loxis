@@ -77,6 +77,17 @@ class WellnessSignalTest {
         assertEquals(12500,good.result()!!.littleEndianMicrovolts.size)
         assertEquals(2000L,good.result()!!.startMs)
         assertNull(gap.result())
+        val packet = EcgContactCollector()
+        for (i in 0 until 15_000) {
+            if (i in 7000..7009) continue
+            val first = i % 10 == 0
+            val point = sample(i, if (first) 0 else -1, if (first) i/10%256 else -1)
+            val sentinel = com.gw7.netbridge.health.ipc.SensorValue(floatValue = -1f)
+            packet.add(point.copy(timestampMs = i/10*20L, values = point.values + listOf(sentinel, sentinel)))
+        }
+        assertNotNull(packet.result())
+        packet.add(sample(15_000,5,0))
+        assertNull(packet.result())
         val unknown = EcgContactCollector()
         for (index in 0 until 13_500) unknown.add(sample(index,-1,0))
         assertNull(unknown.result())

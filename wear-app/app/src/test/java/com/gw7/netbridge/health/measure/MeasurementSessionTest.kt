@@ -35,6 +35,19 @@ class MeasurementSessionTest {
             com.gw7.netbridge.health.ipc.SensorSource.SAMSUNG)
         assertEquals(listOf(900,null,1100),SamsungMeasurements.intervals(batch))
     }
+    @Test fun clockSkewAndPartialIbiArraysDoNotLoseLock() {
+        for (offset in listOf(-4500L,4500L)) {
+            val c = SpotCollector(Measure.HEART,10000)
+            c.add(sample(10000+offset,60,-10),0)
+            assertNull(c.lockElapsed)
+            for (n in 0L..20L) c.add(sample(10000+offset+n*1000,72),n*1000)
+            assertEquals(72,c.liveBpm)
+            assertEquals(72.0,c.finish(30000).second.getValue("bpm"),0.0)
+        }
+        val batch = sample(1000,70).copy(values=listOf(70,850,1,5,850,0,870).map { SensorValue(intValue=it) })
+        assertEquals(listOf(850),SamsungMeasurements.intervals(batch))
+        assertEquals(listOf(45,45,45),listOf(Measure.OXYGEN,Measure.BODY,Measure.MFBIA).map { it.seconds })
+    }
     @Test fun oxygenAndTemperatureRequireTerminalStatus() {
         val oxygen = SensorSample(HealthTrackers.SPO2_ON_DEMAND,1000,listOf(2,97,70,1).map { SensorValue(intValue=it) })
         assertEquals(97.0,SamsungMeasurements.terminal(oxygen)!!.getValue("percent"),0.0)

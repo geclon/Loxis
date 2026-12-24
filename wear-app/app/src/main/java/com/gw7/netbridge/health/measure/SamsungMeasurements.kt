@@ -3,19 +3,18 @@ package com.gw7.netbridge.health.measure
 import com.gw7.netbridge.health.ipc.*
 
 internal object SamsungMeasurements {
-    fun intervals(sample: SensorSample): List<Int?> {
+    private fun pairs(sample: SensorSample): List<Pair<Int?, Int?>> {
         val v = sample.values
-        val count = v.getOrNull(3)?.intValue ?: return emptyList()
-        if (count !in 0..512 || v.size < 4 + count * 2) return listOf(null)
-        return List(count) { k -> v[4+2*k].intValue?.takeIf { it in 300..2000 && v[5+2*k].intValue == 0 } }
+        if (v.size < 4 || v[2].intValue != 1) return emptyList()
+        val count = (v[3].intValue ?: 0).coerceIn(0, (v.size - 4) / 2)
+        return List(count) { k -> v[4+2*k].intValue to v[5+2*k].intValue }
+    }
+    fun intervals(sample: SensorSample) = pairs(sample).map { (ibi, accuracy) ->
+        ibi?.takeIf { it in 300..2000 && accuracy == 0 }
     }
     fun timedIntervals(batch: SensorBatch): List<Pair<Long, Int?>> {
         var endpoint = batch.samples.lastOrNull()?.timestampMs ?: return emptyList()
-        val raw = batch.samples.flatMap { sample ->
-            val count = sample.values.getOrNull(3)?.intValue ?: 0
-            if (count !in 0..512 || sample.values.size < 4 + 2*count) listOf(null to null)
-            else List(count) { k -> sample.values[4+2*k].intValue to sample.values[5+2*k].intValue }
-        }
+        val raw = batch.samples.flatMap(::pairs)
         val reversed = mutableListOf<Pair<Long,Int?>>()
         for ((interval,status) in raw.asReversed()) {
             if (interval == null || interval !in 300..2000) { reversed.add(endpoint to null); break }
@@ -31,7 +30,7 @@ internal object SamsungMeasurements {
             HealthTrackers.SPO2_ON_DEMAND -> if (i(0) == 2 && i(1)?.let { it in 70..100 } == true) buildMap {
                 put("percent", i(1)!!.toDouble()); i(2)?.takeIf { it in 20..250 }?.let { put("bpm",it.toDouble()) }; i(3)?.let { put("accuracy",it.toDouble()) }
             } else null
-            HealthTrackers.SKIN_TEMPERATURE_ON_DEMAND -> if (i(2) == 0 && f(0)?.let { it in 10.0..45.0 } == true) buildMap {
+            HealthTrackers.SKIN_TEMPERATURE_CONTINUOUS, HealthTrackers.SKIN_TEMPERATURE_ON_DEMAND -> if (i(2) == 0 && f(0)?.let { it in 10.0..45.0 } == true) buildMap {
                 put("celsius",f(0)!!); f(1)?.let { put("ambientCelsius",it) }
             } else null
             HealthTrackers.BIA_ON_DEMAND -> {
@@ -55,30 +54,42 @@ internal object SamsungMeasurements {
 }
 
 internal class EcgContactCollector {
-    private var contact = false
-    private var sequence: Int? = null
-    private val points = mutableListOf<EcgTrace.Point>()
+    var contact = false
+        private set
+    private val points = ArrayList<EcgTrace.Point>(15_000)
+    val count get() = points.size
+    private var packet = -1L
+    private var gapMs = 0L
+
     fun add(sample: SensorSample) {
-        val lead = sample.values.getOrNull(2)?.intValue ?: return reset()
-        when (lead) {
-            0 -> contact = true
-            -1 -> Unit
-            else -> return reset()
+        val lead = sample.values.getOrNull(2)?.intValue ?: return
+        if (lead > 0) {
+            contact = false
+            points.clear()
+            gapMs = 0
+            packet = -1
+            return
         }
-        if (!contact) return
-        if (lead != -1) {
-            val seq = sample.values.getOrNull(3)?.intValue ?: return reset()
-            if (seq !in 0..255) return reset()
-            if (sequence?.let { (it + 1) % 256 != seq } == true) points.clear()
-            sequence = seq
-        }
-        val mv = sample.values.firstOrNull()?.floatValue?.toDouble()?.takeIf { it.isFinite() } ?: return reset()
+        if (lead == 0) contact = true
+        if (!contact || count >= 15_000) return
+        val mv = sample.values.firstOrNull()?.floatValue?.takeIf { it.isFinite() } ?: return
         val max = sample.values.getOrNull(4)?.floatValue
         val min = sample.values.getOrNull(5)?.floatValue
-        if (max != null && min != null && max.isFinite() && min.isFinite() && max > min && (mv >= max || mv <= min)) return reset()
-        if (points.lastOrNull()?.let { sample.timestampMs - it.timeMs !in 1..3 } == true) points.clear()
-        points.add(EcgTrace.Point(sample.timestampMs, mv, true))
+        if (max != null && min != null && max != -1f && max.isFinite() && min.isFinite() &&
+            max > min && (mv >= max || mv <= min)) return
+
+        // Sequence numbers wrap and may skip. Anchor each new packet, then step at 500 Hz.
+        val next = points.lastOrNull()?.timeMs?.plus(2) ?: sample.timestampMs
+        val time = if (sample.timestampMs > packet) maxOf(next, sample.timestampMs) else next
+        packet = maxOf(packet, sample.timestampMs)
+        gapMs += time - next
+        points.add(EcgTrace.Point(time, mv.toDouble(), true))
     }
-    private fun reset() { contact = false; sequence = null; points.clear() }
-    fun result(): EcgTrace.Result? = if (points.size >= 13_500) EcgTrace.process(points.take(13_500), 500, 25) else null
+    fun result(): EcgTrace.Result? {
+        if (count < 13_500 || gapMs > 100) return null
+        // Retain measured voltages only. Remove bounded packet jitter on the fixed-rate export grid.
+        val start = points[count - 13_500].timeMs
+        val grid = points.takeLast(13_500).mapIndexed { i, point -> point.copy(timeMs = start + i * 2L) }
+        return EcgTrace.process(grid, 500, 25)
+    }
 }

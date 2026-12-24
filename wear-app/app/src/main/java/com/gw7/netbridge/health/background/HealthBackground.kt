@@ -33,6 +33,19 @@ object HealthBackground {
     val consentRevision=changes.asStateFlow()
     private val registration=Mutex()
     private val configuration=Mutex()
+    private val sensorOwner = Mutex()
+    internal val manual = MutableStateFlow(false)
+    internal suspend fun <T> manualSession(usesSensor: Boolean, block: suspend () -> T): T {
+        if (!usesSensor) return block()
+        check(manual.compareAndSet(false,true))
+        try { return sensorOwner.withLock { block() } }
+        finally { manual.value = false }
+    }
+    internal suspend fun backgroundSession(block: suspend () -> Unit) {
+        sensorOwner.withLock { if (!manual.value) block() }
+    }
+    private const val STILL_JOB=0x4c48004
+    private const val STILL_NEXT=0x4c48005
     private const val BOOT_JOB=0x4c48001
     private const val SCHEDULE_JOB=0x4c48002
     private const val EXPIRY_JOB=0x4c48003
@@ -58,7 +71,7 @@ object HealthBackground {
             if(previous!=next) c.stopService(Intent(c,OvernightService::class.java))
             if(!next.enabled) c.stopService(Intent(c,com.gw7.netbridge.health.measure.SweatLossService::class.java))
             configureSchedule(c,next)
-            val report=if(!previous.passive && !previous.overnight && !next.passive && !next.overnight)
+            val report=if(!previous.background && !next.background)
                 if(next.enabled) "Local collection enabled; background monitoring off." else "Local health data cleared. Collection off."
             else reconcile(c)
             if(rawDenied) "$report Raw PPG is unavailable." else report
@@ -66,7 +79,7 @@ object HealthBackground {
     }
 
     internal suspend fun shouldRun(c:Context, s:HealthSettings, store:HealthRecordStore, now:Long):Boolean {
-        if(!s.enabled || !s.overnight || HealthPlatformClient(c).policyBlocked() || store.paused(now)) return false
+        if(!s.enabled || !s.overnight || powerPaused(c) || HealthPlatformClient(c).policyBlocked() || store.paused(now)) return false
         val hour=Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).hour
         if (s.scheduleStartHour != null) {
             if (!s.insideSchedule(hour)) return false
@@ -75,20 +88,20 @@ object HealthBackground {
             val since = store.asleepSince() ?: return false
             if (since < now-android.os.SystemClock.elapsedRealtime() || now-since !in 0 until 12L*60*60_000) return false
         }
-        val caps = try { HealthPlatformClient(c).capabilities() } catch (e: CancellationException) { throw e } catch (_: Exception) { return false }
-        val candidates = setOf(HealthTrackers.HEART_RATE_CONTINUOUS,HealthTrackers.HEART_BEAT_CONTINUOUS,HealthTrackers.ACCELEROMETER_CONTINUOUS,HealthTrackers.SKIN_TEMPERATURE_CONTINUOUS) + if (s.rawPpg) setOf(HealthTrackers.PPG_CONTINUOUS) else emptySet()
-        return candidates.any { tracker ->
-            tracker in caps.all && HealthPermissions.backgroundAllowedFor(c,tracker,if (tracker in caps.samsung) SensorSource.SAMSUNG else SensorSource.WEAR)
-        }
+        return sensorsGranted(c)
     }
     internal suspend fun updateOvernight(c:Context):Boolean {
-        val store=HealthRecordStore(c); val intent=Intent(c,OvernightService::class.java)
-        val s=store.settings(); val now=System.currentTimeMillis()
-        return if(shouldRun(c,s,store,now)) {
-            if(s.scheduleStartHour==null && !OvernightService.running &&
-                now-(store.asleepSince() ?: return false) !in 0..10*60_000L) return false
-            try { c.startForegroundService(intent)!=null } catch(_:IllegalStateException){false} catch(_:SecurityException){false}
-        } else { c.stopService(intent); false }
+        val store=HealthRecordStore(c)
+        val s=store.settings()
+        val now=System.currentTimeMillis()
+        val night=shouldRun(c,s,store,now)
+        val run=night || (s.continuous && !powerPaused(c) && sensorsGranted(c) &&
+            !HealthPlatformClient(c).policyBlocked() && !store.paused(now))
+        val intent=Intent(c,OvernightService::class.java)
+        if (!run) { c.stopService(intent); return false }
+        return try {
+            c.startForegroundService(intent.putExtra("night",night)) != null && night
+        } catch (_: IllegalStateException) { false } catch (_: SecurityException) { false }
     }
 
     /** Only register supported delta types; daily cumulative values use a persistent delta baseline.
@@ -102,7 +115,12 @@ object HealthBackground {
                 val client=HealthServices.getClient(c).passiveMonitoringClient
                 if(!s.enabled || (!s.passive && !s.overnight)) {
                     client.clearPassiveListenerServiceAsync().get(12,TimeUnit.SECONDS)
-                    return@withLock if(s.enabled) "Background monitoring off." else "Local health data cleared. Collection off."
+                    return@withLock if(s.enabled) when {
+                        !s.background -> "Background monitoring off."
+                        powerPaused(c) -> "Paused by Power saving mode"
+                        !body -> "Allow background sensor access."
+                        else -> "Measurement settings saved."
+                    } else "Local health data cleared. Collection off."
                 }
                 val caps=client.getCapabilitiesAsync().get(12,TimeUnit.SECONDS)
                 val supported=caps.supportedDataTypesPassiveMonitoring
@@ -112,7 +130,6 @@ object HealthBackground {
                         DataType.FLOORS to DataType.FLOORS_DAILY,DataType.CALORIES to DataType.CALORIES_DAILY)
                     pairs.forEach { (delta,day) -> if(delta in supported) requested.add(delta) else if(day in supported) requested.add(day) }
                 }
-                if(body && s.passive && DataType.HEART_RATE_BPM in supported) requested.add(DataType.HEART_RATE_BPM)
                 val sleep=activity && UserActivityState.USER_ACTIVITY_ASLEEP in caps.supportedUserActivityStates
                 val watchActivity=sleep && (s.passive || (s.overnight && s.scheduleStartHour==null))
                 val registered=requested.isNotEmpty() || watchActivity
@@ -140,11 +157,21 @@ object HealthBackground {
             }
         }
     }
+    // Periodic jobs have a 15-minute floor. Alternate one-shot jobs so the running job
+    // can finish normally. Doze can defer either opportunity. Never catch up missed checks.
+    private fun scheduleStill(c: Context, id: Int) {
+        c.getSystemService(JobScheduler::class.java).schedule(
+            JobInfo.Builder(id,ComponentName(c,HealthRegistrationJob::class.java))
+                .setMinimumLatency(600_000L).setOverrideDeadline(660_000L).build())
+    }
     private fun configureSchedule(c:Context,s:HealthSettings) {
         val jobs=c.getSystemService(JobScheduler::class.java)
         if(s.enabled) jobs.schedule(JobInfo.Builder(EXPIRY_JOB,ComponentName(c,HealthRegistrationJob::class.java))
             .setPeriodic(DAY).build()) else jobs.cancel(EXPIRY_JOB)
-        if(s.enabled && s.overnight && s.scheduleStartHour!=null) {
+        jobs.cancel(STILL_JOB)
+        jobs.cancel(STILL_NEXT)
+        if(s.checkStill) scheduleStill(c, STILL_JOB)
+        if(s.enabled && (s.overnight || s.continuous)) {
             jobs.schedule(JobInfo.Builder(SCHEDULE_JOB,ComponentName(c,HealthRegistrationJob::class.java))
                 .setPeriodic(15*60_000L).build())
         } else jobs.cancel(SCHEDULE_JOB)
@@ -157,7 +184,24 @@ object HealthBackground {
         val store=HealthRecordStore(c); val s=store.settings()
         if(!s.enabled) return
         if(id==EXPIRY_JOB) { store.expire(); return }
-        if(id==BOOT_JOB) { configureSchedule(c,s); store.expire(); if(s.passive || s.overnight) reconcile(c) }
+        if(id == STILL_JOB || id == STILL_NEXT) {
+            if (!s.checkStill) return
+            scheduleStill(c, if (id == STILL_JOB) STILL_NEXT else STILL_JOB)
+            if (manual.value || powerPaused(c) || !sensorsGranted(c) || HealthPlatformClient(c).policyBlocked() ||
+                store.paused(System.currentTimeMillis()) || shouldRun(c,s,store,System.currentTimeMillis())) return
+            withTimeoutOrNull(85_000) {
+                coroutineScope {
+                    val sampling = launch {
+                        backgroundSession { if (store.settings() == s) HeartMonitor(c,store,s).stillWindow() }
+                    }
+                    try {
+                        while (sampling.isActive && !manual.value && !powerPaused(c) && store.settings() == s) delay(1000)
+                    } finally { sampling.cancelAndJoin() }
+                }
+            }
+            return
+        }
+        if(id==BOOT_JOB) { configureSchedule(c,s); store.expire(); if(s.background) reconcile(c) }
         else if(id==SCHEDULE_JOB) updateOvernight(c)
     }
 }

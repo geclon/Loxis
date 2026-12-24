@@ -20,7 +20,9 @@ class BackgroundFeaturesTest {
         val s=HealthSettings(overnight=true,scheduleStartHour=22,scheduleEndHour=6)
         assertTrue(s.insideSchedule(22)); assertTrue(s.insideSchedule(0)); assertFalse(s.insideSchedule(6))
         assertFalse(HealthSettings().insideSchedule(0))
-        assertTrue(runCatching { s.copy(restMinutes=0) }.isFailure)
+        assertThrows(IllegalArgumentException::class.java) { s.copy(scheduleEndHour=22) }
+        assertEquals(780_000L, DutyCycle(120_000,780_000).toNextActive(120_000))
+        assertTrue(runCatching { DutyCycle(120_000,0) }.isFailure)
     }
     @Test fun fiveMinuteGroupingDoesNotStretchAcrossUnobservedTime() {
         val r=passiveRecords(listOf(PassivePoint("a","steps",2000,4000,3.0),PassivePoint("b","steps",5000,8000,7.0),
