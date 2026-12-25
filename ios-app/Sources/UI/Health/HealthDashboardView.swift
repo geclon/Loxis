@@ -74,7 +74,7 @@ struct HealthDashboardView: View {
             switch route {
             case .sleep:
                 if let dashboard, let night = dashboard.latestNight {
-                    HealthSleepDetails(dashboard: dashboard, night: night)
+                    HealthSleepDetailView(dashboard: dashboard, night: night)
                 } else {
                     Text("No sleep data recorded yet.")
                         .foregroundStyle(.secondary)
@@ -601,75 +601,6 @@ private struct HealthHistory: View {
         .confirmHealthDeletion($pendingDeletion, onDelete: onDelete)
         .navigationTitle(kind.map { HealthMetric($0).title } ?? "All Measurements")
     }
-}
-
-@MainActor
-private struct HealthSleepDetails: View {
-    let dashboard: HealthDashboardSummary
-    let night: HealthNightSummary
-
-    var body: some View {
-        List {
-            Section("Readiness") {
-                if let score = dashboard.readiness {
-                    LabeledContent(dashboard.readinessIsProvisional ? "Provisional score" : "Score", value: "\(score) / 100")
-                    Text("50 represents your personal baseline.").font(.footnote)
-                }
-                LabeledContent("Baseline nights", value: "\(dashboard.baselineNights)")
-            }
-            Section {
-                LabeledContent("Night ending", value: night.end.formatted(date: .abbreviated, time: .shortened))
-                LabeledContent("Recorded coverage", value: "\(Int(night.coverageMinutes)) min")
-                if night.hasV2Capture {
-                    Text(night.stageWindows.isEmpty
-                         ? "No V2 estimate yet. A completed watch session must finish syncing with enough measured motion and beat intervals."
-                         : "SleepStageNet V2 estimates stages from watch motion and beat intervals. These are not stages measured by a sleep study.")
-                        .font(.footnote)
-                }
-                if !night.chartRuns.isEmpty {
-                    Chart {
-                        ForEach(night.chartRuns, id: \.recordID) { window in
-                            RectangleMark(xStart: .value("Start", window.start), xEnd: .value("End", window.end),
-                                    y: .value("Stage", window.stage == .rem ? "REM" : window.stage.rawValue.capitalized))
-                                .foregroundStyle(window.stage == .unknown ? Color.gray : Color.teal)
-                        }
-                    }.chartYScale(domain: ["Unknown", "Deep", "Light", "REM", "Awake"]).frame(height: 160)
-                }
-                metric("Mean oxygen saturation", night.meanSpO2, "%")
-                metric("Minimum oxygen saturation", night.minSpO2, "%")
-                metric("Median RMSSD", night.medianRMSSDMs, "ms")
-                metric("Minimum heart rate", night.minHR, "bpm")
-                metric("Estimated respiratory rate", night.meanRespiratoryRate, "/min")
-                metric("Estimated time asleep (% of classified intervals)", night.sleepEfficiencyPercent, "%")
-                metric("Median HRV (SDNN)", night.medianSDNNMs, "ms")
-                metric("Median wrist temperature", night.medianWristCelsius, "°C")
-                metric("Temperature vs baseline", night.wristDeltaCelsius, "°C")
-            } header: { Text("Estimated overnight stages") } footer: {
-                Text("Unknown and blank intervals are not counted as awake or asleep. These wellness estimates are not for diagnosis.")
-            }
-            if dashboard.nights.count > 1 {
-                let nights = dashboard.nights
-                Section("Recent nights") {
-                    NavigationLink("Compare recorded nights") {
-                        List(nights.sorted { $0.end > $1.end }, id: \.end) { night in
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(night.end.formatted(date: .abbreviated, time: .omitted)).font(.headline)
-                                metric("Mean oxygen saturation", night.meanSpO2, "%")
-                                metric("Median HRV", night.medianSDNNMs, "ms")
-                                metric("Median wrist temperature", night.medianWristCelsius, "°C")
-                            }
-                        }.navigationTitle("Recent nights")
-                    }
-                }
-            }
-
-        }.navigationTitle("Sleep & Readiness")
-    }
-
-    @ViewBuilder private func metric(_ name: String, _ value: Double?, _ unit: String) -> some View {
-        LabeledContent(name, value: value.map { "\($0.formatted(.number.precision(.fractionLength(0...1)))) \(unit)" } ?? "No reading")
-    }
-
 }
 
 @MainActor
