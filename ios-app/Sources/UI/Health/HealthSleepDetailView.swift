@@ -649,6 +649,7 @@ private struct SleepOvernightDetailsSheet: View {
                     LabeledContent("Window", value: "\(SleepFormat.time(metrics.startDate)) – \(SleepFormat.time(metrics.endDate))")
                     LabeledContent("Recorded coverage", value: SleepFormat.duration(night.coverageMinutes))
                     LabeledContent("Classified time asleep", value: metrics.asleepMinutes > 0 ? SleepFormat.duration(metrics.asleepMinutes) : "—")
+                    LabeledContent("Sleep score", value: night.sleepScore.map { "\($0) / 100" } ?? "No score")
                     metricRow("Sleep efficiency", night.sleepEfficiencyPercent, "%")
                     LabeledContent("Stage model", value: metrics.modelLabel)
                 }
@@ -757,7 +758,16 @@ private struct SleepNightMetrics {
             self.headlineProgress = Double(readiness) / 100.0
             self.headlineBadge = Self.scoreBadge(for: readiness)
             self.isProvisionalReadiness = dashboard.readinessIsProvisional
-        } else if let efficiency = night.sleepEfficiencyPercent {
+        } else if let sleepScore = night.sleepScore {
+            self.headlineTitle = "Sleep Score"
+            self.headlineValue = "\(sleepScore)"
+            self.headlineUnit = nil
+            self.headlineProgress = Double(sleepScore) / 100.0
+            self.headlineBadge = Self.scoreBadge(for: sleepScore)
+            self.isProvisionalReadiness = false
+        } else if totalObservedMin >= 60,
+                  totalObservedMin >= 0.5 * self.inBedMinutes,
+                  let efficiency = night.sleepEfficiencyPercent {
             let rounded = Int(efficiency.rounded())
             self.headlineTitle = "Sleep Efficiency"
             self.headlineValue = "\(rounded)"
@@ -770,7 +780,7 @@ private struct SleepNightMetrics {
             self.headlineValue = "—"
             self.headlineUnit = nil
             self.headlineProgress = 0
-            self.headlineBadge = SleepStatusBadge(text: "No score yet", tint: .secondary)
+            self.headlineBadge = SleepStatusBadge(text: "Incomplete data", tint: .secondary)
             self.isProvisionalReadiness = false
         }
 
@@ -785,6 +795,8 @@ private struct SleepNightMetrics {
         let deepShare = asleepMin > 0 ? deepMin / asleepMin : nil
         let remShare = asleepMin > 0 ? remMin / asleepMin : nil
         let awakeShare = totalObservedMin > 0 ? awakeMin / totalObservedMin : nil
+        let limitedData = asleepMin < 60 || totalObservedMin < 0.5 * self.inBedMinutes
+        let limitedBadge = SleepStatusBadge(text: "Limited data", tint: .secondary)
 
         self.factors = [
             SleepFactorItem(
@@ -797,19 +809,19 @@ private struct SleepNightMetrics {
                 id: "deep",
                 title: "Deep",
                 value: deepMin > 0 ? SleepFormat.duration(deepMin) : "—",
-                status: Self.deepBadge(deepShare)
+                status: limitedData ? limitedBadge : Self.deepBadge(deepShare)
             ),
             SleepFactorItem(
                 id: "rem",
                 title: "REM",
                 value: remMin > 0 ? SleepFormat.duration(remMin) : "—",
-                status: Self.remBadge(remShare)
+                status: limitedData ? limitedBadge : Self.remBadge(remShare)
             ),
             SleepFactorItem(
                 id: "awake",
                 title: "Awake",
                 value: awakeMin > 0 ? SleepFormat.duration(awakeMin) : (totalObservedMin > 0 ? "0m" : "—"),
-                status: Self.awakeBadge(awakeShare)
+                status: limitedData ? limitedBadge : Self.awakeBadge(awakeShare)
             ),
             SleepFactorItem(
                 id: "core",

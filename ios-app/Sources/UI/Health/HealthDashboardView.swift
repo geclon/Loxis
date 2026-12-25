@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import Charts
 import Combine
 
@@ -121,7 +122,9 @@ struct HealthDashboardView: View {
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active { Task { await refresh(); await pull(manual: false) } }
-            else if phase == .background { clearSnapshot() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            Task { await refresh(); await pull(manual: false) }
         }
         .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.didChange)) { _ in
             if let loadedAuthorization, loadedAuthorization != sync.dashboardAuthorization { clearSnapshot() }
@@ -434,9 +437,10 @@ struct HealthDashboardView: View {
                 needsRead = true
                 return
             }
-            guard loaded.4 == sync.dashboardContentRevision else { needsRead = true; return }
+            let staleRevision = loaded.4 != sync.dashboardContentRevision
             records = loaded.0; measurements = loaded.1; dashboard = loaded.2; stageCache = loaded.3
             loadedAuthorization = authorization; loadedContentRevision = loaded.4; loadedDay = day
+            if staleRevision { needsRead = true }
         } catch {
             guard !Task.isCancelled, scenePhase == .active, generation == snapshotGeneration,
                   authorization == sync.dashboardAuthorization else { return }

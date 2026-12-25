@@ -308,32 +308,40 @@ class MeasurementActivity : ComponentActivity() {
                 val hasMessage = message != null
                 item {
                     Column(
-                        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = if (hasMessage) 2.dp else 4.dp),
+                        Modifier.fillMaxWidth().padding(top = if (hasMessage) 0.dp else 4.dp, bottom = if (hasMessage) 0.dp else 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(if (hasMessage) 3.dp else 4.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (hasMessage) 2.dp else 4.dp)
                     ) {
-                        MeasureIconBadge(selected.key, size = if (hasMessage) 30.dp else 36.dp)
+                        MeasureIconBadge(selected.key, size = if (hasMessage) 24.dp else 36.dp)
                         Text(
                             selected.title,
                             modifier = Modifier.fillMaxWidth(),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            maxLines = 2,
+                            maxLines = if (hasMessage) 1 else 2,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             style = if (hasMessage) MaterialTheme.typography.title3 else MaterialTheme.typography.title2,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colors.onBackground
                         )
-                        if (!hasMessage) {
+                        message?.let { note ->
                             Text(
-                                measureGuide(selected.key).subtitle,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                                note,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                maxLines = 2,
+                                maxLines = 3,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.caption2,
                                 color = MaterialTheme.colors.onSurfaceVariant
                             )
-                        }
+                        } ?: Text(
+                            measureGuide(selected.key).subtitle,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.caption2,
+                            color = MaterialTheme.colors.onSurfaceVariant
+                        )
                     }
                 }
             } else if (selected != null) {
@@ -352,7 +360,9 @@ class MeasurementActivity : ComponentActivity() {
             } else {
                 item { WatchHeading("Measure", pageTitle = true) }
             }
-            message?.let { note -> item { WatchDetail(note, centered = true) } }
+            if (selected == null || live != null) {
+                message?.let { note -> item { WatchDetail(note, centered = true) } }
+            }
             if (selected == null) {
                 val pending = remote
                 if (pending?.settings != null) item { WatchAction("Review iPhone settings") { finish() } }
@@ -464,7 +474,11 @@ class MeasurementActivity : ComponentActivity() {
                                 } else message = "Unlock the watch and enable Health first."
                             }
                         } }
-                        else -> item { WatchAction("Start", primary = true, enabled = resumed) { startSession(selected) } }
+                        else -> item {
+                            androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+                                WatchAction("Start", primary = true, enabled = resumed) { startSession(selected) }
+                            }
+                        }
                     }
                     if (selected == Measure.RUN) {
                         if (!runStatus.active) item { WatchDetail("Run at least 5 minutes and 2 km. The estimate also needs consistent heart rate and cadence. Cancel anytime; nothing will be saved.") }

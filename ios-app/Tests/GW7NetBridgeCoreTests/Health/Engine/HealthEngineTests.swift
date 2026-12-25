@@ -302,6 +302,67 @@ final class HealthEngineTests: XCTestCase {
         XCTAssertThrowsError(try ECGTrace(record: record("ecg", values, quality: "unknown", payload: ecg(seconds: 30).payloadBase64)))
     }
 
+    private func sleepSummaryWithStages(_ stages: [HealthSleepStage], minutesPerWindow: Int = 5) -> HealthDashboardSummary {
+        let stepMs = Int64(minutesPerWindow * 60_000)
+        let startMs = Int64(now.timeIntervalSince1970 * 1000) - Int64(stages.count) * stepMs
+        let records = stages.indices.map { i in
+            let s = startMs + Int64(i) * stepMs
+            return record("overnightWindow", ["hrMedianBpm": 60, "sdnnMs": 45, "motionVariance": 0.01], start: s, end: s + stepMs)
+        }
+        struct FixedClassifier: HealthSleepStageClassifying {
+            let stages: [HealthSleepStage]
+            func classify(_ windows: [HealthSleepFeatures]) -> [HealthSleepStage] { stages }
+        }
+        return HealthAnalytics.dashboard(records: records, now: now, calendar: utc, stageClassifier: FixedClassifier(stages: stages))
+    }
+
+    func testDisjointMorningSessionDoesNotStretchOvernightSpan() throws {
+        let day = try XCTUnwrap(utc.date(from: DateComponents(year: 2025, month: 1, day: 2)))
+        let overnightStart = Int64(day.addingTimeInterval(2 * 3600 + 17 * 60).timeIntervalSince1970 * 1000)
+        let overnightEnd = overnightStart + 285 * 60_000
+        let morningStart = Int64(day.addingTimeInterval(9 * 3600 + 59 * 60).timeIntervalSince1970 * 1000)
+        let checkNow = day.addingTimeInterval(12 * 3600)
+        func windows(from start: Int64, count: Int, minutes: Int) -> [HealthRecord] {
+            let step = Int64(minutes * 60_000)
+            return (0..<count).map { i in
+                let s = start + Int64(i) * step
+                return record("overnightWindow", ["hrMedianBpm": 58, "sdnnMs": 42, "motionVariance": 0.01], start: s, end: s + step)
+            }
+        }
+        let rows = windows(from: overnightStart, count: 57, minutes: 5) + windows(from: morningStart, count: 7, minutes: 4)
+        let night = try XCTUnwrap(HealthAnalytics.dashboard(records: rows, now: checkNow, calendar: utc).latestNight)
+        XCTAssertEqual(night.end.timeIntervalSince1970, Double(overnightEnd) / 1000, accuracy: 0.01)
+        XCTAssertEqual(night.coverageMinutes, 285, accuracy: 0.01)
+    }
+
+    func testWeightedSleepScoreDistinguishesHealthyShortAndSparseNights() throws {
+        let healthyStages: [HealthSleepStage] =
+            Array(repeating: .awake, count: 2) +
+            Array(repeating: .deep, count: 18) +
+            Array(repeating: .rem, count: 20) +
+            Array(repeating: .light, count: 56) // 8h total: 470m asleep, 10m awake
+        let healthy = try XCTUnwrap(sleepSummaryWithStages(healthyStages, minutesPerWindow: 5).latestNight)
+        let healthyScore = try XCTUnwrap(healthy.sleepScore)
+        XCTAssertTrue((85...100).contains(healthyScore), "Expected healthy score 85..100, got \(healthyScore)")
+
+        let shortStages: [HealthSleepStage] =
+            Array(repeating: .awake, count: 2) +
+            Array(repeating: .deep, count: 8) +
+            Array(repeating: .rem, count: 8) +
+            Array(repeating: .light, count: 30) // 3h 50m total
+        let shortNight = try XCTUnwrap(sleepSummaryWithStages(shortStages, minutesPerWindow: 5).latestNight)
+        let shortScore = try XCTUnwrap(shortNight.sleepScore)
+        XCTAssertLessThan(shortScore, healthyScore)
+
+        let sparseStages: [HealthSleepStage] =
+            Array(repeating: .deep, count: 2) +
+            Array(repeating: .light, count: 4) +
+            Array(repeating: .awake, count: 1) +
+            Array(repeating: .unknown, count: 55) // 35m classified out of 310m coverage
+        let sparse = try XCTUnwrap(sleepSummaryWithStages(sparseStages, minutesPerWindow: 5).latestNight)
+        XCTAssertNil(sparse.sleepScore)
+    }
+
     #if canImport(CoreGraphics) && canImport(CoreText) && canImport(PDFKit)
     func testWellnessPDFHasPhysicalScalePaginationAndDisclaimerOnEachPage() throws {
         let data = try ECGWellnessPDF.make(record: ecg(seconds: 36))

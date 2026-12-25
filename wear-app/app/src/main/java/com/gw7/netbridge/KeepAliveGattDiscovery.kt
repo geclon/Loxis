@@ -94,8 +94,32 @@ internal fun KeepAliveGattSession.onServicesDiscovered(gatt: BluetoothGatt, stat
         ) {
             systemServicesOnly = true
             host.featureClients.startIfNeeded(gatt)
-            if (discoverRetryCount < MAX_DISCOVER_RETRIES && isBondedPeer(gatt)) {
-                scheduleDiscoverServicesRetry(gatt, "Waiting for Loxis controls", systemOnly = true)
+            if (discoverRetryCount >= 1 && !gattCacheRefreshedForGatt && isBondedPeer(gatt)) {
+                Log.w(
+                    TAG,
+                    "System-only services after retry=$discoverRetryCount (services=${services.size}); invoking BluetoothGatt.refresh()"
+                )
+                gattCacheRefreshedForGatt = true
+                if (refreshGattCache(gatt, TAG)) {
+                    postRefreshDiscoveryAllowedAtMs =
+                        SystemClock.elapsedRealtime() + POST_REFRESH_DISCOVER_RETRY_DELAY_MS
+                }
+            }
+            if (isBondedPeer(gatt)) {
+                if (discoverRetryCount < MAX_DISCOVER_RETRIES) {
+                    scheduleDiscoverServicesRetry(gatt, "Waiting for Loxis controls", systemOnly = true)
+                } else if (discoverRetryRunnable == null) {
+                    // Keep probing slowly instead of permanently stalling after retry 4/4.
+                    val task = Runnable {
+                        discoverRetryRunnable = null
+                        if (host.destroyed || gatt !== host.bleConnector.activeGatt ||
+                            !systemServicesOnly || !isBondedPeer(gatt)) return@Runnable
+                        Log.i(TAG, "Slow re-discovery for Loxis controls (systemOnly)")
+                        startServiceDiscovery(gatt)
+                    }
+                    discoverRetryRunnable = task
+                    host.mainHandler.postDelayed(task, 60_000L)
+                }
             }
             return@post
         }

@@ -115,6 +115,10 @@ class BackgroundFeaturesTest {
         assertFalse(HealthBackground.shouldRunStillAttempt(1_000_000L, 1_000_000L + 479_999L))
         assertTrue(HealthBackground.shouldRunStillAttempt(1_000_000L, 1_000_000L + 480_000L))
         assertTrue(HealthBackground.shouldRunStillAttempt(1_000_000L, 900_000L))
+        assertTrue(HealthBackground.isPeriodicSpotDue(0L, 1_000_000L))
+        assertFalse(HealthBackground.isPeriodicSpotDue(1_000_000L, 1_000_000L + 3L * 3_600_000L))
+        assertTrue(HealthBackground.isPeriodicSpotDue(1_000_000L, 1_000_000L + 4L * 3_600_000L))
+        assertTrue(HealthBackground.isPeriodicSpotDue(1_000_000L, 900_000L))
     }
     @Test fun stillCadenceDoesNotSlideOnReopenAndRecoversInactiveOrRolledClock() {
         val last = 100_000L

@@ -40,6 +40,8 @@ object HealthWatchSync {
     // Extended rewind opts in to sequential reads and reports the central's
     // negotiated write capacity. Old clients still explicitly advance each frame.
     private var streamMtu: Int? = null
+    // Opt-in flag (bit 2 of rewind flags): allows up to 500-byte payload chunks (505-byte ATT reads).
+    private var largeFrames = false
     private val rejected = mutableSetOf<String>()
     private var lastLength = 0
     private var pos = 0
@@ -119,7 +121,7 @@ object HealthWatchSync {
         if(link !== owner) return
         reset();link=null;peer=null;announce=null
     }
-    private fun reset() { generation++;rejected.clear();streamMtu=null;includeSleepV2=null;timer?.cancel();timer=null;clearBatch();applying=null;requests.value=null;partial=ByteArray(0);staged=null }
+    private fun reset() { generation++;rejected.clear();streamMtu=null;largeFrames=false;includeSleepV2=null;timer?.cancel();timer=null;clearBatch();applying=null;requests.value=null;partial=ByteArray(0);staged=null }
     private fun clearBatch(){batch=emptyList();bytes=null;pos=0;lastLength=0;started=false}
     private fun allowed(c:Context,p:String?):Boolean {
         val pin = prefs(c).getString("peer", null) ?: return false
@@ -178,7 +180,7 @@ object HealthWatchSync {
         val export = raw && isRawExportEnabled(c)
         val skip = synchronized(this) { rejected.toSet() }
         val sleepV2 = synchronized(this) { includeSleepV2 == true }
-        val rows = runBlocking { HealthRecordStore(c).pending(16, export, skip, includeSleepV2 = sleepV2) }
+        val rows = runBlocking { HealthRecordStore(c).pending(64, export, skip, includeSleepV2 = sleepV2) }
         synchronized(this) {
             if (epoch != generation || !allowed(c, p)) return false
             includeRaw = export && isRawExportEnabled(c)
@@ -199,19 +201,21 @@ object HealthWatchSync {
         val reported = streamMtu
         val capacity = minOf(mtu ?: reported ?: 23, reported ?: 517).coerceIn(23,517)
         if (reported != null && offset == 0 && pos + lastLength < b.size) pos += lastLength
-        val n = if (offset != 0) lastLength else minOf(capacity-7,176,b.size-pos)
+        val maxChunk = if (reported != null && largeFrames) 500 else 176
+        val n = if (offset != 0) lastLength else minOf(capacity-7,maxChunk,b.size-pos)
         if (n <= 0) return null
         lastLength = n
         return byteArrayOf(1,(pos and 255).toByte(),(pos shr 8).toByte(),(b.size and 255).toByte(),(b.size shr 8).toByte()) + b.copyOfRange(pos,pos+n)
     }
     /** Protected ATT writes are <=17 bytes even on the default MTU. Runs on the dedicated GATT worker. */
     internal fun control(c:Context,p:String,b:ByteArray):Boolean {
-        if ((b.size == 2 || b.size == 4) && b[0] == 3.toByte() && b[1] in 0..3) {
+        if ((b.size == 2 || b.size == 4) && b[0] == 3.toByte() && b[1].toInt() in 0..(if (b.size == 4) 7 else 3)) {
             val hint = if (b.size == 4) (b[2].toInt() and 255) or ((b[3].toInt() and 255) shl 8) else null
             if (hint != null && hint !in 23..517) return false
             val epoch = synchronized(this) {
                 if (!allowed(c,p)) return false
                 includeSleepV2 = b[1].toInt() and 2 != 0
+                largeFrames = b.size == 4 && (b[1].toInt() and 4 != 0)
                 streamMtu = hint
                 generation
             }

@@ -418,8 +418,13 @@ class HealthRecordStore(context: Context) {
             // mark until this local day ends, even if the sensor resets on reboot.
             if(old!=null && old[0]==p.day && p.value < old[2].toDouble()) continue
             d.put(key,p.day+";"+p.end+";"+p.value)
-            if(old!=null && old[0]==p.day && p.value>=old[2].toDouble() && old[1].toLong()>=since)
-                accepted.add(p.copy(start=old[1].toLong(),value=p.value-old[2].toDouble(),daily=false))
+            val switchedFromRaw = p.start < (d.key("rawEnd:"+p.kind)?.toLongOrNull() ?: 0L)
+            if (old!=null && old[0]==p.day) {
+                if (p.value>old[2].toDouble() && old[1].toLong()>=since)
+                    accepted.add(p.copy(start=old[1].toLong(),value=p.value-old[2].toDouble(),daily=false))
+            } else if (p.value>0 && !switchedFromRaw) {
+                accepted.add(p.copy(start=if (p.start>=since) p.start else p.end,value=p.value,daily=false))
+            }
         }
         val records=passiveRecords(accepted)
         for(r in records) check(insert(d,r,"passive",now)) { "Queue full" }

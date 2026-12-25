@@ -75,6 +75,7 @@ struct HealthNightSummary {
     let minHR: Double?
     let meanRespiratoryRate: Double?
     let sleepEfficiencyPercent: Double?
+    let sleepScore: Int?
     let stageWindows: [HealthSleepStageWindow]
     // Coalesced purely for plotting; independent export decisions use the original windows.
     let chartRuns: [HealthSleepStageWindow]
@@ -233,23 +234,100 @@ enum HealthAnalytics {
         return runs
     }
 
+    private static func relevantItems(records: [HealthRecord], markers: [HealthRecord]) -> [HealthRecord] {
+        let items = (records + markers).sorted { $0.startMs < $1.startMs }
+        guard !items.isEmpty else { return [] }
+        var clusters: [(items: [HealthRecord], endMs: Int64)] = []
+        for item in items {
+            if var cluster = clusters.last, item.startMs - cluster.endMs < 90 * 60 * 1000 {
+                cluster.items.append(item)
+                cluster.endMs = max(cluster.endMs, item.endMs)
+                clusters[clusters.count - 1] = cluster
+            } else {
+                clusters.append(([item], item.endMs))
+            }
+        }
+        let weights = clusters.map { cluster -> Int64 in
+            var total: Int64 = 0, start = cluster.items[0].startMs, end = cluster.items[0].endMs
+            for item in cluster.items.dropFirst() {
+                if item.startMs > end {
+                    total += end - start
+                    start = item.startMs; end = item.endMs
+                } else {
+                    end = max(end, item.endMs)
+                }
+            }
+            return total + end - start
+        }
+        let primaryWeight = weights.max() ?? 0
+        return zip(clusters, weights).filter { _, weight in
+            weight == primaryWeight || weight >= 60 * 60 * 1000 || weight * 2 >= primaryWeight
+        }.flatMap { $0.0.items }
+    }
+
+    private static func sleepScore(stageWindows: [HealthSleepStageWindow], coverageMinutes: Double,
+                                   nightStart: Date) -> Int? {
+        var asleep = 0.0, awake = 0.0, deep = 0.0, rem = 0.0
+        var firstAsleepStart: Date?
+        for window in stageWindows {
+            let minutes = max(0, window.end.timeIntervalSince(window.start)) / 60
+            switch window.stage {
+            case .awake: awake += minutes
+            case .deep:
+                deep += minutes; asleep += minutes
+                if firstAsleepStart == nil || window.start < (firstAsleepStart ?? window.start) { firstAsleepStart = window.start }
+            case .rem:
+                rem += minutes; asleep += minutes
+                if firstAsleepStart == nil || window.start < (firstAsleepStart ?? window.start) { firstAsleepStart = window.start }
+            case .light:
+                asleep += minutes
+                if firstAsleepStart == nil || window.start < (firstAsleepStart ?? window.start) { firstAsleepStart = window.start }
+            case .unknown: break
+            }
+        }
+        let classified = asleep + awake
+        guard asleep > 0, classified >= 60, classified >= 0.5 * coverageMinutes, let firstAsleepStart else { return nil }
+        func durationScore(_ minutes: Double) -> Double {
+            if minutes < 420 { return 100 * minutes / 420 }
+            if minutes <= 540 { return 100 }
+            return max(60, 100 - (minutes - 540) / 6)
+        }
+        func restorativeScore(_ share: Double, lowerTarget: Double) -> Double {
+            if share < lowerTarget { return 100 * share / lowerTarget }
+            if share <= 0.25 { return 100 }
+            return max(60, 100 - 100 * (share - 0.25))
+        }
+        let continuity = asleep / classified
+        let continuityScore = continuity >= 0.90 ? 100 : max(0, min(100, 100 * (continuity - 0.50) / 0.40))
+        let latency = max(0, firstAsleepStart.timeIntervalSince(nightStart) / 60)
+        let latencyScore = latency <= 20 ? 100 : max(0, min(100, 100 * (80 - latency) / 60))
+        let restorative = (restorativeScore(deep / asleep, lowerTarget: 0.15)
+                           + restorativeScore(rem / asleep, lowerTarget: 0.20)) / 2
+        let score = 0.40 * durationScore(asleep) + 0.30 * restorative
+            + 0.20 * continuityScore + 0.10 * latencyScore
+        return min(100, max(0, Int(score.rounded())))
+    }
+
     private static func summarize(_ records: [HealthRecord], markers: [HealthRecord], classifier: any HealthWindowClassifying,
                                   stageClassifier: any HealthSleepStageClassifying,
                                   v2Stages: ([HealthRecord], [HealthRecord]) -> [HealthSleepStageWindow]) -> HealthNightSummary {
+        let visibleItems = relevantItems(records: records, markers: markers)
+        let activeRecords = visibleItems.filter { $0.kind != "sleepSession" }
+        let activeMarkers = visibleItems.filter { $0.kind == "sleepSession" }
         var hr = [Double](), sdnn = [Double](), temp = [Double](), oxygen = [Double]()
         var features = [HealthSleepFeatures](), oxygenMin = [Double](), hrMin = [Double](), rmssd = [Double](), respiratory = [Double](), paired = [(Date, Double, Double)]()
         var windows = [HealthActivityWindow](), coverage = 0.0, pairedMinutes = 0.0, pairedCount = 0
         var pairedFirst: Date?, pairedLast: Date?
         var previousEnd: Int64 = -1
-        let capture = records.filter { $0.kind == "sleepEpoch" }
-        let hasV2 = !capture.isEmpty || !markers.isEmpty
+        let capture = activeRecords.filter { $0.kind == "sleepEpoch" }
+        let hasV2 = !capture.isEmpty || !activeMarkers.isEmpty
         // Keep legacy measured intervals outside V2 observations on mixed nights. Never count
         // both sampling modes for the same interval and never treat empty V2 slots as coverage.
         let observedCapture = capture.filter {
             (($0.values["accSamples"] ?? 0) >= 675 && $0.values["motionVariance"] != nil) || $0.values["hrMedianBpm"] != nil
         }.sorted { $0.startMs < $1.startMs }
         var cursor = 0
-        let legacy = records.filter { $0.kind == "overnightWindow" }.sorted { $0.startMs < $1.startMs }.filter { old in
+        let legacy = activeRecords.filter { $0.kind == "overnightWindow" }.sorted { $0.startMs < $1.startMs }.filter { old in
             while cursor < observedCapture.count && observedCapture[cursor].endMs <= old.startMs { cursor += 1 }
             return cursor == observedCapture.count || observedCapture[cursor].startMs >= old.endMs
         }
@@ -285,22 +363,26 @@ enum HealthAnalytics {
             windows.append(.init(start: start, end: end, activity: activity))
             if r.kind == "overnightWindow" || activity != .unknown || heart != nil { coverage += minutes }
         }
-        let lastMs = max(records.map(\.endMs).max() ?? 0, markers.map(\.endMs).max() ?? 0)
+        let lastMs = max(activeRecords.map(\.endMs).max() ?? 0, activeMarkers.map(\.endMs).max() ?? 0)
         let end = Date(timeIntervalSince1970: Double(lastMs) / 1000)
         let classified = features.isEmpty ? [] : stageClassifier.classify(features)
         let legacyStages = features.enumerated().map { index, feature in
             HealthSleepStageWindow(recordID: feature.recordID, start: feature.start, end: feature.end, stage: index < classified.count ? classified[index] : .unknown)
         }
-        let stageWindows = !hasV2 ? legacyStages : v2Stages(capture, markers)
+        let stageWindows = !hasV2 ? legacyStages : v2Stages(capture, activeMarkers)
         let observed = stageWindows.filter { $0.stage != .unknown }
         let duration = observed.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
         let sleeping = observed.filter { $0.stage != .awake }.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
+        let nightStart = [stageWindows.map(\.start).min(), activeRecords.map {
+            Date(timeIntervalSince1970: Double($0.startMs) / 1000)
+        }.min()].compactMap { $0 }.min() ?? end
+        let score = sleepScore(stageWindows: stageWindows, coverageMinutes: coverage, nightStart: nightStart)
         return .init(end: end, windows: windows, coverageMinutes: coverage,
                      minSpO2: oxygenMin.min(), medianRMSSDMs: median(rmssd), minHR: hrMin.min(),
                      meanRespiratoryRate: respiratory.isEmpty ? nil : respiratory.reduce(0,+)/Double(respiratory.count),
-                     sleepEfficiencyPercent: duration > 0 ? 100 * sleeping / duration : nil, stageWindows: stageWindows,
+                     sleepEfficiencyPercent: duration > 0 ? 100 * sleeping / duration : nil, sleepScore: score, stageWindows: stageWindows,
                      chartRuns: chartRuns(stageWindows), hasV2Capture: hasV2,
-                     completeForReadiness: !hasV2 || completeTransfers(capture, markers: markers), pairedValues: paired,
+                     completeForReadiness: !hasV2 || completeTransfers(capture, markers: activeMarkers), pairedValues: paired,
                      meanSpO2: oxygen.isEmpty ? nil : oxygen.reduce(0, +) / Double(oxygen.count),
                      medianSDNNMs: median(sdnn), medianWristCelsius: median(temp), medianHR: median(hr),
                      wristDeltaCelsius: nil, pairedWindows: pairedCount, pairedMinutes: pairedMinutes,

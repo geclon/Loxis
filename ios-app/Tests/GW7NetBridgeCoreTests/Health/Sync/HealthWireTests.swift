@@ -156,6 +156,8 @@ final class HealthWireTests:XCTestCase {
         XCTAssertEqual(HealthReadCursor.rewind(raw:false,writeCapacity:nil), Data([3,0]))
         XCTAssertEqual(HealthReadCursor.rewind(raw:true,writeCapacity:182), Data([3,1,185,0]))
         XCTAssertEqual(HealthReadCursor.rewind(raw:false,writeCapacity:20), Data([3,0,23,0]))
+        XCTAssertEqual(HealthReadCursor.rewind(raw:false,writeCapacity:514,sleepV2:true,largeFrames:true), Data([3,6,5,2]))
+        XCTAssertEqual(HealthReadCursor.rewind(raw:false,writeCapacity:nil,largeFrames:true), Data([3,0]))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let name = UUID().uuidString

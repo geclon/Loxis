@@ -327,4 +327,35 @@ class SleepEpochTest {
             prevOffset = offset
         }
     }
+
+    @Test fun autoAwakeMotionExitStopsAfterFourConsecutiveActiveEpochs() = runBlocking {
+        var time = start
+        val records = mutableListOf<HealthRecord>()
+        captureSleepEpochs(
+            grid = SleepEpochGrid(start),
+            now = { time },
+            state = { SleepV2State.ACTIVE },
+            samples = { tracker -> flow {
+                if (tracker == HealthTrackers.ACCELEROMETER_CONTINUOUS) {
+                    // Emit 5 active epochs as time advances so SleepEpochGrid's 3-epoch buffer drains cleanly
+                    for (epoch in 0 until 5) {
+                        for (bin in 0 until 675) {
+                            val t = start + epoch * 30_000L + bin * 40L
+                            if (t > time) time = t
+                            emit(motion(t, if (bin % 2 == 0) 7f else 12f))
+                        }
+                        time = start + (epoch + 1) * 30_000L + 2_500L
+                        yield()
+                    }
+                }
+                awaitCancellation()
+            } },
+            append = { record -> records.add(record); true },
+            waitMs = { dt -> time += dt; yield() },
+            autoAwakeMotionExit = true,
+        )
+        assertEquals(4, records.count { it.kind == "sleepEpoch" })
+        assertEquals("sleepSession", records.last().kind)
+        assertEquals(4.0, records.last().values.getValue("epochs"), 0.0)
+    }
 }

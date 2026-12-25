@@ -93,8 +93,12 @@ class OvernightService : Service() {
         val client=HealthPlatformClient(this)
         val settings = store.settings()
         if (settings.sleepV2) {
-            // V2 never falls through to spot/raw or to the legacy sensor route.
+            // V2 never falls through to raw/legacy routes; after natural wake run throttled SpO2/temp spots if due.
             SleepV2Capture(this, store, client, settings) { userOrPowerStop }.run()
+            if (!userOrPowerStop && !HealthBackground.manual.value && !powerPaused(this) &&
+                !store.paused(System.currentTimeMillis()) && store.settings() == settings) {
+                HeartMonitor(this, store, settings).capturePeriodicSpots(checkStillForSpo2 = true)
+            }
             return
         }
         while(currentCoroutineContext().isActive && !HealthBackground.manual.value && SystemClock.elapsedRealtime()-start < 12*60*60_000L) {

@@ -107,8 +107,9 @@ struct HealthReadCursor {
     private var total=0
     // Extended rewind also negotiates sequential reads. The no-response
     // capacity excludes three ATT bytes. A with-response write can be long.
-    static func rewind(raw: Bool, writeCapacity: Int?, sleepV2: Bool = false) -> Data {
-        var request = Data([3,(raw ? 1 : 0) | (sleepV2 ? 2 : 0)])
+    static func rewind(raw: Bool, writeCapacity: Int?, sleepV2: Bool = false, largeFrames: Bool = false) -> Data {
+        let large = largeFrames && writeCapacity != nil
+        var request = Data([3, (raw ? 1 : 0) | (sleepV2 ? 2 : 0) | (large ? 4 : 0)])
         if let writeCapacity {
             let mtu = min(514,max(20,writeCapacity)) + 3
             request.append(UInt8(truncatingIfNeeded: mtu))
@@ -118,10 +119,10 @@ struct HealthReadCursor {
     }
     mutating func accept(_ value:Data)throws->Bool {
         let b=[UInt8](value)
-        guard (6...181).contains(b.count),b[0]==1 else {throw HealthWire.Error.invalid}
+        guard (6...505).contains(b.count),b[0]==1 else {throw HealthWire.Error.invalid}
         let pos=Int(b[1]) | Int(b[2])<<8, n=Int(b[3]) | Int(b[4])<<8
         guard pos==buffer.count,(1...HealthWire.maxBytes).contains(n),(pos==0 || n==total),
-              pos<n,b.count-5<=min(176,n-pos) else {throw HealthWire.Error.invalid}
+              pos<n,b.count-5<=min(500,n-pos) else {throw HealthWire.Error.invalid}
         if pos == 0 { buffer.reserveCapacity(n) }
         total=n;buffer.append(contentsOf:b.dropFirst(5))
         return buffer.count==n

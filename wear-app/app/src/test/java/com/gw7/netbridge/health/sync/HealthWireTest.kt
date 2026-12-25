@@ -88,7 +88,8 @@ class HealthWireTest {
             assertTrue(HealthWatchSync.setEnabled(c, true, "phone"))
             fun rewind(flags: Int) = HealthWatchSync.control(c, "phone", byteArrayOf(3, flags.toByte(), 23, 0))
             assertFalse(HealthWatchSync.control(c, "other", byteArrayOf(3, 2)))
-            assertFalse(rewind(4))
+            assertFalse(HealthWatchSync.control(c, "phone", byteArrayOf(3, 4)))
+            assertFalse(rewind(8))
             for (legacy in 0..1) {
                 assertTrue(rewind(legacy))
                 assertArrayEquals(byteArrayOf(0), HealthWatchSync.read(c, "phone", 23))
@@ -104,6 +105,22 @@ class HealthWireTest {
             assertArrayEquals(byteArrayOf(0), HealthWatchSync.read(c, "phone", 23))
             assertTrue(rewind(2))
             assertEquals(1, HealthWatchSync.read(c, "phone", 23)!!.first().toInt())
+            // Large-frame opt-in (bit 2) streams up to 500-byte payloads (505-byte ATT frame) at MTU=517.
+            val largeRewind = byteArrayOf(3, 6, 5.toByte(), 2) // flags=2|4, mtu=517
+            val beatBytes = java.nio.ByteBuffer.allocate(320).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+                for (beat in 0 until 80) { putShort((beat * 100).toShort()); putShort(800.toShort()) }
+            }.array()
+            val bigEpoch = row.copy(id = java.util.UUID.randomUUID().toString(), kind = "sleepEpoch",
+                startMs = start, endMs = start + 30_000,
+                values = mapOf("sessionMs" to start.toDouble(), "accSamples" to 700.0, "motionVariance" to 1.5),
+                quality = "measured",
+                payloadBase64 = java.util.Base64.getEncoder().encodeToString(beatBytes))
+            runBlocking { store.acknowledgePeer("phone", ep.id); assertTrue(store.append(bigEpoch, cfg)) }
+            assertTrue(HealthWatchSync.control(c, "phone", largeRewind))
+            assertEquals(505, HealthWatchSync.read(c, "phone", 517)!!.size)
+            // Legacy rewind (flags=2, no bit 2) still caps at 176-byte payload (181-byte ATT frame).
+            assertTrue(HealthWatchSync.control(c, "phone", byteArrayOf(3, 2, 5.toByte(), 2)))
+            assertEquals(181, HealthWatchSync.read(c, "phone", 517)!!.size)
             runBlocking { store.configure(cfg.copy(sleepV2 = false), System.currentTimeMillis()) }
             assertNull(HealthWatchSync.read(c, "phone", 23))
             assertTrue(rewind(2))

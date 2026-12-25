@@ -276,4 +276,31 @@ class MeasurementSessionTest {
         assertEquals(1_000L, c2.lockElapsed)
         assertEquals(3, c2.beatCount)
     }
+
+    @Test fun stressIgnoresZeroIbiTicksAndUsesCalmPreparingSensorCopy() {
+        val c = SpotCollector(Measure.STRESS, 10_000)
+        fun samsungReport(t: Long, flag: Int, vararg pairs: Pair<Int, Int>) = SensorSample(
+            HealthTrackers.HEART_RATE_CONTINUOUS, t,
+            (listOf(55, 0, flag, pairs.size) + pairs.flatMap { listOf(it.first, it.second) }).map { SensorValue(intValue = it) },
+            SensorSource.SAMSUNG,
+        )
+        c.add(samsungReport(10_500, 0), 500)
+        assertEquals("Preparing sensor…", c.warmupHint(1))
+        // Resting HR ~55 bpm: alternate valid 1090ms beat ticks with empty [0] ticks for 55 s.
+        var t = 11_000L
+        var beatIdx = 0
+        while (t <= 66_000L) {
+            if (beatIdx % 2 == 0) {
+                val ibi = if ((beatIdx / 2) % 2 == 0) 1080 else 1100
+                c.add(samsungReport(t, 1, ibi to 0), t - 10_000L)
+            } else {
+                c.add(samsungReport(t, 1, 0 to 500), t - 10_000L)
+            }
+            beatIdx++
+            t += 1_000L
+        }
+        val (_, values) = c.finish(66_500L)
+        assertTrue(values.getValue("rmssdMs") > 0.0)
+        assertTrue(values.getValue("sdnnMs") > 0.0)
+    }
 }

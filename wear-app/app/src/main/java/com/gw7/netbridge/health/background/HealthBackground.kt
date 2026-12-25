@@ -83,6 +83,17 @@ object HealthBackground {
     private const val STILL_PREFS = "loxis_health_sched_v1"
     private const val KEY_LAST_STILL_ATTEMPT = "lastStillAttemptMs"
     private const val KEY_REASON = "lastStillReason"
+    private const val KEY_LAST_SPO2_MS = "lastPeriodicSpo2Ms"
+    private const val KEY_LAST_TEMP_MS = "lastPeriodicTempMs"
+    internal const val PERIODIC_SPOT_INTERVAL_MS = 4L * 60 * 60_000L
+    internal fun isPeriodicSpotDue(lastMs: Long, nowMs: Long): Boolean =
+        lastMs <= 0L || nowMs - lastMs !in 0L until PERIODIC_SPOT_INTERVAL_MS
+    internal fun claimPeriodicSpot(c: Context, isSpo2: Boolean, nowMs: Long): Boolean = synchronized(scheduleLock) {
+        val key = if (isSpo2) KEY_LAST_SPO2_MS else KEY_LAST_TEMP_MS
+        val p = schedPrefs(c)
+        if (!isPeriodicSpotDue(p.getLong(key, 0L), nowMs)) false
+        else { p.edit().putLong(key, nowMs).apply(); true }
+    }
     private val scheduleLock = Any()
     internal fun lastStillCheck(c: Context): Pair<Long, String>? {
         val p = schedPrefs(c)
@@ -359,6 +370,16 @@ object HealthBackground {
             synchronized(scheduleLock) {
                 if (schedPrefs(c).getLong(KEY_LAST_STILL_ATTEMPT, 0L) == at) {
                     scheduleStill(c, STILL_NEXT, retryNow + STILL_RETRY_NOT_STILL_MS, retryNow)
+                }
+            }
+        } else if (outcome == StillResult.SAVED || outcome == StillResult.NO_READING) {
+            // Wrist was already confirmed still; run throttled (4h) SpO2 / Skin Temp spot checks
+            // inside their own bounded timeout so HR never gets starved.
+            withTimeoutOrNull(65_000L) {
+                interruptibleStillWindow({
+                    blocked(c, s, store, System.currentTimeMillis()) == null && store.settings() == s
+                }) {
+                    HeartMonitor(c, store, s).capturePeriodicSpots(checkStillForSpo2 = false)
                 }
             }
         }

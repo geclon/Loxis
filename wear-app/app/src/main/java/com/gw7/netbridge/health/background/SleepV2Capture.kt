@@ -133,10 +133,13 @@ internal suspend fun captureSleepEpochs(
     beatTracker: String = HealthTrackers.HEART_BEAT_CONTINUOUS,
     beatSource: SensorSource = SensorSource.WEAR,
     onBeatFlush: (suspend () -> Unit)? = null,
+    autoAwakeMotionExit: Boolean = false,
 ) {
     if (state() != SleepV2State.ACTIVE) return
     var committedEnd = grid.session
     var interrupted = false
+    var awakeByMotion = false
+    var highMotionEpochs = 0
     suspend fun writeThrough(through: Long) {
         while (!interrupted) {
             currentCoroutineContext().ensureActive()
@@ -145,6 +148,14 @@ internal suspend fun captureSleepEpochs(
             // append revalidates local consent, session generation and pause in that transaction.
             withContext(NonCancellable) {
                 if (append(record)) committedEnd = record.endMs else interrupted = true
+            }
+            if (autoAwakeMotionExit && record.kind == "sleepEpoch") {
+                val variance = record.values["motionVariance"]
+                if (variance != null && variance >= 0.35) {
+                    if (++highMotionEpochs >= 4) { awakeByMotion = true; break }
+                } else if (variance != null) {
+                    highMotionEpochs = 0
+                }
             }
         }
     }
@@ -191,7 +202,13 @@ internal suspend fun captureSleepEpochs(
                             if (onBeatFlush != null) withTimeoutOrNull(2_000) { onBeatFlush() }
                             break
                         }
-                        SleepV2State.ACTIVE -> writeThrough(now() - graceMs)
+                        SleepV2State.ACTIVE -> {
+                            writeThrough(now() - graceMs)
+                            if (awakeByMotion) {
+                                if (onBeatFlush != null) withTimeoutOrNull(2_000) { onBeatFlush() }
+                                break
+                            }
+                        }
                     }
                 }
                 if (!interrupted && grid.next >= grid.end && onBeatFlush != null) {
@@ -209,7 +226,7 @@ internal suspend fun captureSleepEpochs(
         if (!interrupted) withContext(NonCancellable) {
             withTimeoutOrNull(3_000) {
                 val ending = state()
-                if (ending == SleepV2State.NATURAL_END || (ending == SleepV2State.ACTIVE && committedEnd == grid.end)) {
+                if (ending == SleepV2State.NATURAL_END || (ending == SleepV2State.ACTIVE && (committedEnd == grid.end || awakeByMotion))) {
                     // Sensors are unregistered. Preserve a fully elapsed final epoch inside the
                     // short delivery grace period, never invent the remaining partial epoch.
                     writeThrough(now())
@@ -289,6 +306,7 @@ internal class SleepV2Capture(
                 beatTracker = beatRoute.first,
                 beatSource = beatRoute.second,
                 onBeatFlush = flush,
+                autoAwakeMotionExit = config.scheduleStartHour == null,
             )
         } finally { if (lock.isHeld) lock.release() }
     }

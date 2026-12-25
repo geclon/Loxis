@@ -68,14 +68,14 @@ internal class SpotCollector(private val kind: Measure, private val startUtc: Lo
         private set
     var lastStatus: Int? = null
         private set
-    fun warmupHint(elapsedSec: Long): String = liveBpm?.let { "$it bpm · Waiting for beats… (${elapsedSec}s)" } ?: when {
-        lastStatus == null -> "Starting optical sensor… (${elapsedSec}s)"
-        lastStatus == -8 || lastStatus == -10 -> "Adjust watch snugly against skin (${elapsedSec}s)"
-        lastStatus == -2 || lastStatus == -3 -> "Hold wrist still (${elapsedSec}s)"
-        rawBeatsSeen -> "Signal found · stabilizing… (${elapsedSec}s)"
-        lastStatus == 0 -> "Detecting pulse… (${elapsedSec}s)"
-        lastStatus == 1 -> "Signal found · waiting for beats… (${elapsedSec}s)"
-        else -> "Warming up sensor… hold wrist still (${elapsedSec}s)"
+    fun warmupHint(elapsedSec: Long): String = liveBpm?.let { "$it bpm · Waiting for beats…" } ?: when {
+        lastStatus == null -> "Starting sensor…"
+        lastStatus == -8 || lastStatus == -10 -> "Adjust watch snugly against skin"
+        lastStatus == -2 || lastStatus == -3 -> "Hold wrist still"
+        rawBeatsSeen -> "Signal found · stabilizing…"
+        lastStatus == 0 -> "Preparing sensor…"
+        lastStatus == 1 -> "Signal found · waiting for beats…"
+        else -> "Warming up sensor… hold wrist still"
     }
     fun add(s: SensorSample, elapsed: Long) {
         val t = s.timestampMs
@@ -128,25 +128,41 @@ internal class SpotCollector(private val kind: Measure, private val startUtc: Lo
                 val values = SamsungMeasurements.intervals(s)
                 val rawCount = s.values.getOrNull(3)?.intValue ?: 0
                 val cleanCount = values.count { it != null }
+                // Distinguish empty/zero-beat 1s ticks (common at resting HR < 60 bpm) from real
+                // rejected beats (ibi in 300..2000 with bad accuracy) so valid consecutive pairs survive.
+                val filteredValues = buildList<Int?> {
+                    val v = s.values
+                    val n = (v.getOrNull(3)?.intValue ?: 0).coerceIn(0, ((v.size - 4).coerceAtLeast(0)) / 2)
+                    for (k in 0 until n) {
+                        val ibi = v[4 + 2 * k].intValue
+                        val acc = v[5 + 2 * k].intValue
+                        if (ibi == null || ibi == 0) continue
+                        add(ibi.takeIf { it in 300..2000 && acc == 0 })
+                    }
+                }
                 if (lockElapsed == null) {
                     if (rawCount > 0) rawBeatsSeen = true
                     s.values.firstOrNull()?.intValue?.takeIf { status == 1 && it in 20..250 }?.let { liveBpm = it }
-                    for (ibi in values) {
+                    for (ibi in filteredValues) {
                         if (ibi != null) warmupCleanStreak++ else warmupCleanStreak = 0
                     }
                     // Do not lock on unstable warmup flag=0 unless 3 consecutive clean IBIs arrive.
                     val canLock = (status == 1 && cleanCount > 0) || (status == 0 && warmupCleanStreak >= 3)
                     if (!canLock) return
                 } else {
-                    // Already locked: allow brief flag=0 dips that still carry clean IBIs.
-                    if (values.isEmpty() || (status == 0 && cleanCount == 0)) {
-                        if (status == 0) interrupted = true
+                    // Already locked: ignore empty/zero-beat ticks and allow brief flag=0 dips with clean IBIs.
+                    if (filteredValues.isEmpty()) {
+                        if (lastAt != null && s.timestampMs - lastAt > 2_000L) interrupted = true
+                        return
+                    }
+                    if (status == 0 && cleanCount == 0) {
+                        interrupted = true
                         return
                     }
                 }
                 // Wear timestamps individual peaks. Samsung timestamps a report which
                 // can contain zero or several beats, with up to a beat of phase jitter.
-                val good = values.filterNotNull()
+                val good = filteredValues.filterNotNull()
                 val gap = if (lastAt == null) false else {
                     val delta = s.timestampMs - lastAt
                     if (s.source == SensorSource.WEAR) kotlin.math.abs(delta - good.sum()) > 10
@@ -154,10 +170,10 @@ internal class SpotCollector(private val kind: Measure, private val startUtc: Lo
                 }
                 if ((interrupted || gap) && intervals.lastOrNull() != null) intervals.add(null)
                 interrupted = false
-                if (intervals.size + values.size > 512) throw SessionIssue("Too many sensor updates. Nothing was saved.")
+                if (intervals.size + filteredValues.size > 512) throw SessionIssue("Too many sensor updates. Nothing was saved.")
                 beatCount += good.size
                 liveBpm = s.values.firstOrNull()?.intValue?.takeIf { it in 20..250 }
-                intervals.addAll(values)
+                intervals.addAll(filteredValues)
             }
             else -> return
         }

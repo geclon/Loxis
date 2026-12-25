@@ -94,6 +94,7 @@ final class HealthMailboxClient {
     private enum Next { case rewind, read, advance, receipt(Data), waitForSave, empty }
     private var resume: Next = .rewind
     private var pullMode: HealthPullMode = .legacyStreaming
+    private var largeFrames = true
     private var skipped = false
 
     /// Briefly yield background record pulls while an interactive Health command
@@ -161,7 +162,7 @@ final class HealthMailboxClient {
         case .rewind:
             cursor = HealthReadCursor()
             let capacity = pullMode.streaming ? p.maximumWriteValueLength(for:.withoutResponse) : nil
-            let request = HealthReadCursor.rewind(raw: HealthPhoneSync.shared.rawExportEnabled, writeCapacity: capacity, sleepV2: pullMode.sleep)
+            let request = HealthReadCursor.rewind(raw: HealthPhoneSync.shared.rawExportEnabled, writeCapacity: capacity, sleepV2: pullMode.sleep, largeFrames: largeFrames && pullMode.streaming)
             phase = .rewinding
             arm(.write)
             p.writeValue(request, for:c, type:.withResponse)
@@ -291,6 +292,7 @@ final class HealthMailboxClient {
         outstanding = nil
         resume = .rewind
         pullMode = .legacyStreaming
+        largeFrames = true
         skipped = false
         let done = confirmation?.1
         let queued = queuedProof?.1
@@ -383,6 +385,13 @@ final class HealthMailboxClient {
             return
         }
         guard valid(p) else { clear(); return }
+        if phase == .rewinding, largeFrames, pullMode.streaming, let error = e as NSError?,
+           error.domain == CBATTErrorDomain, error.code == CBATTError.Code.unlikelyError.rawValue {
+            // An older watch rejects flag bit 4. Fall back cleanly to 176-byte streaming.
+            largeFrames = false
+            perform(.rewind, p, c)
+            return
+        }
         if phase == .rewinding, let fallback = pullMode.fallback, let error = e as NSError?,
            error.domain == CBATTErrorDomain,
            [CBATTError.Code.unlikelyError, .requestNotSupported, .invalidAttributeValueLength].contains(where: { $0.rawValue == error.code }) {

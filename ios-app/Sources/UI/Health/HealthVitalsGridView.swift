@@ -159,6 +159,7 @@ enum HealthVitalCatalog {
 
 extension HealthVitalCatalog {
     static let orderStorageKey = "loxis_health_vitals_order_v1"
+    static let wideStorageKey = "loxis_health_vitals_wide_v1"
 
     /// Reads the persisted order, drops unknown or duplicated kinds, and falls back
     /// to `defaultOrder` when the stored value is missing or empty.
@@ -171,6 +172,15 @@ extension HealthVitalCatalog {
 
     static func saveOrder(_ order: [String], defaults: UserDefaults = .standard) {
         defaults.set(order, forKey: orderStorageKey)
+    }
+
+    static func loadWideKinds(defaults: UserDefaults = .standard) -> Set<String> {
+        let saved = defaults.stringArray(forKey: wideStorageKey) ?? []
+        return Set(saved.filter { allKinds.contains($0) })
+    }
+
+    static func saveWideKinds(_ kinds: Set<String>, defaults: UserDefaults = .standard) {
+        defaults.set(Array(kinds).sorted(), forKey: wideStorageKey)
     }
 }
 
@@ -457,16 +467,33 @@ struct HealthVitalsGridView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var order: [String] = HealthVitalCatalog.loadOrder()
+    @State private var wideKinds: Set<String> = HealthVitalCatalog.loadWideKinds()
     @State private var isEditing = false
     @State private var jiggle = false
     @State private var showAddSheet = false
     @State private var selectedVital: HealthVitalSelection? = nil
 
-    private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : 2)
-    }
-
     private var motion: Animation? { reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.82) }
+
+    private var packedRows: [[String]] {
+        let singleColumn = typeSize.isAccessibilitySize
+        var rows: [[String]] = []
+        var pending: [String] = []
+        for kind in order {
+            if singleColumn || wideKinds.contains(kind) {
+                if !pending.isEmpty { rows.append(pending); pending = [] }
+                rows.append([kind])
+            } else {
+                pending.append(kind)
+                if pending.count == 2 {
+                    rows.append(pending)
+                    pending = []
+                }
+            }
+        }
+        if !pending.isEmpty { rows.append(pending) }
+        return rows
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -474,9 +501,16 @@ struct HealthVitalsGridView: View {
             if order.isEmpty {
                 emptyState
             } else {
-                LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(order, id: \.self) { kind in
-                        tile(for: kind)
+                VStack(spacing: 12) {
+                    ForEach(Array(packedRows.enumerated()), id: \.offset) { _, row in
+                        HStack(spacing: 12) {
+                            ForEach(row, id: \.self) { kind in
+                                tile(for: kind)
+                            }
+                            if row.count == 1 && !typeSize.isAccessibilitySize && !wideKinds.contains(row[0]) {
+                                Color.clear.frame(maxWidth: .infinity)
+                            }
+                        }
                     }
                 }
             }
@@ -489,7 +523,7 @@ struct HealthVitalsGridView: View {
             HealthVitalDetailSheet(kind: selection.kind, records: records, canMeasure: canMeasure, sending: sending, onMeasure: onMeasure, onDelete: onDelete)
         }
         .sheet(isPresented: $showAddSheet) {
-            HealthVitalAddSheet(order: order, onAdd: add, onReset: resetToDefault)
+            HealthVitalAddSheet(order: order, wideKinds: wideKinds, onAdd: add, onToggleWide: toggleWide, onReset: resetToDefault)
         }
     }
 
@@ -572,11 +606,36 @@ struct HealthVitalsGridView: View {
     }
 
     private func tileContent(for kind: String, editing: Bool) -> some View {
+        let isWide = wideKinds.contains(kind) && !typeSize.isAccessibilitySize
         let title = HealthVitalCatalog.metricTitle(for: kind)
         let icon = HealthVitalCatalog.metricIcon(for: kind)
         let tint = HealthVitalCatalog.metricTint(for: kind)
         let snapshot = HealthVitalSnapshot.snapshot(for: kind, in: records)
-        return VStack(alignment: .leading, spacing: 6) {
+        return Group {
+            if isWide {
+                wideTileBody(kind: kind, title: title, icon: icon, tint: tint, snapshot: snapshot, editing: editing)
+            } else {
+                compactTileBody(title: title, icon: icon, tint: tint, snapshot: snapshot, editing: editing)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
+            shape.fill(LinearGradient(colors: [tint.opacity(editing ? 0.16 : 0.09), .clear],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(tint.opacity(editing ? 0.5 : 0.16), lineWidth: editing ? 1.25 : 0.75)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func compactTileBody(title: String, icon: String, tint: Color, snapshot: HealthVitalSnapshot, editing: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top) {
                 ZStack {
                     Circle().fill(tint.opacity(0.12))
@@ -600,27 +659,199 @@ struct HealthVitalsGridView: View {
                 Text(secondary).font(.caption).foregroundStyle(tint).lineLimit(1)
             }
             Spacer(minLength: 0)
-            if let date = snapshot.date {
-                Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
-            } else {
-                Text("No readings").font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(minHeight: 112, alignment: .topLeading)
+    }
+
+    private func wideTileBody(kind: String, title: String, icon: String, tint: Color, snapshot: HealthVitalSnapshot, editing: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                ZStack {
+                    Circle().fill(tint.opacity(0.12))
+                    Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
+                }
+                .frame(width: 28, height: 28)
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Spacer()
+                if !editing {
+                    Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
+                }
+            }
+            wideTileDetail(kind: kind, tint: tint, snapshot: snapshot)
+        }
+        .frame(minHeight: 92, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private func wideTileDetail(kind: String, tint: Color, snapshot: HealthVitalSnapshot) -> some View {
+        switch kind {
+        case "steps":
+            let goal = 6_000.0
+            let total = HealthVitalCatalog.todayTotal(for: "steps", in: records)?.value ?? 0
+            let progress = min(max(total / goal, 0), 1)
+            let dist = HealthVitalCatalog.todayTotal(for: "distance", in: records)?.value
+            let cal = HealthVitalCatalog.caloriesIncludeBmr(in: records)
+                ? HealthVitalCatalog.todayTotal(for: "calories", in: records)?.value : nil
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle().stroke(tint.opacity(0.16), lineWidth: 5)
+                    Circle().trim(from: 0, to: CGFloat(progress))
+                        .stroke(tint, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Text("\(Int((progress * 100).rounded()))%")
+                        .font(.caption2.weight(.bold)).monospacedDigit()
+                }
+                .frame(width: 50, height: 50)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(snapshot.valueText).font(.title2.bold()).monospacedDigit()
+                        Text("of \(Int(goal).formatted())").font(.caption).foregroundStyle(.secondary)
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(tint.opacity(0.15))
+                            Capsule().fill(tint).frame(width: max(4, geo.size.width * CGFloat(progress)))
+                        }
+                    }
+                    .frame(height: 6)
+                    if dist != nil || cal != nil {
+                        HStack(spacing: 8) {
+                            if let dist {
+                                let label = dist >= 1000 ? String(format: "%.1f km", dist / 1000) : "\(Int(dist)) m"
+                                wideMiniChip(label, tint: tint)
+                            }
+                            if let cal {
+                                wideMiniChip("\(Int(cal.rounded())) kcal", tint: tint)
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        case "heartRate":
+            let series = numericSeries(for: "heartRate", key: "bpm", limit: 16)
+            let todayHR = todayNumericValues(for: "heartRate", key: "bpm")
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(snapshot.valueText).font(.title.bold()).monospacedDigit()
+                    if let lo = todayHR.min(), let hi = todayHR.max() {
+                        Text("Today \(Int(lo.rounded()))–\(Int(hi.rounded())) bpm")
+                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                Spacer(minLength: 8)
+                if series.count >= 2 {
+                    VitalMiniSparkline(values: series, tint: tint)
+                        .frame(width: 120, height: 40)
+                }
+            }
+        case "bia":
+            let latest = HealthVitalCatalog.latestRecord(for: "bia", in: records)
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(snapshot.valueText).font(.title.bold()).monospacedDigit()
+                    Text("Body fat").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 6)
+                if let latest {
+                    HStack(spacing: 6) {
+                        if let muscle = latest.values["skeletalMuscleMassKg"] {
+                            wideMiniChip("\(HealthVitalFormat.joined(muscle, "kg"))", label: "Muscle", tint: tint)
+                        }
+                        if let water = latest.values["totalBodyWaterLiters"] {
+                            wideMiniChip("\(HealthVitalFormat.joined(water, "L"))", label: "Water", tint: tint)
+                        }
+                        if let bmr = latest.values["bmrKcal"] {
+                            wideMiniChip("\(Int(bmr.rounded()))", label: "BMR", tint: tint)
+                        }
+                    }
+                }
+            }
+        case "ecg":
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(snapshot.valueText).font(.title2.bold()).monospacedDigit()
+                    if let bpm = snapshot.secondaryText {
+                        wideMiniChip(bpm, tint: tint)
+                    } else {
+                        Text("Open for strip & PDF").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                VitalECGMotif(tint: tint)
+                    .frame(width: 128, height: 36)
+            }
+        default:
+            let series = trendSeries(for: kind)
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(snapshot.valueText).font(.title2.bold()).monospacedDigit()
+                        if let unitText = snapshot.unitText {
+                            Text(unitText).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let secondary = snapshot.secondaryText {
+                        Text(secondary).font(.caption).foregroundStyle(tint).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+                if series.count >= 2 {
+                    VitalMiniSparkline(values: series, tint: tint)
+                        .frame(width: 112, height: 38)
+                } else if HealthVitalCatalog.measurableKinds.contains(kind), canMeasure {
+                    Label("Measure", systemImage: "waveform")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(tint.opacity(0.12), in: Capsule())
+                }
             }
         }
-        .frame(minHeight: 142, alignment: .topLeading)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-            shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
-            shape.fill(LinearGradient(colors: [tint.opacity(editing ? 0.16 : 0.09), .clear],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+    }
+
+    private func wideMiniChip(_ value: String, label: String? = nil, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            if let label {
+                Text(label).font(.caption2).foregroundStyle(.secondary)
+            }
+            Text(value).font(.caption.weight(.semibold)).monospacedDigit().foregroundStyle(tint)
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(tint.opacity(editing ? 0.5 : 0.16), lineWidth: editing ? 1.25 : 0.75)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func numericSeries(for kind: String, key: String, limit: Int = 16) -> [Double] {
+        records
+            .filter { $0.kind == kind && $0.values[key]?.isFinite == true }
+            .sorted { ($0.endMs, $0.startMs) < ($1.endMs, $1.startMs) }
+            .suffix(limit)
+            .compactMap { $0.values[key] }
+    }
+
+    private func todayNumericValues(for kind: String, key: String) -> [Double] {
+        let now = Date()
+        let cal = Calendar.current
+        return records
+            .filter { $0.kind == kind && cal.isDate($0.vitalDate, inSameDayAs: now) }
+            .compactMap { $0.values[key] }
+            .filter { $0.isFinite }
+    }
+
+    private func trendSeries(for kind: String) -> [Double] {
+        switch kind {
+        case "spo2": return numericSeries(for: kind, key: "percent")
+        case "skinTemp": return numericSeries(for: kind, key: "celsius")
+        case "hrv": return numericSeries(for: kind, key: "rmssdMs")
+        case "stress": return numericSeries(for: kind, key: "rmssdMs")
+        case "distance": return numericSeries(for: kind, key: "meters")
+        case "calories": return numericSeries(for: kind, key: "kcal")
+        case "floors": return numericSeries(for: kind, key: "floors")
+        case "breathing": return numericSeries(for: kind, key: "durationSec")
+        case "mfbia": return numericSeries(for: kind, key: "impedance50KOhm")
+        case "sweatLoss": return numericSeries(for: kind, key: "sweatLossMl")
+        default: return []
         }
-        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .accessibilityElement(children: .combine)
     }
 
     private func removeButton(for kind: String) -> some View {
@@ -642,6 +873,15 @@ struct HealthVitalsGridView: View {
             } label: {
                 Label { Text("Measure Now") } icon: { WearOSWatchIcon(size: 18) }
             }
+        }
+        Button {
+            toggleWide(kind)
+        } label: {
+            let isWide = wideKinds.contains(kind)
+            Label(
+                isWide ? "Compact to 1 Slot" : "Expand to Wide Card",
+                systemImage: isWide ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+            )
         }
         Button {
             move(kind, by: -1)
@@ -704,9 +944,21 @@ struct HealthVitalsGridView: View {
         persistOrder()
     }
 
+    private func toggleWide(_ kind: String) {
+        withAnimation(motion) {
+            if wideKinds.contains(kind) { wideKinds.remove(kind) }
+            else { wideKinds.insert(kind) }
+        }
+        HealthVitalCatalog.saveWideKinds(wideKinds)
+    }
+
     private func resetToDefault() {
-        withAnimation(motion) { order = HealthVitalCatalog.defaultOrder }
+        withAnimation(motion) {
+            order = HealthVitalCatalog.defaultOrder
+            wideKinds = []
+        }
         persistOrder()
+        HealthVitalCatalog.saveWideKinds(wideKinds)
     }
 }
 
@@ -938,14 +1190,76 @@ struct HealthVitalDetailSheet: View {
     }
 }
 
+// MARK: - Wide card sparkline & ECG motif
+
+private struct VitalMiniSparkline: View {
+    let values: [Double]
+    let tint: Color
+
+    var body: some View {
+        Canvas { context, size in
+            guard values.count >= 2, size.width > 0, size.height > 0 else { return }
+            let lo = values.min() ?? 0
+            let hi = values.max() ?? 1
+            let span = max(hi - lo, 0.001)
+            let pad: CGFloat = 3
+            let h = max(1, size.height - pad * 2)
+            let step = size.width / CGFloat(values.count - 1)
+            var path = Path()
+            for (idx, val) in values.enumerated() {
+                let x = CGFloat(idx) * step
+                let y = pad + h * (1 - CGFloat((val - lo) / span))
+                if idx == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                else { path.addLine(to: CGPoint(x: x, y: y)) }
+            }
+            context.stroke(path, with: .color(tint), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            if let last = values.last {
+                let lx = size.width
+                let ly = pad + h * (1 - CGFloat((last - lo) / span))
+                let dot = Path(ellipseIn: CGRect(x: lx - 3, y: ly - 3, width: 6, height: 6))
+                context.fill(dot, with: .color(tint))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct VitalECGMotif: View {
+    let tint: Color
+
+    var body: some View {
+        Canvas { context, size in
+            guard size.width > 0, size.height > 0 else { return }
+            let mid = size.height * 0.56
+            let amp = size.height * 0.42
+            let pts: [(CGFloat, CGFloat)] = [
+                (0.00, 0), (0.14, 0), (0.18, -0.18), (0.23, 0),
+                (0.30, 0), (0.33, 0.24), (0.37, -1.0), (0.41, 0.36), (0.45, 0),
+                (0.55, 0), (0.62, -0.26), (0.69, 0),
+                (0.79, 0), (0.83, 0.18), (0.87, -0.78), (0.91, 0.25), (0.95, 0), (1.00, 0)
+            ]
+            var path = Path()
+            for (i, p) in pts.enumerated() {
+                let pt = CGPoint(x: p.0 * size.width, y: mid + p.1 * amp)
+                if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+            }
+            context.stroke(path, with: .color(tint), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: - Add vitals sheet
 
-/// Presented by the header "+" while customizing (or by the empty-grid CTA): every kind
-/// not currently on the grid, plus "Reset to Default".
+/// Presented by the header "+" while customizing (or by the empty-grid CTA):
+/// enabled vitals with `1×` / `2×` width toggle, every kind not currently on the
+/// grid, plus "Reset to Default".
 @MainActor
 struct HealthVitalAddSheet: View {
     let order: [String]
+    let wideKinds: Set<String>
     let onAdd: (String) -> Void
+    let onToggleWide: (String) -> Void
     let onReset: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -957,6 +1271,17 @@ struct HealthVitalAddSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                if !order.isEmpty {
+                    Section {
+                        ForEach(order, id: \.self) { kind in
+                            enabledRow(for: kind)
+                        }
+                    } header: {
+                        Text("On Your Grid")
+                    } footer: {
+                        Text("Switch any card between 1-slot compact (1×) and 2-slot wide (2×).")
+                    }
+                }
                 Section {
                     if availableKinds.isEmpty {
                         Text("All vitals are already on your grid.").foregroundStyle(.secondary)
@@ -984,6 +1309,34 @@ struct HealthVitalAddSheet: View {
                 }
             }
         }
+    }
+
+    private func enabledRow(for kind: String) -> some View {
+        let tint = HealthVitalCatalog.metricTint(for: kind)
+        let isWide = wideKinds.contains(kind)
+        return HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(tint.opacity(0.12))
+                Image(systemName: HealthVitalCatalog.metricIcon(for: kind))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: 30, height: 30)
+            Text(HealthVitalCatalog.metricTitle(for: kind))
+            Spacer(minLength: 8)
+            Button {
+                onToggleWide(kind)
+            } label: {
+                Text(isWide ? "2×" : "1×")
+                    .font(.caption.weight(.bold)).monospacedDigit()
+                    .foregroundStyle(isWide ? Color.white : tint)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(isWide ? tint : tint.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(HealthVitalCatalog.metricTitle(for: kind)) width \(isWide ? "2 slots" : "1 slot")")
+        }
+        .contentShape(Rectangle())
     }
 
     private func addRow(for kind: String) -> some View {

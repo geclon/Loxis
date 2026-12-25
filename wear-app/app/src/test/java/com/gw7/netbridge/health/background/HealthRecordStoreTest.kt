@@ -365,4 +365,16 @@ class HealthRecordStoreTest {
         assertEquals(1, rows.size)
         assertEquals(512.0, rows.single().values.getValue("dailyTotal"), 0.0)
     }
+
+    @Test fun firstOfDayDailyCaloriesAndDistanceEmitWithoutDoubleCounting() = runBlocking {
+        val day = java.time.LocalDate.now().toString()
+        store.configure(HealthSettings.samsungDefaults(), t)
+        val c1 = PassivePoint("cal-1", "calories", t - 10_000, t + 10, 1450.0, true, day)
+        val c2 = PassivePoint("cal-2", "calories", t - 10_000, t + 20, 1480.0, true, day)
+        val d1 = PassivePoint("dist-1", "distance", t - 10_000, t + 10, 1200.0, true, day)
+        assertTrue(store.ingest(listOf(c1, c2, d1), t + 30))
+        val rows = store.pending(10)
+        assertEquals(1480.0, rows.filter { it.kind == "calories" }.sumOf { it.values.getValue("kcal") }, 0.001)
+        assertEquals(1200.0, rows.filter { it.kind == "distance" }.sumOf { it.values.getValue("meters") }, 0.001)
+    }
 }

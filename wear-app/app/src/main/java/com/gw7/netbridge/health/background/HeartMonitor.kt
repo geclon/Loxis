@@ -180,6 +180,44 @@ internal class HeartMonitor(private val context: Context, private val store: Hea
         }
     }
 
+    /** Throttled (every 4 h) background SpO2 / Skin Temperature spot captures. */
+    suspend fun capturePeriodicSpots(checkStillForSpo2: Boolean) {
+        val now = System.currentTimeMillis()
+        if (HealthBackground.manual.value || powerPaused(context) || client.policyBlocked() ||
+            store.settings() != settings || store.paused(now)) return
+        val caps = try { client.capabilities() } catch (e: CancellationException) { throw e } catch (_: Exception) { return }
+        suspend fun runSpot(tracker: String, kind: String, isSpo2: Boolean, timeoutMs: Long) {
+            if (tracker !in caps.samsung) return
+            if (!HealthPermissions.backgroundAllowedFor(context, tracker, SensorSource.SAMSUNG)) return
+            val ts = System.currentTimeMillis()
+            if (!HealthBackground.claimPeriodicSpot(context, isSpo2, ts)) return
+            if (HealthBackground.manual.value || powerPaused(context) || client.policyBlocked() || store.settings() != settings) return
+            if (checkStillForSpo2 && isSpo2 && !stillWrist(context)) return
+            val sample = try {
+                withTimeoutOrNull(timeoutMs) {
+                    client.batchesResolved(caps, tracker).mapNotNull { batch ->
+                        batch.samples.firstOrNull { SamsungMeasurements.terminal(it) != null }
+                    }.first()
+                }
+            } catch (e: CancellationException) { throw e }
+              catch (_: Exception) { null } ?: return
+            val values = SamsungMeasurements.terminal(sample) ?: return
+            val end = System.currentTimeMillis()
+            if (HealthBackground.manual.value || store.settings() != settings || powerPaused(context)) return
+            val record = HealthRecord(stableId("monitor/$kind/$end"), kind, end, end, values, "samsung", "measured")
+            store.append(record, settings)
+        }
+        val lock = context.getSystemService(android.os.PowerManager::class.java)
+            ?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Loxis:PeriodicSpots")
+        try {
+            lock?.acquire(65_000L)
+            if (settings.sleepSpo2) runSpot(HealthTrackers.SPO2_ON_DEMAND, "spo2", isSpo2 = true, timeoutMs = 35_000L)
+            if (settings.sleepSkinTemp) runSpot(HealthTrackers.SKIN_TEMPERATURE_ON_DEMAND, "skinTemp", isSpo2 = false, timeoutMs = 20_000L)
+        } finally {
+            if (lock?.isHeld == true) lock.release()
+        }
+    }
+
     suspend fun continuous() = coroutineScope {
         if (settings.alerts) launch {
             var motion = WristMotion()

@@ -14,6 +14,9 @@ final class HealthInbox {
     private var usage: (count: Int, bytes: Int)?
     private var summaryCache: [String: HealthRecord]?
     private var deletedCache: Set<String>?
+    private var dirSyncPending = false
+    private var commitsSinceDirSync = 0
+    private static let deferredDirSyncBatch = 32
     private static let limit = 32_768
 
     init(_ dir: URL, consentDirectory: URL? = nil, beforePublish: (() -> Void)? = nil) {
@@ -146,7 +149,9 @@ final class HealthInbox {
 
     // Stage and fsync off the session lock. Only the final same-directory rename is
     // serialized with consent changes; a revoked generation cannot publish staged bytes.
-    @discardableResult func commit(_ row: HealthRecord, publish: (() throws -> Void) throws -> Void = { try $0() }) throws -> Bool {
+    // When deferDirSync is true (bulk sleepEpoch streaming), coalesce directory fsyncs
+    // to once per 32 records and flushDir() unconditionally at pull completion.
+    @discardableResult func commit(_ row: HealthRecord, deferDirSync: Bool = false, publish: (() throws -> Void) throws -> Void = { try $0() }) throws -> Bool {
         try row.validate()
         if try deletedIDs().contains(row.id) { try syncFile(tombstones); try syncDirectory(consentDirectory); return false } // replay after local deletion: ACK, don't import
         try prepare(dir)
@@ -154,7 +159,7 @@ final class HealthInbox {
         var changed = summaryCache != nil && summaryCache?[row.id] == nil
         if let existing = try record(row.id) {
             guard existing == row else { throw HealthWire.Error.invalid }
-            try syncFile(target)
+            if !deferDirSync { try syncFile(target) }
         } else {
             guard !fm.fileExists(atPath:target.path) else { throw HealthWire.Error.invalid }
             if usage == nil {
@@ -171,9 +176,25 @@ final class HealthInbox {
             changed = true
             usage = (used.count + 1, used.bytes + data.count)
         }
-        try syncDirectory(dir)
+        if deferDirSync {
+            dirSyncPending = true
+            commitsSinceDirSync += 1
+            if commitsSinceDirSync >= Self.deferredDirSyncBatch {
+                try flushDir()
+            }
+        } else {
+            try syncDirectory(dir)
+            dirSyncPending = false
+            commitsSinceDirSync = 0
+        }
         summaryCache?[row.id] = row.withoutPayload
         return changed
+    }
+    func flushDir() throws {
+        guard dirSyncPending else { return }
+        if fm.fileExists(atPath: dir.path) { try syncDirectory(dir) }
+        dirSyncPending = false
+        commitsSinceDirSync = 0
     }
     func delete(id: String) throws {
         guard HealthWire.uuid(id) else { throw HealthWire.Error.invalid }
@@ -276,13 +297,16 @@ public final class HealthPhoneSync: @unchecked Sendable {
     }
 
     func pullFinished(_ authorization: UUID, success: Bool) {
+        disk.async { [weak self] in
+            try? self?.inbox.flushDir()
+        }
         locked {
             guard pulling == authorization else { return }
             pulling = nil
             if success, let live, epoch == authorization, allowed(live) {
                 lastSuccess = (live, Date())
             }
-            changed()
+            changed(immediate: true)
         }
     }
 
@@ -321,7 +345,39 @@ public final class HealthPhoneSync: @unchecked Sendable {
         changed()
     }
     private func locked<T>(_ body:()throws->T) rethrows -> T { lock.lock(); defer{lock.unlock()};return try body() }
-    private func changed(){ DispatchQueue.main.async { NotificationCenter.default.post(name:Self.didChange,object:nil) } }
+    private var pendingChangeWork: DispatchWorkItem?
+    private var lastChangePostedAt: TimeInterval = 0
+    private static let pullChangeThrottleSeconds: TimeInterval = 1.5
+    private func changed(immediate: Bool = true) {
+        if immediate || !isSyncing {
+            locked {
+                pendingChangeWork?.cancel()
+                pendingChangeWork = nil
+                lastChangePostedAt = ProcessInfo.processInfo.systemUptime
+            }
+            DispatchQueue.main.async { NotificationCenter.default.post(name: Self.didChange, object: nil) }
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let scheduled: (TimeInterval, DispatchWorkItem)? = locked {
+            guard pendingChangeWork == nil else { return nil }
+            let remaining = Self.pullChangeThrottleSeconds - (now - lastChangePostedAt)
+            let wait = max(0.25, remaining)
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.locked {
+                    self.pendingChangeWork = nil
+                    self.lastChangePostedAt = ProcessInfo.processInfo.systemUptime
+                }
+                NotificationCenter.default.post(name: Self.didChange, object: nil)
+            }
+            pendingChangeWork = item
+            return (wait, item)
+        }
+        if let (delay, item) = scheduled {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+    }
     // A restored UserDefaults alone must never reactivate sharing on a new phone.
     private var receipt:URL {consentDirectory.appendingPathComponent("approved-peer")}
     private func persistedPin()->String? {
@@ -523,13 +579,17 @@ public final class HealthPhoneSync: @unchecked Sendable {
             if row.isSleepFeature && (!negotiatedSleep || !self.sleepFeaturesEnabled) { completion(.rejected); return }
             guard current(row) else { completion(.unavailable); return }
             do {
-                let inserted = try self.inbox.commit(row) { publish in
+                let deferDir = row.kind == "sleepEpoch" && self.isSyncing
+                let inserted = try self.inbox.commit(row, deferDirSync: deferDir) { publish in
                     try self.gate {
                         guard current(row) else { throw HealthWire.Error.disabled }
                         try publish()
                     }
                 }
-                if inserted { self.locked { self.contentRevision = UUID() }; self.changed() }
+                if inserted {
+                    self.locked { self.contentRevision = UUID() }
+                    self.changed(immediate: !row.isSleepFeature)
+                }
                 guard current(row) else { completion(.unavailable); return }
                 completion(.saved(row.id))
             } catch HealthWire.Error.invalid { completion(.rejected) }
