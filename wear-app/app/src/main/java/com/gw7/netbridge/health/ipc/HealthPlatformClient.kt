@@ -11,10 +11,20 @@ class HealthPlatformClient(context: Context) {
         try { samsung.discover() } catch (_: HealthClientException) { emptySet() },
         public.getSupportedHealthTrackerTypes(),
     )
-    // V2 has a separate public-only route. Merely advertising an averaged heart rate
-    // (or a vendor tracker with a similar name) cannot establish measured beat timing.
-    suspend fun supportsSleepV2(): Boolean = public.getSupportedHealthTrackerTypes().containsAll(
-        listOf(HealthTrackers.ACCELEROMETER_CONTINUOUS, HealthTrackers.HEART_BEAT_CONTINUOUS))
+    // Prefer public beat timing when present; otherwise allow Samsung WearTrackerService HR
+    // (real NORMAL_IBI=0 beats only, never BPM-derived) when SDK policy is allowed.
+    suspend fun sleepV2BeatRoute(): Pair<String, SensorSource>? {
+        val publicTypes = public.getSupportedHealthTrackerTypes()
+        if (HealthTrackers.ACCELEROMETER_CONTINUOUS !in publicTypes) return null
+        if (HealthTrackers.HEART_BEAT_CONTINUOUS in publicTypes) {
+            return HealthTrackers.HEART_BEAT_CONTINUOUS to SensorSource.WEAR
+        }
+        if (!policyBlocked() && HealthTrackers.HEART_RATE_CONTINUOUS in capabilities().samsung) {
+            return HealthTrackers.HEART_RATE_CONTINUOUS to SensorSource.SAMSUNG
+        }
+        return null
+    }
+    suspend fun supportsSleepV2(): Boolean = sleepV2BeatRoute() != null
     internal fun sleepV2Samples(tracker: String, epochClock: (Long) -> Long): Flow<SensorSample> {
         require(tracker == HealthTrackers.ACCELEROMETER_CONTINUOUS || tracker == HealthTrackers.HEART_BEAT_CONTINUOUS)
         return public.samples(tracker, accelerometerPeriodUs = 20_000, epochClock = epochClock)

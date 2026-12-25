@@ -26,7 +26,7 @@ internal class SamsungTrackerConnection(
     private val failureScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = app.getSharedPreferences("health_sensor_policy", Context.MODE_PRIVATE)
     private val intent = Intent(SamsungTrackerBinder.ACTION).setComponent(ComponentName(SamsungTrackerBinder.PACKAGE, SamsungTrackerBinder.SERVICE))
-    private data class Active(val link: Link, val flush: CompletableDeferred<Unit>, val ready: CompletableDeferred<Unit>, val fail: (Throwable) -> Unit)
+    private data class Active(val link: Link, @Volatile var flush: CompletableDeferred<Unit>?, val ready: CompletableDeferred<Unit>, val fail: (Throwable) -> Unit)
     private class Token(val generation: Long) { @Volatile var retired = false }
     private class Link(val binder: SamsungTrackerBinder, val uid: Int, val token: Token, val close: () -> Unit) {
         var references = 0 // linkMutex; an old session can never release the replacement.
@@ -156,15 +156,15 @@ internal class SamsungTrackerConnection(
         if (blocked()) throw policyError()
         if (HealthPermissions.missingFor(app, tracker).isNotEmpty()) throw HealthClientException(HealthFailure.PERMISSION_DENIED, "Sensor permission required")
         val link = acquire()
-        val flush = CompletableDeferred<Unit>()
         val ready = CompletableDeferred<Unit>()
+        val activeSession = Active(link, null, ready) { close(it) }
         var owned = false
         try {
             mutex.withLock {
                 if (tracker in active || (tracker.endsWith("ON_DEMAND") && active.keys.any { it.endsWith("ON_DEMAND") })) throw HealthClientException(HealthFailure.BUSY, "Sensor already in use")
                 if (blocked()) throw policyError()
                 if (link.token.generation != generation.get()) throw disconnected()
-                active[tracker] = Active(link, flush, ready) { close(it) }; owned = true
+                active[tracker] = activeSession; owned = true
             }
             val listener = SamsungEventListener(tracker, link.uid, { batch ->
                 if (HealthPermissions.missingFor(app, tracker).isNotEmpty()) close(HealthClientException(HealthFailure.PERMISSION_DENIED, "Sensor permission revoked"))
@@ -175,7 +175,7 @@ internal class SamsungTrackerConnection(
                     invalidate(link.token, error)
                 }
                 close(error)
-            }, { flush.complete(Unit) })
+            }, { activeSession.flush?.complete(Unit) })
             link.binder.create(tracker, profile, exercise)
             if (tracker.startsWith("PPG_")) link.binder.ppg(tracker)
             link.binder.register(tracker, listener)
@@ -195,10 +195,16 @@ internal class SamsungTrackerConnection(
     }
     suspend fun flush(tracker: String) = withContext(Dispatchers.IO) {
         require(tracker.endsWith("CONTINUOUS"))
-        val session = mutex.withLock { active[tracker] } ?: return@withContext
-        if (!session.ready.isCompleted) return@withContext
-        session.link.binder.flush(tracker)
-        withTimeout(2000) { session.flush.await() }
+        val pending = CompletableDeferred<Unit>()
+        val session = mutex.withLock {
+            active[tracker]?.takeIf { it.ready.isCompleted }?.also { it.flush = pending }
+        } ?: return@withContext
+        try {
+            session.link.binder.flush(tracker)
+            withTimeout(2000) { pending.await() }
+        } finally {
+            mutex.withLock { if (session.flush === pending) session.flush = null }
+        }
     }
     suspend fun exerciseState(tracker: String, state: String) = withContext(Dispatchers.IO) { mutex.withLock { active[tracker]?.link?.binder ?: throw disconnected() }.exerciseState(tracker, state) }
     suspend fun exerciseData(tracker: String, cadence: FloatArray, timestamps: LongArray) = withContext(Dispatchers.IO) { mutex.withLock { active[tracker]?.link?.binder ?: throw disconnected() }.exerciseData(tracker, cadence, timestamps) }

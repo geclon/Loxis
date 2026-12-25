@@ -14,7 +14,7 @@ internal object Intervals {
         val center = plausible[plausible.size / 2]
         val kept = intervals.map { it?.takeIf { v -> v in 300..2000 && abs(v - center) <= center * .25 } }
         val good = kept.filterNotNull()
-        if (good.size < 24 || good.size < intervals.size * .8 || good.sum() < 48_000) return null
+        if (good.size < 24 || good.size < intervals.size * .6 || good.sum() < 30_000) return null
         val mean = good.average()
         val pairs = kept.zipWithNext().mapNotNull { (a,b) -> if (a == null || b == null) null else (a-b).toDouble().pow(2) }
         if (pairs.size < 12) return null

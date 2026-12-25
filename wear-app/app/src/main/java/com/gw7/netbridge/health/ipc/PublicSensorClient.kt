@@ -37,7 +37,8 @@ internal class PublicSensorClient(
     @Suppress("UNUSED_PARAMETER") // Public Android sensors neither need nor transmit profile data.
     fun samples(trackerType: String, profile: TrackerUserProfile? = null, exerciseType: String? = null, batchUs: Int = 0, foregroundSpot: Boolean = false,
         accelerometerPeriodUs: Int = SensorManager.SENSOR_DELAY_NORMAL,
-        epochClock: ((Long) -> Long)? = null): Flow<SensorSample> =
+        epochClock: ((Long) -> Long)? = null,
+        preferWakeUp: Boolean = false): Flow<SensorSample> =
         callbackFlow {
             val type = HealthTrackers.publicTypes[trackerType] ?: throw HealthClientException(HealthFailure.UNSUPPORTED_TRACKER, "Unknown public sensor.")
             val required = HealthPermissions.requiredFor(app, trackerType, SensorSource.WEAR)
@@ -45,7 +46,7 @@ internal class PublicSensorClient(
             fun denied() = HealthClientException(HealthFailure.PERMISSION_DENIED, "Sensor permission is required.")
             if (!granted()) throw denied()
             val sensors = manager ?: throw HealthClientException(HealthFailure.SENSOR_UNAVAILABLE, "No public sensor service.")
-            val sensor = sensors.getDefaultSensor(type)
+            val sensor = (if (preferWakeUp) sensors.getDefaultSensor(type, true) else null) ?: sensors.getDefaultSensor(type)
                 ?: throw HealthClientException(HealthFailure.SENSOR_UNAVAILABLE, "This watch does not expose this sensor.")
             val spot = foregroundSpot && trackerType == HealthTrackers.HEART_RATE_CONTINUOUS
             val registeredNs = SystemClock.elapsedRealtimeNanos()

@@ -18,6 +18,17 @@ class WellnessSignalTest {
         assertNull(Intervals.analyze(List(10){1000}))
         assertNull(Intervals.analyze(List(40){null} + List(32){1000}))
     }
+    @Test fun watch7OpticalSessionWithBriefAccuracyBlipsStillComputesHrv() {
+        // ~60 s at ~75 bpm with 2 brief 2-3 s optical blips (~75% clean coverage, >=30 s good IBIs)
+        val clean1 = List(18) { if (it % 2 == 0) 790 else 810 }
+        val blip1 = List(3) { null }
+        val clean2 = List(18) { if (it % 2 == 0) 795 else 805 }
+        val blip2 = List(3) { null }
+        val clean3 = List(18) { if (it % 2 == 0) 785 else 815 }
+        val summary = Intervals.analyze(clean1 + blip1 + clean2 + blip2 + clean3)
+        assertNotNull(summary)
+        assertTrue(summary!!.rmssdMs > 0.0 && summary.sdnnMs > 0.0)
+    }
     private fun trace(inverted:Boolean=false,mains:Boolean=true):List<EcgTrace.Point> = List(16_000) { i ->
         val t=i/500.0
         val pulse=exp(-((t%1.0-.5)/.024).pow(2))

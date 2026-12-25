@@ -248,4 +248,32 @@ class MeasurementSessionTest {
         assertEquals(72.0, record.values.getValue("bpm"), 0.0)
         assertTrue(flushes >= 1)
     }
+
+    @Test fun stressWaitsThroughWarmupFlagZeroThenLocksAndSurvivesMidSessionDip() {
+        val c = SpotCollector(Measure.STRESS, 10_000)
+        fun samsungReport(t: Long, flag: Int, vararg pairs: Pair<Int, Int>) = SensorSample(
+            HealthTrackers.HEART_RATE_CONTINUOUS, t,
+            (listOf(68, 0, flag, pairs.size) + pairs.flatMap { listOf(it.first, it.second) }).map { SensorValue(intValue = it) },
+            SensorSource.SAMSUNG,
+        )
+        // Unstable warmup flag=0 with noisy -1 beats must not lock early, but show stabilizing hint.
+        c.add(samsungReport(12_000, 0, 800 to -1), 2_000)
+        assertNull(c.lockElapsed)
+        assertTrue(c.warmupHint(2).contains("stabilizing"))
+        // Still does not lock on a single clean flag=0 beat.
+        c.add(samsungReport(13_000, 0, 800 to 0), 3_000)
+        assertNull(c.lockElapsed)
+        // Locks reliably at flag=1 with clean beat.
+        c.add(samsungReport(19_000, 1, 800 to 0), 9_000)
+        assertEquals(9_000L, c.lockElapsed)
+        // Brief mid-session flag=0 dip carrying a clean beat stays locked and adds beat.
+        val before = c.beatCount
+        c.add(samsungReport(20_000, 0, 810 to 0), 10_000)
+        assertEquals(before + 1, c.beatCount)
+        // 3 consecutive clean flag=0 beats can also establish lock during warmup.
+        val c2 = SpotCollector(Measure.STRESS, 10_000)
+        c2.add(samsungReport(11_000, 0, 800 to 0, 810 to 0, 790 to 0), 1_000)
+        assertEquals(1_000L, c2.lockElapsed)
+        assertEquals(3, c2.beatCount)
+    }
 }

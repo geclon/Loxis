@@ -27,7 +27,7 @@ internal class WristMotion {
         }
     }
     val enoughSamples get() = count >= 8
-    fun still() = enoughSamples && sum/(count-1) < 0.45 && mean.sumOf { it*it } in 64.0..144.0
+    fun still() = enoughSamples && sum/(count-1) < 0.65 && mean.sumOf { it*it } in 64.0..144.0
 }
 
 internal suspend fun stillWrist(c: Context): Boolean {
@@ -52,24 +52,29 @@ internal suspend fun firstStillPulse(start: Long, now: () -> Long, read: (Int) -
     read(STILL_BATCH_US).first { validStillPulse(it, start, now()) }
 
 internal suspend fun publicStillMotion(samples: Flow<SensorSample>): Boolean {
-    val motion = WristMotion()
-    var first = -1L
+    var motion = WristMotion()
+    var windowStart = -1L
     var last = -1L
-    var observed = false
-    withTimeoutOrNull(10_000L) {
+    var found = false
+    withTimeoutOrNull(8_000L) {
         samples.takeWhile { sample ->
             val t = sample.timestampMs
             if (t <= last || sample.source != SensorSource.WEAR ||
                 sample.trackerType != HealthTrackers.ACCELEROMETER_CONTINUOUS ||
                 sample.values.size != 3 || sample.values.any { it.floatValue?.isFinite() != true }) return@takeWhile true
-            if (first < 0) first = t
+            if (windowStart < 0) windowStart = t
             last = t
             motion.add(sample.values)
-            observed = motion.enoughSamples && last-first >= 1200L
-            !observed
+            if (motion.enoughSamples && last - windowStart >= 1200L) {
+                if (motion.still()) { found = true; return@takeWhile false }
+                // Slide to a fresh 1.2 s window if brief wrist movement occurred.
+                motion = WristMotion()
+                windowStart = -1L
+            }
+            true
         }.collect()
     }
-    return observed && motion.still()
+    return found
 }
 
 internal enum class StillResult(val label: String) {
@@ -128,7 +133,7 @@ internal class HeartMonitor(private val context: Context, private val store: Hea
             var rejected = false
             if (hr && tracker in caps) {
                 val sample = withTimeoutOrNull(if (settings.stressMode == StressMode.CONTINUOUS) 28_000L else 43_000L) {
-                    firstStillPulse(started, System::currentTimeMillis) { latency -> public.samples(tracker, batchUs = latency) }
+                    firstStillPulse(started, System::currentTimeMillis) { latency -> public.samples(tracker, batchUs = latency, preferWakeUp = true) }
                 }
                 if (sample != null && allowed()) {
                     val t = sample.timestampMs

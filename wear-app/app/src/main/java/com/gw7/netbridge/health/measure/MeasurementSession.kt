@@ -60,18 +60,21 @@ internal class SpotCollector(private val kind: Measure, private val startUtc: Lo
     var beatCount = 0
         private set
     private var interrupted = false
+    private var rawBeatsSeen = false
+    private var warmupCleanStreak = 0
     var lockElapsed: Long? = null
         private set
     var liveBpm: Int? = null
         private set
     var lastStatus: Int? = null
         private set
-    fun warmupHint(elapsedSec: Long): String = liveBpm?.let { "$it bpm · Waiting for beats… (${elapsedSec}s)" } ?: when (lastStatus) {
-        null -> "Starting optical sensor… (${elapsedSec}s)"
-        -8, -10 -> "Adjust watch snugly against skin (${elapsedSec}s)"
-        -2, -3 -> "Hold wrist still (${elapsedSec}s)"
-        0 -> "Detecting pulse… (${elapsedSec}s)"
-        1 -> "Signal found · waiting for beats… (${elapsedSec}s)"
+    fun warmupHint(elapsedSec: Long): String = liveBpm?.let { "$it bpm · Waiting for beats… (${elapsedSec}s)" } ?: when {
+        lastStatus == null -> "Starting optical sensor… (${elapsedSec}s)"
+        lastStatus == -8 || lastStatus == -10 -> "Adjust watch snugly against skin (${elapsedSec}s)"
+        lastStatus == -2 || lastStatus == -3 -> "Hold wrist still (${elapsedSec}s)"
+        rawBeatsSeen -> "Signal found · stabilizing… (${elapsedSec}s)"
+        lastStatus == 0 -> "Detecting pulse… (${elapsedSec}s)"
+        lastStatus == 1 -> "Signal found · waiting for beats… (${elapsedSec}s)"
         else -> "Warming up sensor… hold wrist still (${elapsedSec}s)"
     }
     fun add(s: SensorSample, elapsed: Long) {
@@ -112,8 +115,9 @@ internal class SpotCollector(private val kind: Measure, private val startUtc: Lo
                 s.source == SensorSource.SAMSUNG && s.trackerType == HealthTrackers.HEART_RATE_CONTINUOUS)) ||
             t < startUtc - 5_000 || t > startUtc + elapsed + 5_000 || t <= (last ?: -1L)) return
         lastStatus = status
-        if (status != 1) {
+        if (status != 1 && status != 0) {
             liveBpm = null
+            warmupCleanStreak = 0
             interrupted = true
             return
         }
@@ -122,10 +126,23 @@ internal class SpotCollector(private val kind: Measure, private val startUtc: Lo
         when (kind) {
             Measure.VARIABILITY, Measure.STRESS -> {
                 val values = SamsungMeasurements.intervals(s)
-                if (values.isEmpty() || (lockElapsed == null && values.all { it == null })) {
-                    // Surface live BPM during warmup without marking beat lock early.
-                    s.values.firstOrNull()?.intValue?.takeIf { it in 20..250 }?.let { liveBpm = it }
-                    return
+                val rawCount = s.values.getOrNull(3)?.intValue ?: 0
+                val cleanCount = values.count { it != null }
+                if (lockElapsed == null) {
+                    if (rawCount > 0) rawBeatsSeen = true
+                    s.values.firstOrNull()?.intValue?.takeIf { status == 1 && it in 20..250 }?.let { liveBpm = it }
+                    for (ibi in values) {
+                        if (ibi != null) warmupCleanStreak++ else warmupCleanStreak = 0
+                    }
+                    // Do not lock on unstable warmup flag=0 unless 3 consecutive clean IBIs arrive.
+                    val canLock = (status == 1 && cleanCount > 0) || (status == 0 && warmupCleanStreak >= 3)
+                    if (!canLock) return
+                } else {
+                    // Already locked: allow brief flag=0 dips that still carry clean IBIs.
+                    if (values.isEmpty() || (status == 0 && cleanCount == 0)) {
+                        if (status == 0) interrupted = true
+                        return
+                    }
                 }
                 // Wear timestamps individual peaks. Samsung timestamps a report which
                 // can contain zero or several beats, with up to a beat of phase jitter.
@@ -157,7 +174,8 @@ internal class SpotCollector(private val kind: Measure, private val startUtc: Lo
     fun finish(endUtc: Long): Pair<Long, Map<String, Double>> {
         val a = first ?: throw SessionIssue("No reliable reading. Adjust the watch and try again.")
         val b = last ?: throw SessionIssue("No reliable reading.")
-        if (endUtc-b !in -5000L..6_000L) throw SessionIssue("Lost the sensor signal. Nothing was saved.")
+        val endLagMax = if (kind in setOf(Measure.VARIABILITY, Measure.STRESS)) 12_000L else 6_000L
+        if (endUtc-b !in -5000L..endLagMax) throw SessionIssue("Lost the sensor signal. Nothing was saved.")
         val start = if (kind == Measure.HEART) a.coerceIn(startUtc, endUtc) else maxOf(startUtc, a)
         return start to when (kind) {
             Measure.HEART -> {
@@ -167,7 +185,7 @@ internal class SpotCollector(private val kind: Measure, private val startUtc: Lo
             }
             Measure.VARIABILITY, Measure.STRESS -> {
                 // Count actual measured coverage, including the first report's IBIs.
-                val h = if (b-a >= 48_000) Intervals.analyze(intervals) else null
+                val h = if (b-a >= 40_000) Intervals.analyze(intervals) else null
                 if (h == null) throw SessionIssue("Not enough clean beat intervals. Nothing was saved.")
                 mapOf("sdnnMs" to h.sdnnMs, "rmssdMs" to h.rmssdMs)
             }

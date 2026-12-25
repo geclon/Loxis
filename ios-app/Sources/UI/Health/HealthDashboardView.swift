@@ -114,9 +114,14 @@ struct HealthDashboardView: View {
         .animation(reduceMotion ? .default : .spring(response: 0.35, dampingFraction: 0.85), value: status)
         .refreshable { await pull(manual: true) }
         .task { await refresh(); await pull(manual: false) }
+        .onAppear {
+            if scenePhase == .active, dashboard == nil, !readInProgress {
+                Task { await refresh() }
+            }
+        }
         .onChange(of: scenePhase) { phase in
             if phase == .active { Task { await refresh(); await pull(manual: false) } }
-            else { clearSnapshot() }
+            else if phase == .background { clearSnapshot() }
         }
         .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.didChange)) { _ in
             if let loadedAuthorization, loadedAuthorization != sync.dashboardAuthorization { clearSnapshot() }
@@ -186,6 +191,14 @@ struct HealthDashboardView: View {
                     Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                 }.healthCard(tint: .indigo)
             }.buttonStyle(HealthCardPressStyle(reduceMotion: reduceMotion))
+        } else if readInProgress || loadedContentRevision == nil {
+            HStack(spacing: 12) {
+                ProgressView()
+                Text("Loading Sleep & Readiness…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .healthCard(tint: .indigo)
         } else {
             Label("Wear watch overnight for Sleep & Readiness", systemImage: "moon.stars.fill")
                 .font(.subheadline).foregroundStyle(.indigo).healthCard(tint: .indigo)
@@ -416,8 +429,11 @@ struct HealthDashboardView: View {
                 }
                 return (headers, ordinary, result, nextCache, snapshot.contentRevision)
             }.value
-            guard !Task.isCancelled, scenePhase == .active, generation == snapshotGeneration,
-                  authorization == sync.dashboardAuthorization else { return }
+            guard !Task.isCancelled, scenePhase == .active else { return }
+            guard generation == snapshotGeneration, authorization == sync.dashboardAuthorization else {
+                needsRead = true
+                return
+            }
             guard loaded.4 == sync.dashboardContentRevision else { needsRead = true; return }
             records = loaded.0; measurements = loaded.1; dashboard = loaded.2; stageCache = loaded.3
             loadedAuthorization = authorization; loadedContentRevision = loaded.4; loadedDay = day

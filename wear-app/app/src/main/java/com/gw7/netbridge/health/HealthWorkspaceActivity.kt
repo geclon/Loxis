@@ -191,6 +191,7 @@ class HealthWorkspaceActivity : ComponentActivity() {
             }
         }
         val pending by HealthWatchSync.pending.collectAsState()
+        val policyBlocked = remember(revision, page, sleepV2Supported) { client.policyBlocked() }
         key(page, settings?.enabled, pending?.id) { WatchPage {
             item { WatchHeading(if (page == "Health") "Health" else page, pageTitle = true) }
             if (message.isNotBlank()) item { WatchDetail(message) }
@@ -328,6 +329,7 @@ class HealthWorkspaceActivity : ComponentActivity() {
                         val status = when {
                             heartGrant != null -> "Sensor permission needed"
                             sleepV2Supported == null -> "Checking sensors"
+                            sleepV2Supported != true && policyBlocked -> "Samsung sensor access declined"
                             sleepV2Supported != true -> "Unavailable on this watch"
                             settings.sleepV2 -> "On"
                             else -> "Off"
@@ -337,9 +339,14 @@ class HealthWorkspaceActivity : ComponentActivity() {
                             enabled = !busy && (settings.sleepV2 || canEnable)) {
                             configure(settings.copy(sleepV2 = !settings.sleepV2))
                         } }
-                        item { WatchDetail(if (sleepV2Supported == false && heartGrant == null)
-                            "V2 needs a public beat sensor and accelerometer. Use standard sleep tracking with V2 off."
-                        else "V2 records motion and beat intervals for up to 12 hours and uses more battery. To estimate stages, enable Sleep V2 sync on your updated iPhone.") }
+                        if (sleepV2Supported == false && heartGrant == null && policyBlocked) {
+                            item { WatchDetail(com.gw7.netbridge.health.ipc.SAMSUNG_POLICY_GUIDANCE) }
+                            item { WatchAction("Retry Samsung sensor access") { client.retryPolicy(); revision++ } }
+                        } else {
+                            item { WatchDetail(if (sleepV2Supported == false && heartGrant == null)
+                                "V2 needs a beat sensor (public or authorized Samsung HR) and accelerometer. Use standard sleep tracking with V2 off."
+                            else "V2 records motion and beat intervals for up to 12 hours and uses more battery. To estimate stages, enable Sleep V2 sync on your updated iPhone.") }
+                        }
                     }
                     if (settings.sleepV2) item { WatchDetail("Spot oxygen, wrist temperature and raw PPG recording are paused. Turning V2 off erases unsynced V2 records on this watch.") }
                     if (!settings.sleepV2) item { WatchAction("Blood oxygen", if (settings.sleepSpo2) "On" else "Off", enabled = !busy) {

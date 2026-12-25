@@ -336,8 +336,21 @@ class MeasurementActivity : ComponentActivity() {
                         }
                     }
                 }
+            } else if (selected != null) {
+                item {
+                    Text(
+                        selected.title,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 0.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.title3,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colors.onBackground
+                    )
+                }
             } else {
-                item { WatchHeading(selected?.title ?: "Measure", pageTitle = true) }
+                item { WatchHeading("Measure", pageTitle = true) }
             }
             message?.let { note -> item { WatchDetail(note, centered = true) } }
             if (selected == null) {
@@ -405,19 +418,19 @@ class MeasurementActivity : ComponentActivity() {
                             label = "vitalsRing"
                         )
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Box(Modifier.size(92.dp), contentAlignment = Alignment.Center) {
-                                Canvas(Modifier.size(92.dp)) {
-                                    val stroke = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
+                            Box(Modifier.size(80.dp), contentAlignment = Alignment.Center) {
+                                Canvas(Modifier.size(80.dp)) {
+                                    val stroke = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round)
                                     drawArc(accent.copy(alpha = 0.2f), 0f, 360f, false, style = stroke)
                                     drawArc(accent, -90f, sweep.coerceAtLeast(12f), false, style = stroke)
                                 }
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    MeasureIconBadge(selected.key, size = 22.dp)
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    MeasureIconBadge(selected.key, size = 20.dp)
                                     Text(
                                         if ((selected == Measure.BODY || selected == Measure.MFBIA) && live.fraction > 0f)
                                             "${(live.fraction * 100).toInt()}%"
                                         else "${live.remaining}s",
-                                        style = MaterialTheme.typography.title2, fontWeight = FontWeight.Bold, color = accent
+                                        style = MaterialTheme.typography.title3, fontWeight = FontWeight.Bold, color = accent
                                     )
                                 }
                             }

@@ -80,6 +80,12 @@ class SleepEpochTest {
         assertNotNull(last.payloadBase64)
         assertEquals(start + 60_000, last.startMs)
         assertEquals(0.0, last.values.getValue("accSamples"), 0.0)
+        // Small forward clock skew (<= 2 s) is accepted for Samsung beats; > 2 s rejected.
+        val skewGrid = SleepEpochGrid(start)
+        skewGrid.addBeat(start + 1_500L, 800, start)
+        skewGrid.addBeat(start + 3_500L, 800, start)
+        val skewEpoch = skewGrid.takeElapsed(start + 30_000L)!!
+        assertEquals(4, Base64.getDecoder().decode(skewEpoch.payloadBase64).size)
     }
 
     @Test fun motionNeeds675OccupiedBinsNotRawEventCountAndZeroVarianceCanBeMeasured() {
@@ -177,5 +183,148 @@ class SleepEpochTest {
         job.cancelAndJoin()
         assertEquals(0, active)
         assertTrue(rows.isEmpty())
+    }
+
+    private fun samsungHr(time: Long, flag: Int, vararg pairs: Pair<Int, Int>) = SensorSample(
+        HealthTrackers.HEART_RATE_CONTINUOUS,
+        time,
+        (listOf(70, 0, flag, pairs.size) + pairs.flatMap { listOf(it.first, it.second) }).map { SensorValue(intValue = it) },
+        SensorSource.SAMSUNG,
+    )
+
+    @Test fun samsungBeatSequencerPreservesContiguousTimingAndBreaksOnInvalidOrOffWrist() {
+        val seq = com.gw7.netbridge.health.measure.SamsungBeatSequencer()
+        // Multi-beat Watch7 report (ibi=[888, 760]) with flag=1, acc=0
+        val r1 = seq.process(samsungHr(10_000L, 1, 888 to 0, 760 to 0))
+        assertEquals(listOf(9_240L to 888, 10_000L to 760), r1)
+        // Contiguous 1 Hz follow-up with flag=0 (transition report still carrying valid NORMAL_IBI=0)
+        val r2 = seq.process(samsungHr(10_950L, 0, 800 to 0))
+        assertEquals(listOf(10_800L to 800), r2)
+        // Check CoreML Beat.follows: |dt - ibi| <= 100 ms
+        assertTrue(kotlin.math.abs((r1[1].first - r1[0].first) - r1[1].second) <= 100)
+        assertTrue(kotlin.math.abs((r2[0].first - r1[1].first) - r2[0].second) <= 100)
+
+        // Bad accuracy (-1) inside a report preserves valid beats but breaks continuity (>100 ms gap)
+        val r3 = seq.process(samsungHr(12_800L, 1, 810 to 0, 900 to -1, 760 to 0))
+        assertEquals(2, r3.size)
+        assertTrue(kotlin.math.abs((r3[1].first - r3[0].first) - r3[1].second) > 100)
+
+        // Off-wrist negative flag (-10) drops report and breaks chain
+        assertTrue(seq.process(samsungHr(13_800L, -10, 800 to 0)).isEmpty())
+        // Empty ibiCount breaks chain
+        assertTrue(seq.process(samsungHr(14_800L, 1)).isEmpty())
+        // Next clean report re-anchors strictly to reportTs
+        val r4 = seq.process(samsungHr(15_800L, 1, 820 to 0))
+        assertEquals(listOf(15_800L to 820), r4)
+    }
+
+    @Test fun watch7SamsungHrEnablesSleepV2WhenPolicyAllowedAndBlocksWhenPolicyDenied() = runBlocking {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val pm = org.robolectric.Shadows.shadowOf(app.packageManager)
+        val component = android.content.ComponentName(
+            com.gw7.netbridge.health.ipc.SamsungTrackerBinder.PACKAGE,
+            com.gw7.netbridge.health.ipc.SamsungTrackerBinder.SERVICE,
+        )
+        val server = object : android.os.Binder() {
+            init { attachInterface(null, com.gw7.netbridge.health.ipc.SamsungTrackerBinder.DESCRIPTOR) }
+            override fun onTransact(code: Int, data: android.os.Parcel, reply: android.os.Parcel?, flags: Int): Boolean {
+                data.enforceInterface(com.gw7.netbridge.health.ipc.SamsungTrackerBinder.DESCRIPTOR)
+                reply?.writeNoException()
+                if (code == 5) reply?.writeStringList(listOf(HealthTrackers.HEART_RATE_CONTINUOUS))
+                return true
+            }
+        }
+        val info = pm.addServiceIfNotPresent(component)
+        info.exported = true
+        info.applicationInfo = android.content.pm.ApplicationInfo(app.applicationInfo).apply {
+            packageName = component.packageName
+            uid = android.os.Binder.getCallingUid()
+        }
+        pm.addOrUpdateService(info)
+        pm.addIntentFilterForService(component, android.content.IntentFilter(com.gw7.netbridge.health.ipc.SamsungTrackerBinder.ACTION))
+        org.robolectric.Shadows.shadowOf(app).setComponentNameAndServiceForBindService(component, server)
+        val sensorManager = org.robolectric.Shadows.shadowOf(app.getSystemService(android.hardware.SensorManager::class.java))
+        sensorManager.addSensor(org.robolectric.shadows.ShadowSensor.newInstance(android.hardware.Sensor.TYPE_ACCELEROMETER))
+
+        val client = com.gw7.netbridge.health.ipc.HealthPlatformClient(app)
+        // Reset singleton policy cache via retry
+        client.retryPolicy()
+        val routeJob = async { client.sleepV2BeatRoute() }
+        withTimeout(3_000) {
+            while (!routeJob.isCompleted) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                delay(10)
+            }
+        }
+        assertEquals(HealthTrackers.HEART_RATE_CONTINUOUS to SensorSource.SAMSUNG, routeJob.await())
+        assertTrue(client.supportsSleepV2())
+
+        // Policy blocked must disable Watch7 SleepV2 route
+        app.getSharedPreferences("health_sensor_policy", android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean("blocked", true).commit()
+        try {
+            assertNull(client.sleepV2BeatRoute())
+            assertFalse(client.supportsSleepV2())
+        } finally {
+            client.retryPolicy()
+        }
+    }
+
+    @Test fun captureSleepEpochsWithSamsungBeatsProducesCoreMLV2CompatibleWearRecords() = runBlocking {
+        var time = start
+        var flushes = 0
+        val records = mutableListOf<HealthRecord>()
+        captureSleepEpochs(
+            grid = SleepEpochGrid(start),
+            now = { time },
+            state = { if (time >= start + 60_000L) SleepV2State.NATURAL_END else SleepV2State.ACTIVE },
+            samples = { tracker -> flow {
+                if (tracker == HealthTrackers.ACCELEROMETER_CONTINUOUS) {
+                    repeat(675) { bin ->
+                        val t = start + bin * 40L
+                        if (t > time) time = t
+                        emit(motion(t, 9.81f))
+                    }
+                } else {
+                    // 30 contiguous 1 Hz Samsung reports (~800 ms IBIs -> 30 beats, rmssd computed)
+                    for (sec in 1..30) {
+                        val reportTs = start + sec * 1_000L
+                        if (reportTs > time) time = reportTs
+                        emit(samsungHr(reportTs, 1, (if (sec % 2 == 0) 810 else 790) to 0))
+                    }
+                }
+                awaitCancellation()
+            } },
+            append = { record -> records.add(record); true },
+            waitMs = { dt ->
+                time += dt
+                yield()
+            },
+            beatTracker = HealthTrackers.HEART_RATE_CONTINUOUS,
+            beatSource = SensorSource.SAMSUNG,
+            onBeatFlush = { flushes++ },
+        )
+        assertTrue(flushes >= 1)
+        assertTrue(records.size >= 2)
+        assertEquals("sleepSession", records.last().kind)
+        val epoch = records.first { it.kind == "sleepEpoch" }
+        val marker = records.last()
+        assertEquals("wear", epoch.source)
+        assertEquals("wear", marker.source)
+        assertEquals("measured", epoch.quality)
+        assertEquals(675.0, epoch.values.getValue("accSamples"), 0.0)
+        assertTrue(epoch.values.containsKey("motionVariance"))
+        assertTrue(epoch.values.containsKey("rmssdMs"))
+        val decoded = Base64.getDecoder().decode(epoch.payloadBase64)
+        assertTrue(decoded.size in 4..512 && decoded.size % 4 == 0)
+        val buf = java.nio.ByteBuffer.wrap(decoded).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        var prevOffset = -1
+        while (buf.hasRemaining()) {
+            val offset = buf.short.toInt() and 0xFFFF
+            val ibi = buf.short.toInt() and 0xFFFF
+            assertTrue(offset > prevOffset && offset < 30_000)
+            assertTrue(ibi in 300..2000)
+            prevOffset = offset
+        }
     }
 }

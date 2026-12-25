@@ -8,7 +8,8 @@ internal object SamsungMeasurements {
     private const val NORMAL_IBI = 0
     private fun pairs(sample: SensorSample): List<Pair<Int?, Int?>> {
         val v = sample.values
-        if (v.size < 4 || v[2].intValue != 1) return emptyList()
+        val status = v.getOrNull(2)?.intValue
+        if (v.size < 4 || (status != 1 && status != 0)) return emptyList()
         val count = (v[3].intValue ?: 0).coerceIn(0, (v.size - 4) / 2)
         return List(count) { k -> v[4+2*k].intValue to v[5+2*k].intValue }
     }
@@ -101,6 +102,87 @@ internal object SamsungMeasurements {
             HealthTrackers.SWEAT_LOSS -> if (i(1) == 0) f(0)?.takeIf { it >= 100.0 }?.let { mapOf("sweatLossMl" to it) } else null
             else -> null
         }
+    }
+}
+
+/** Reconstructs contiguous beat timestamps from real Samsung HEART_RATE_CONTINUOUS reports.
+ * Never fabricates IBIs from BPM or bridges across bad accuracy, missing beats, or gaps > 2 s. */
+internal class SamsungBeatSequencer {
+    private var lastBeatTime: Long? = null
+    private var lastReportTime: Long? = null
+
+    fun process(sample: SensorSample): List<Pair<Long, Int>> {
+        if (sample.source != SensorSource.SAMSUNG || sample.trackerType != HealthTrackers.HEART_RATE_CONTINUOUS) {
+            return emptyList()
+        }
+        val v = sample.values
+        if (v.size < 4) { breakChain(); return emptyList() }
+        val reportTs = sample.timestampMs
+        val prevReport = lastReportTime
+        if (prevReport != null && reportTs < prevReport) return emptyList()
+        if (prevReport != null && reportTs - prevReport > MAX_REPORT_GAP_MS) lastBeatTime = null
+        lastReportTime = reportTs
+
+        val flag = v[2].intValue ?: run { breakChain(); return emptyList() }
+        if (flag != 0 && flag != 1) { breakChain(); return emptyList() }
+
+        val count = (v[3].intValue ?: 0).coerceIn(0, (v.size - 4) / 2)
+        if (count == 0) { lastBeatTime = null; return emptyList() }
+        val pairs = List(count) { k -> v[4 + 2 * k].intValue to v[5 + 2 * k].intValue }
+
+        val hasInvalid = pairs.any { (ibi, acc) -> ibi == null || ibi !in 300..2000 || acc != NORMAL_IBI }
+        val prevBeat = lastBeatTime
+        if (!hasInvalid && prevBeat != null) {
+            val valid = pairs.map { (ibi, _) -> requireNotNull(ibi) }
+            val stepped = ArrayList<Pair<Long, Int>>(valid.size)
+            var t = prevBeat
+            for (ibi in valid) {
+                t += ibi
+                stepped.add(t to ibi)
+            }
+            if (t <= reportTs && reportTs - t <= MAX_DRIFT_MS) {
+                lastBeatTime = t
+                return stepped
+            }
+        }
+
+        // Back-project valid beats from reportTs. Any invalid beat breaks the chain;
+        // beats before an un-timed invalid beat (outside 300..2000) are not assigned guessed times.
+        val out = ArrayList<Pair<Long, Int>>(pairs.size)
+        var cursor = reportTs
+        var sawBreak = false
+        for (i in pairs.indices.reversed()) {
+            val (ibi, acc) = pairs[i]
+            if (ibi == null || ibi !in 300..2000) {
+                sawBreak = true
+                break
+            }
+            if (acc != NORMAL_IBI) {
+                sawBreak = true
+                cursor -= ibi
+                continue
+            }
+            out.add(cursor to ibi)
+            cursor -= ibi
+        }
+        out.reverse()
+        lastBeatTime = if (pairs.last().let { (ibi, acc) -> ibi != null && ibi in 300..2000 && acc == NORMAL_IBI }) {
+            reportTs
+        } else {
+            null
+        }
+        if (sawBreak && out.isEmpty()) lastBeatTime = null
+        return out
+    }
+
+    private fun breakChain() {
+        lastBeatTime = null
+    }
+
+    companion object {
+        private const val NORMAL_IBI = 0
+        private const val MAX_REPORT_GAP_MS = 2_000L
+        private const val MAX_DRIFT_MS = 1_500L
     }
 }
 

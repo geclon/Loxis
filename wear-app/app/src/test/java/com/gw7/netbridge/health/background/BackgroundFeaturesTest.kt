@@ -152,6 +152,14 @@ class BackgroundFeaturesTest {
         assertFalse(publicStillMotion(samples(20L,.25f)))
         assertFalse(publicStillMotion(samples(200L,1.5f)))
         assertFalse(publicStillMotion(kotlinx.coroutines.flow.emptyFlow()))
+        // Sliding 1.2 s window recovers after brief initial wrist movement
+        val settleThenStill = kotlinx.coroutines.flow.flow {
+            repeat(8) { n -> emit(SensorSample("ACCELEROMETER_CONTINUOUS", n * 200L,
+                listOf(f(if (n % 2 == 0) 2.0f else -2.0f), f(0.3f), f(9.75f)))) }
+            repeat(10) { n -> emit(SensorSample("ACCELEROMETER_CONTINUOUS", 1_600L + n * 200L,
+                listOf(f(if (n % 2 == 0) 0.25f else -0.25f), f(0.3f), f(9.75f)))) }
+        }
+        assertTrue(publicStillMotion(settleThenStill))
     }
 }
 

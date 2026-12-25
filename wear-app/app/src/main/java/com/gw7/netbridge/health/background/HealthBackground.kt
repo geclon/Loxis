@@ -77,6 +77,8 @@ object HealthBackground {
     internal const val ACTION_STILL_ALARM = "com.gw7.netbridge.health.ACTION_STILL_ALARM"
     private const val STILL_ALARM_REQUEST = 0x4c48006
     internal const val STILL_INTERVAL_MS = 600_000L
+    internal const val STILL_RETRY_NOT_STILL_MS = 120_000L
+    private const val STILL_RETRY_DEDUP_MS = 90_000L
     private const val STILL_DEDUP_MS = 480_000L
     private const val STILL_PREFS = "loxis_health_sched_v1"
     private const val KEY_LAST_STILL_ATTEMPT = "lastStillAttemptMs"
@@ -315,7 +317,8 @@ object HealthBackground {
         val claimed = synchronized(scheduleLock) {
             val p = schedPrefs(app)
             val last = p.getLong(KEY_LAST_STILL_ATTEMPT, 0L)
-            if (!shouldRunStillAttempt(last, now)) false else {
+            val dedup = if (p.getString(KEY_REASON, "") == StillResult.NOT_STILL.name) STILL_RETRY_DEDUP_MS else STILL_DEDUP_MS
+            if (!shouldRunStillAttempt(last, now, dedup)) false else {
                 p.edit().putLong(KEY_LAST_STILL_ATTEMPT, now).putString(KEY_REASON, StillResult.IN_PROGRESS.name).apply()
                 scheduleStill(app, nextJobId, now + STILL_INTERVAL_MS, now)
                 true
@@ -349,7 +352,16 @@ object HealthBackground {
             }
             true
         }
-        reportStill(c, at, if (completed == true) result else StillResult.NO_READING)
+        val outcome = if (completed == true) result else StillResult.NO_READING
+        reportStill(c, at, outcome)
+        if (outcome == StillResult.NOT_STILL) {
+            val retryNow = System.currentTimeMillis()
+            synchronized(scheduleLock) {
+                if (schedPrefs(c).getLong(KEY_LAST_STILL_ATTEMPT, 0L) == at) {
+                    scheduleStill(c, STILL_NEXT, retryNow + STILL_RETRY_NOT_STILL_MS, retryNow)
+                }
+            }
+        }
     }
     internal suspend fun runJob(c:Context,id:Int) {
         val store=HealthRecordStore(c); val s=store.settings()

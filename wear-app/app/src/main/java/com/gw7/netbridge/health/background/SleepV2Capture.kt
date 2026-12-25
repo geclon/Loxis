@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.PowerManager
 import android.os.SystemClock
 import com.gw7.netbridge.health.ipc.*
+import com.gw7.netbridge.health.measure.SamsungBeatSequencer
 import com.gw7.netbridge.health.sync.HealthRecord
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
@@ -32,14 +33,18 @@ internal class SleepEpoch(private val start: Long) {
         xyz.forEachIndexed { axis, value -> axes[axis][bin] += requireNotNull(value) }
     }
 
+    fun addBeat(timeMs: Long, intervalMs: Int) {
+        val offset = timeMs - start
+        if (intervalMs !in 300..2000 || offset !in 0 until EPOCH_MS || beats.size >= 128) return
+        beats.putIfAbsent(offset.toInt(), intervalMs)
+    }
+
     fun beat(sample: SensorSample) {
         if (sample.source != SensorSource.WEAR || sample.trackerType != HealthTrackers.HEART_BEAT_CONTINUOUS ||
             sample.values.getOrNull(2)?.intValue != 1 || sample.values.getOrNull(3)?.intValue != 1 ||
             sample.values.getOrNull(5)?.intValue != 0) return
         val interval = sample.values.getOrNull(4)?.intValue ?: return
-        val offset = sample.timestampMs - start
-        if (interval !in 300..2000 || offset !in 0 until EPOCH_MS || beats.size >= 128) return
-        beats.putIfAbsent(offset.toInt(), interval)
+        addBeat(sample.timestampMs, interval)
     }
 
     fun record(session: Long): HealthRecord {
@@ -97,6 +102,13 @@ internal class SleepEpochGrid(val session: Long, val limit: Int = MAX_EPOCHS) {
         }
     }
 
+    @Synchronized fun addBeat(timeMs: Long, intervalMs: Int, now: Long) {
+        // Allow small forward clock skew between Samsung hubUtc and monotonic wallAt.
+        if (timeMs < next || timeMs >= minOf(end, next + 3 * EPOCH_MS) || timeMs > now + 2_000L) return
+        val slot = session + (timeMs - session) / EPOCH_MS * EPOCH_MS
+        windows.getOrPut(slot) { SleepEpoch(slot) }.addBeat(timeMs, intervalMs)
+    }
+
     fun takeElapsed(through: Long): HealthRecord? {
         val snapshot = synchronized(this) {
             if (next >= end || next + EPOCH_MS > through) return null
@@ -117,7 +129,10 @@ internal suspend fun captureSleepEpochs(
     state: suspend () -> SleepV2State,
     samples: (String) -> kotlinx.coroutines.flow.Flow<SensorSample>,
     append: suspend (HealthRecord) -> Boolean,
-    waitMs: suspend (Long) -> Unit = { delay(it) }
+    waitMs: suspend (Long) -> Unit = { delay(it) },
+    beatTracker: String = HealthTrackers.HEART_BEAT_CONTINUOUS,
+    beatSource: SensorSource = SensorSource.WEAR,
+    onBeatFlush: (suspend () -> Unit)? = null,
 ) {
     if (state() != SleepV2State.ACTIVE) return
     var committedEnd = grid.session
@@ -135,23 +150,52 @@ internal suspend fun captureSleepEpochs(
     }
     try {
         coroutineScope {
-            val jobs = listOf(HealthTrackers.ACCELEROMETER_CONTINUOUS, HealthTrackers.HEART_BEAT_CONTINUOUS).map { tracker ->
-                launch {
-                    samples(tracker).collect { sample -> grid.add(sample, now()) }
-                    throw HealthClientException(HealthFailure.SENSOR_UNAVAILABLE, "Sleep sensor stopped")
+            val jobs = mutableListOf<Job>()
+            jobs.add(launch {
+                samples(HealthTrackers.ACCELEROMETER_CONTINUOUS).collect { sample -> grid.add(sample, now()) }
+                throw HealthClientException(HealthFailure.SENSOR_UNAVAILABLE, "Sleep sensor stopped")
+            })
+            jobs.add(launch {
+                val sequencer = if (beatSource == SensorSource.SAMSUNG) SamsungBeatSequencer() else null
+                samples(beatTracker).collect { sample ->
+                    val current = now()
+                    if (sequencer != null) {
+                        for ((beatTime, ibi) in sequencer.process(sample)) {
+                            grid.addBeat(beatTime, ibi, current)
+                        }
+                    } else {
+                        grid.add(sample, current)
+                    }
                 }
+                throw HealthClientException(HealthFailure.SENSOR_UNAVAILABLE, "Sleep sensor stopped")
+            })
+            val flushIntervalMs = if (beatSource == SensorSource.SAMSUNG) 12_000L else 25_000L
+            val graceMs = if (beatSource == SensorSource.SAMSUNG) 35_000L else 2_000L
+            if (onBeatFlush != null) {
+                jobs.add(launch {
+                    while (true) {
+                        waitMs(flushIntervalMs)
+                        onBeatFlush()
+                    }
+                })
             }
             try {
                 while (grid.next < grid.end && !interrupted) {
                     // Permission/power/consent checks run even if neither sensor emits.
-                    val wait = (grid.next + EPOCH_MS + 2_000 - now()).coerceIn(0, 5_000)
+                    val wait = (grid.next + EPOCH_MS + graceMs - now()).coerceIn(0, 5_000)
                     if (wait > 0) waitMs(wait)
                     currentCoroutineContext().ensureActive()
                     when (state()) {
                         SleepV2State.INTERRUPTED -> { interrupted = true; break }
-                        SleepV2State.NATURAL_END -> break
-                        SleepV2State.ACTIVE -> writeThrough(now() - 2_000)
+                        SleepV2State.NATURAL_END -> {
+                            if (onBeatFlush != null) withTimeoutOrNull(2_000) { onBeatFlush() }
+                            break
+                        }
+                        SleepV2State.ACTIVE -> writeThrough(now() - graceMs)
                     }
+                }
+                if (!interrupted && grid.next >= grid.end && onBeatFlush != null) {
+                    withTimeoutOrNull(2_000) { onBeatFlush() }
                 }
             } finally { jobs.forEach { it.cancel() } }
         }
@@ -180,7 +224,7 @@ internal suspend fun captureSleepEpochs(
     }
 }
 
-/** Public SensorManager only. Existing standard sleep/Samsung routes are separate. */
+/** Public accelerometer + public beat sensor when present, or authorized Samsung HR IBIs on Watch7. */
 internal class SleepV2Capture(
     private val context: Context,
     private val store: HealthRecordStore,
@@ -189,7 +233,11 @@ internal class SleepV2Capture(
     private val stopRequested: () -> Boolean = { false },
 ) {
     suspend fun run() {
-        if (!config.enabled || !config.overnight || !config.sleepV2 || !client.supportsSleepV2()) return
+        if (!config.enabled || !config.overnight || !config.sleepV2) return
+        val beatRoute = client.sleepV2BeatRoute() ?: return
+        val samsungCaps = if (beatRoute.second == SensorSource.SAMSUNG) {
+            client.capabilities().also { if (beatRoute.first !in it.samsung) return }
+        } else null
         val created = System.currentTimeMillis()
         val elapsedNs = SystemClock.elapsedRealtimeNanos()
         val session = (created / EPOCH_MS + 1) * EPOCH_MS
@@ -201,7 +249,7 @@ internal class SleepV2Capture(
             val now = System.currentTimeMillis()
             if (stopRequested() || HealthBackground.manual.value || client.policyBlocked() || powerPaused(context) ||
                 kotlin.math.abs(clock() - now) > 2_000 ||
-                !HealthPermissions.backgroundAllowedFor(context, HealthTrackers.HEART_BEAT_CONTINUOUS, SensorSource.WEAR) ||
+                !HealthPermissions.backgroundAllowedFor(context, beatRoute.first, beatRoute.second) ||
                 (config.scheduleStartHour == null && !HealthBackground.activityGranted(context)) ||
                 store.settings() != config || store.paused(now)) return SleepV2State.INTERRUPTED
             return when {
@@ -213,10 +261,35 @@ internal class SleepV2Capture(
         if (state() != SleepV2State.ACTIVE) return
         val power = context.getSystemService(PowerManager::class.java)
         val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Loxis:SleepV2")
+        val flush: (suspend () -> Unit)? = if (beatRoute.second == SensorSource.SAMSUNG) {
+            {
+                try { client.flush(beatRoute.first) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { }
+            }
+        } else null
         try {
             lock.acquire(MAX_EPOCHS * EPOCH_MS + 60_000)
-            captureSleepEpochs(SleepEpochGrid(session), ::clock, ::state, { tracker -> client.sleepV2Samples(tracker, ::wallAt) },
-                { record -> store.append(record, config) })
+            captureSleepEpochs(
+                grid = SleepEpochGrid(session),
+                now = ::clock,
+                state = ::state,
+                samples = { tracker ->
+                    if (tracker == HealthTrackers.ACCELEROMETER_CONTINUOUS || samsungCaps == null) {
+                        client.sleepV2Samples(tracker, ::wallAt)
+                    } else {
+                        kotlinx.coroutines.flow.flow {
+                            client.batchesResolved(samsungCaps, tracker).collect { batch ->
+                                for (sample in batch.samples) emit(sample)
+                            }
+                        }
+                    }
+                },
+                append = { record -> store.append(record, config) },
+                beatTracker = beatRoute.first,
+                beatSource = beatRoute.second,
+                onBeatFlush = flush,
+            )
         } finally { if (lock.isHeld) lock.release() }
     }
 }
