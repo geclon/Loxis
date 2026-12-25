@@ -4,12 +4,32 @@ import UIKit
 import Charts
 import Combine
 
-private enum HealthRoute: Hashable {
+enum HealthRoute: Hashable {
     case sleep
     case allHistory
     case bodyCompositionHistory
     case ecgLibrary
     case ecgPreview(id: String)
+}
+
+enum HealthAppleSyncPrefs {
+    static let autoExportKey = "loxis_health_apple_auto_export_v1"
+    static let lastExportKey = "loxis_health_apple_last_export_v1"
+}
+
+extension View {
+    @ViewBuilder
+    func softTopScrollEdge() -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, *) {
+            self.scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
 }
 
 @MainActor
@@ -35,6 +55,7 @@ struct HealthDashboardView: View {
     @State private var failure: String?
     @State private var readInProgress = false
     @State private var needsRead = false
+    @State private var lastAutoExportRevision: UUID?
     private let sync = HealthPhoneSync.shared
 
     private var columns: [GridItem] {
@@ -55,7 +76,8 @@ struct HealthDashboardView: View {
             }
             .padding(.horizontal).padding(.vertical, 12)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .softTopScrollEdge()
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Button { Task { await pull(manual: true) } } label: {
@@ -114,20 +136,22 @@ struct HealthDashboardView: View {
         }
         .animation(reduceMotion ? .default : .spring(response: 0.35, dampingFraction: 0.85), value: status)
         .refreshable { await pull(manual: true) }
-        .task { await refresh(); await pull(manual: false) }
+        .task(id: scenePhase) {
+            if scenePhase == .active {
+                await refresh()
+                await pull(manual: false)
+            }
+        }
         .onAppear {
             if scenePhase == .active, dashboard == nil, !readInProgress {
                 Task { await refresh() }
             }
         }
-        .onChange(of: scenePhase) { phase in
-            if phase == .active { Task { await refresh(); await pull(manual: false) } }
-        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             Task { await refresh(); await pull(manual: false) }
         }
         .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.didChange)) { _ in
-            if let loadedAuthorization, loadedAuthorization != sync.dashboardAuthorization { clearSnapshot() }
+            if !sync.isEnabled { clearSnapshot() }
         }
         .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.didChange)
             .debounce(for: .milliseconds(200), scheduler: RunLoop.main)) { _ in
@@ -292,6 +316,8 @@ struct HealthDashboardView: View {
             records: measurements,
             canMeasure: enabled,
             sending: sending,
+            latestNight: dashboard?.latestNight,
+            readiness: dashboard?.readiness,
             onMeasure: { kind in
                 sendMeasurement(HealthMetric(kind))
             },
@@ -413,7 +439,7 @@ struct HealthDashboardView: View {
         updateLink()
         guard scenePhase == .active, !Task.isCancelled else { return }
         let authorization = sync.dashboardAuthorization
-        if let loadedAuthorization, authorization != loadedAuthorization { clearSnapshot() }
+        if !sync.isEnabled { clearSnapshot() }
         let now = Date(), calendar = Calendar.current
         let day = calendar.startOfDay(for: now)
         // Connection-status notifications need a light link update, not another disk read and inference.
@@ -440,12 +466,32 @@ struct HealthDashboardView: View {
             let staleRevision = loaded.4 != sync.dashboardContentRevision
             records = loaded.0; measurements = loaded.1; dashboard = loaded.2; stageCache = loaded.3
             loadedAuthorization = authorization; loadedContentRevision = loaded.4; loadedDay = day
+            maybeAutoExportToAppleHealth(records: loaded.1, revision: loaded.4)
             if staleRevision { needsRead = true }
         } catch {
             guard !Task.isCancelled, scenePhase == .active, generation == snapshotGeneration,
                   authorization == sync.dashboardAuthorization else { return }
             clearSnapshot()
             failure = "Health storage is unavailable. Unlock your phone and try again."
+        }
+    }
+
+    private func maybeAutoExportToAppleHealth(records: [HealthRecord], revision: UUID) {
+        guard UserDefaults.standard.bool(forKey: HealthAppleSyncPrefs.autoExportKey),
+              !records.isEmpty,
+              revision != lastAutoExportRevision else { return }
+        lastAutoExportRevision = revision
+        let snapshot = records
+        Task {
+            do {
+                let health = HealthKitManager()
+                let result = try await health.export(records: snapshot, sleepWindows: [], includeSleepStages: false)
+                if result.submitted > 0 {
+                    UserDefaults.standard.set(Date(), forKey: HealthAppleSyncPrefs.lastExportKey)
+                }
+            } catch {
+                // Silent background export; user can manually retry in Settings.
+            }
         }
     }
 
@@ -621,6 +667,8 @@ private struct HealthSharingSettings: View {
     @State private var sleepFeaturesEnabled = false
     @State private var includeSleepStages = false
     @State private var confirmSleepExport = false
+    @AppStorage(HealthAppleSyncPrefs.autoExportKey) private var autoExportEnabled = false
+    @State private var lastAppleExport: Date? = UserDefaults.standard.object(forKey: HealthAppleSyncPrefs.lastExportKey) as? Date
     @State private var candidatePeerID: String?
     @State private var busy = false
     @State private var message: String?
@@ -926,9 +974,26 @@ private struct HealthSharingSettings: View {
     }
 
     private var appleHealthSection: some View {
-        Section {
+        let hasStandardSleep = dashboard?.nights.contains { !$0.hasV2Capture && $0.stageWindows.contains { $0.stage != .unknown } } ?? false
+        return Section {
+            Toggle("Auto-sync to Apple Health", isOn: Binding(
+                get: { autoExportEnabled },
+                set: { enabled in
+                    autoExportEnabled = enabled
+                    if enabled {
+                        enableAutoExport()
+                    }
+                }
+            ))
+            .disabled(busy)
+            if let lastAppleExport {
+                LabeledContent("Last synced") {
+                    Text(lastAppleExport.formatted(date: .abbreviated, time: .shortened))
+                        .foregroundStyle(.secondary)
+                }
+            }
             Toggle("Include standard sleep stage estimates", isOn: $includeSleepStages)
-                .disabled(!(dashboard?.nights.contains { !$0.hasV2Capture && $0.stageWindows.contains { $0.stage != .unknown } } ?? false))
+                .disabled(!hasStandardSleep)
             Button("Export to Apple Health") {
                 if includeSleepStages { confirmSleepExport = true } else { export() }
             }
@@ -939,7 +1004,7 @@ private struct HealthSharingSettings: View {
         } header: {
             Text("Apple Health")
         } footer: {
-            Text("Export is manual. SleepStageNet V2 estimates, beat intervals and readiness stay in Loxis and are never exported to Apple Health.")
+            Text("Auto-sync quietly exports eligible vitals whenever new watch data arrives (never duplicated). Standard sleep stage export stays disabled on SleepStageNet V2 nights; V2 estimates, beat intervals, and readiness stay in Loxis.")
         }
     }
 
@@ -997,6 +1062,29 @@ private struct HealthSharingSettings: View {
         }
     }
 
+    private func enableAutoExport() {
+        let snapshot = records
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let health = HealthKitManager()
+                try await health.requestExportAuthorization(for: snapshot, sleepWindows: [], includeSleepStages: false)
+                guard !snapshot.isEmpty else {
+                    message = "Auto-sync enabled. New watch data will export to Apple Health automatically."
+                    return
+                }
+                let result = try await health.export(records: snapshot, sleepWindows: [], includeSleepStages: false)
+                let now = Date()
+                UserDefaults.standard.set(now, forKey: HealthAppleSyncPrefs.lastExportKey)
+                lastAppleExport = now
+                message = "Auto-sync enabled · \(result.submitted) submitted to Apple Health; \(result.skipped) skipped."
+            } catch {
+                message = "Check Apple Health permissions to finish enabling auto-sync."
+            }
+        }
+    }
+
     private func export() {
         let snapshot = records
         let sleepConsent = includeSleepStages
@@ -1008,6 +1096,9 @@ private struct HealthSharingSettings: View {
                 let health = HealthKitManager()
                 try await health.requestExportAuthorization(for: snapshot, sleepWindows: stages, includeSleepStages: sleepConsent)
                 let result = try await health.export(records: snapshot, sleepWindows: stages, includeSleepStages: sleepConsent)
+                let now = Date()
+                UserDefaults.standard.set(now, forKey: HealthAppleSyncPrefs.lastExportKey)
+                lastAppleExport = now
                 message = "\(result.submitted) submitted to Apple Health; \(result.skipped) skipped. Previously exported records are not duplicated."
             } catch {
                 message = "Apple Health export was not completed. Check Health permissions and whether this signed app has HealthKit access."

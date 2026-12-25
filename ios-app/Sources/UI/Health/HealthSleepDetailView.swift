@@ -68,7 +68,8 @@ struct HealthSleepDetailView: View {
             .padding(.top, 8)
             .padding(.bottom, 24)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .softTopScrollEdge()
         .navigationTitle("Sleep")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showDetails) {

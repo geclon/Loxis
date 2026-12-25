@@ -180,7 +180,8 @@ struct HealthECGPreviewView: View {
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .softTopScrollEdge()
         .navigationTitle("ECG Recording")
         .navigationBarTitleDisplayMode(.inline)
         .privacySensitive()
