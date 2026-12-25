@@ -666,7 +666,13 @@ struct HealthVitalsGridView: View {
         let snapshot = HealthVitalSnapshot.snapshot(for: kind, in: records)
         return Group {
             if kind == "sleep" {
-                sleepTileBody(isWide: isWide, tint: tint, editing: editing)
+                SleepVitalTileView(
+                    latestNight: latestNight,
+                    readiness: readiness,
+                    isWide: isWide,
+                    tint: tint,
+                    editing: editing
+                )
             } else if isWide {
                 wideTileBody(kind: kind, title: title, icon: icon, tint: tint, snapshot: snapshot, editing: editing)
             } else {
@@ -718,91 +724,6 @@ struct HealthVitalsGridView: View {
         .frame(minHeight: 112, alignment: .topLeading)
     }
 
-    @ViewBuilder
-    private func sleepTileBody(isWide: Bool, tint: Color, editing: Bool) -> some View {
-        let night = latestNight
-        let durationText: String = {
-            guard let mins = night?.coverageMinutes, mins > 0 else { return "—" }
-            let total = Int(mins.rounded())
-            let h = total / 60
-            let m = total % 60
-            if h > 0 && m > 0 { return "\(h)h \(m)m" }
-            return h > 0 ? "\(h)h" : "\(m)m"
-        }()
-        let rangeText: String? = {
-            guard let night, let start = night.stageWindows.first?.start ?? night.windows.first?.start else { return nil }
-            return "\(start.formatted(date: .omitted, time: .shortened))–\(night.end.formatted(date: .omitted, time: .shortened))"
-        }()
-        let badgeText: String? = {
-            if let readiness { return "Score \(readiness)" }
-            if let eff = night?.sleepEfficiencyPercent { return "\(Int(eff.rounded()))% asleep" }
-            return rangeText
-        }()
-
-        if isWide {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    ZStack {
-                        Circle().fill(tint.opacity(0.12))
-                        Image(systemName: "moon.stars.fill").font(.subheadline.weight(.semibold)).foregroundStyle(tint)
-                    }
-                    .frame(width: 28, height: 28)
-                    Text("Sleep").font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Spacer()
-                    if !editing {
-                        Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
-                    }
-                }
-                HStack(alignment: .center, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(durationText).font(.title2.bold()).monospacedDigit()
-                        if let badgeText {
-                            Text(badgeText)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(tint)
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(tint.opacity(0.12), in: Capsule())
-                        }
-                    }
-                    Spacer(minLength: 8)
-                    VStack(alignment: .trailing, spacing: 6) {
-                        if let night, !night.stageWindows.isEmpty {
-                            SleepMiniStageBar(windows: night.stageWindows)
-                                .frame(width: 132, height: 12)
-                        }
-                        if let rangeText {
-                            Text(rangeText)
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-            .frame(minHeight: 92, alignment: .topLeading)
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .top) {
-                    ZStack {
-                        Circle().fill(tint.opacity(0.12))
-                        Image(systemName: "moon.stars.fill").font(.subheadline.weight(.semibold)).foregroundStyle(tint)
-                    }
-                    .frame(width: 30, height: 30)
-                    Spacer()
-                    if !editing {
-                        Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
-                    }
-                }
-                Text("Sleep").font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(durationText).font(.title2.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
-                if let badgeText {
-                    Text(badgeText).font(.caption).foregroundStyle(tint).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .frame(minHeight: 112, alignment: .topLeading)
-        }
-    }
-
     private func wideTileBody(kind: String, title: String, icon: String, tint: Color, snapshot: HealthVitalSnapshot, editing: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -826,143 +747,33 @@ struct HealthVitalsGridView: View {
     private func wideTileDetail(kind: String, tint: Color, snapshot: HealthVitalSnapshot) -> some View {
         switch kind {
         case "steps":
-            let goal = 6_000.0
-            let total = HealthVitalCatalog.todayTotal(for: "steps", in: records)?.value ?? 0
-            let progress = min(max(total / goal, 0), 1)
-            let dist = HealthVitalCatalog.todayTotal(for: "distance", in: records)?.value
-            let cal = HealthVitalCatalog.caloriesIncludeBmr(in: records)
-                ? HealthVitalCatalog.todayTotal(for: "calories", in: records)?.value : nil
-            HStack(spacing: 14) {
-                ZStack {
-                    Circle().stroke(tint.opacity(0.16), lineWidth: 5)
-                    Circle().trim(from: 0, to: CGFloat(progress))
-                        .stroke(tint, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    Text("\(Int((progress * 100).rounded()))%")
-                        .font(.caption2.weight(.bold)).monospacedDigit()
-                }
-                .frame(width: 50, height: 50)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(snapshot.valueText).font(.title2.bold()).monospacedDigit()
-                        Text("of \(Int(goal).formatted())").font(.caption).foregroundStyle(.secondary)
-                    }
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(tint.opacity(0.15))
-                            Capsule().fill(tint).frame(width: max(4, geo.size.width * CGFloat(progress)))
-                        }
-                    }
-                    .frame(height: 6)
-                    if dist != nil || cal != nil {
-                        HStack(spacing: 8) {
-                            if let dist {
-                                let label = dist >= 1000 ? String(format: "%.1f km", dist / 1000) : "\(Int(dist)) m"
-                                wideMiniChip(label, tint: tint)
-                            }
-                            if let cal {
-                                wideMiniChip("\(Int(cal.rounded())) kcal", tint: tint)
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            StepsWideTileDetail(records: records, tint: tint, valueText: snapshot.valueText)
         case "heartRate":
-            let series = numericSeries(for: "heartRate", key: "bpm", limit: 16)
-            let todayHR = todayNumericValues(for: "heartRate", key: "bpm")
-            HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(snapshot.valueText).font(.title.bold()).monospacedDigit()
-                    if let lo = todayHR.min(), let hi = todayHR.max() {
-                        Text("Today \(Int(lo.rounded()))–\(Int(hi.rounded())) bpm")
-                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                    }
-                }
-                Spacer(minLength: 8)
-                if series.count >= 3 {
-                    VitalMiniSparkline(values: series, tint: tint, unit: "bpm")
-                        .frame(width: 126, height: 48)
-                } else {
-                    wideStatusPill(todayHR.isEmpty ? "Latest" : "Today", tint: tint)
-                }
-            }
+            HeartRateWideTileDetail(
+                valueText: snapshot.valueText,
+                series: numericSeries(for: "heartRate", key: "bpm", limit: 16),
+                todayValues: todayNumericValues(for: "heartRate", key: "bpm"),
+                tint: tint
+            )
         case "bia":
-            let latest = HealthVitalCatalog.latestRecord(for: "bia", in: records)
-            HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(snapshot.valueText).font(.title.bold()).monospacedDigit()
-                    Text("Body fat").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 6)
-                if let latest {
-                    HStack(spacing: 6) {
-                        if let muscle = latest.values["skeletalMuscleMassKg"] {
-                            wideMiniChip("\(HealthVitalFormat.joined(muscle, "kg"))", label: "Muscle", tint: tint)
-                        }
-                        if let water = latest.values["totalBodyWaterLiters"] {
-                            wideMiniChip("\(HealthVitalFormat.joined(water, "L"))", label: "Water", tint: tint)
-                        }
-                        if let bmr = latest.values["bmrKcal"] {
-                            wideMiniChip("\(Int(bmr.rounded()))", label: "BMR", tint: tint)
-                        }
-                    }
-                }
-            }
+            BiaWideTileDetail(
+                valueText: snapshot.valueText,
+                latest: HealthVitalCatalog.latestRecord(for: "bia", in: records),
+                tint: tint
+            )
         case "ecg":
-            HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(snapshot.valueText).font(.title2.bold()).monospacedDigit()
-                    if let bpm = snapshot.secondaryText {
-                        wideMiniChip(bpm, tint: tint)
-                    } else {
-                        Text("Open for strip & PDF").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: 8)
-                VitalECGMotif(tint: tint)
-                    .frame(width: 128, height: 36)
-            }
+            EcgWideTileDetail(snapshot: snapshot, tint: tint)
         default:
-            let series = trendSeries(for: kind)
-            HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(snapshot.valueText).font(.title2.bold()).monospacedDigit()
-                        if let unitText = snapshot.unitText {
-                            Text(unitText).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    if let secondary = snapshot.secondaryText {
-                        Text(secondary).font(.caption).foregroundStyle(tint).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 8)
-                if series.count >= 3 {
-                    VitalMiniSparkline(values: series, tint: tint, unit: sparklineUnit(for: kind))
-                        .frame(width: 120, height: 46)
-                } else if kind == "spo2", let pct = HealthVitalCatalog.latestRecord(for: "spo2", in: records)?.values["percent"] {
-                    VitalSpo2RangeBar(percent: pct, tint: tint)
-                        .frame(width: 128)
-                } else if HealthVitalCatalog.measurableKinds.contains(kind), canMeasure {
-                    Label("Measure", systemImage: "waveform")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(tint)
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(tint.opacity(0.12), in: Capsule())
-                } else {
-                    wideStatusPill(snapshot.date == nil ? "No data" : "Latest", tint: tint)
-                }
-            }
+            GenericWideTileDetail(
+                kind: kind,
+                snapshot: snapshot,
+                series: trendSeries(for: kind),
+                spo2Percent: kind == "spo2" ? HealthVitalCatalog.latestRecord(for: "spo2", in: records)?.values["percent"] : nil,
+                canMeasure: HealthVitalCatalog.measurableKinds.contains(kind) && canMeasure,
+                unit: sparklineUnit(for: kind),
+                tint: tint
+            )
         }
-    }
-
-    private func wideStatusPill(_ text: String, tint: Color) -> some View {
-        Text(text)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(tint.opacity(0.12), in: Capsule())
     }
 
     private func sparklineUnit(for kind: String) -> String {
@@ -975,17 +786,6 @@ struct HealthVitalsGridView: View {
         case "sweatLoss": return "mL"
         default: return ""
         }
-    }
-
-    private func wideMiniChip(_ value: String, label: String? = nil, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            if let label {
-                Text(label).font(.caption2).foregroundStyle(.secondary)
-            }
-            Text(value).font(.caption.weight(.semibold)).monospacedDigit().foregroundStyle(tint)
-        }
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func numericSeries(for kind: String, key: String, limit: Int = 16) -> [Double] {
@@ -1441,6 +1241,310 @@ struct HealthVitalDetailSheet: View {
     }
 }
 
+// MARK: - Extracted tile subviews (keeps swiftc type-checking fast)
+
+private struct VitalMiniChip: View {
+    let value: String
+    var label: String? = nil
+    let tint: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            if let label {
+                Text(label).font(.caption2).foregroundStyle(.secondary)
+            }
+            Text(value).font(.caption.weight(.semibold)).monospacedDigit().foregroundStyle(tint)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+private struct VitalStatusPill: View {
+    let text: String
+    let tint: Color
+
+    var body: some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(tint.opacity(0.12), in: Capsule())
+    }
+}
+
+private struct SleepVitalTileView: View {
+    let latestNight: HealthNightSummary?
+    let readiness: Int?
+    let isWide: Bool
+    let tint: Color
+    let editing: Bool
+
+    private var durationText: String {
+        guard let mins = latestNight?.coverageMinutes, mins > 0 else { return "—" }
+        let total = Int(mins.rounded())
+        let h = total / 60
+        let m = total % 60
+        if h > 0 && m > 0 { return "\(h)h \(m)m" }
+        return h > 0 ? "\(h)h" : "\(m)m"
+    }
+
+    private var rangeText: String? {
+        guard let night = latestNight,
+              let start = night.stageWindows.first?.start ?? night.windows.first?.start else { return nil }
+        let s = start.formatted(date: .omitted, time: .shortened)
+        let e = night.end.formatted(date: .omitted, time: .shortened)
+        return "\(s)–\(e)"
+    }
+
+    private var badgeText: String? {
+        if let readiness { return "Score \(readiness)" }
+        if let eff = latestNight?.sleepEfficiencyPercent { return "\(Int(eff.rounded()))% asleep" }
+        return rangeText
+    }
+
+    var body: some View {
+        if isWide { wideBody } else { compactBody }
+    }
+
+    private var wideBody: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                ZStack {
+                    Circle().fill(tint.opacity(0.12))
+                    Image(systemName: "moon.stars.fill").font(.subheadline.weight(.semibold)).foregroundStyle(tint)
+                }
+                .frame(width: 28, height: 28)
+                Text("Sleep").font(.subheadline.weight(.semibold)).lineLimit(1)
+                Spacer()
+                if !editing {
+                    Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
+                }
+            }
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(durationText).font(.title2.bold()).monospacedDigit()
+                    if let badgeText {
+                        Text(badgeText)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(tint)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(tint.opacity(0.12), in: Capsule())
+                    }
+                }
+                Spacer(minLength: 8)
+                VStack(alignment: .trailing, spacing: 6) {
+                    if let night = latestNight, !night.stageWindows.isEmpty {
+                        SleepMiniStageBar(windows: night.stageWindows)
+                            .frame(width: 132, height: 12)
+                    }
+                    if let rangeText {
+                        Text(rangeText)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .frame(minHeight: 92, alignment: .topLeading)
+    }
+
+    private var compactBody: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top) {
+                ZStack {
+                    Circle().fill(tint.opacity(0.12))
+                    Image(systemName: "moon.stars.fill").font(.subheadline.weight(.semibold)).foregroundStyle(tint)
+                }
+                .frame(width: 30, height: 30)
+                Spacer()
+                if !editing {
+                    Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
+                }
+            }
+            Text("Sleep").font(.subheadline.weight(.semibold)).lineLimit(1)
+            Text(durationText).font(.title2.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+            if let badgeText {
+                Text(badgeText).font(.caption).foregroundStyle(tint).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 112, alignment: .topLeading)
+    }
+}
+
+private struct StepsWideTileDetail: View {
+    let records: [HealthRecord]
+    let tint: Color
+    let valueText: String
+
+    private let goal: Double = 6_000.0
+
+    var body: some View {
+        let total = HealthVitalCatalog.todayTotal(for: "steps", in: records)?.value ?? 0
+        let progress = min(max(total / goal, 0), 1)
+        let pct = Int((progress * 100).rounded())
+        let dist = HealthVitalCatalog.todayTotal(for: "distance", in: records)?.value
+        let cal: Double? = HealthVitalCatalog.caloriesIncludeBmr(in: records)
+            ? HealthVitalCatalog.todayTotal(for: "calories", in: records)?.value : nil
+        HStack(spacing: 14) {
+            ZStack {
+                Circle().stroke(tint.opacity(0.16), lineWidth: 5)
+                Circle().trim(from: 0, to: CGFloat(progress))
+                    .stroke(tint, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text("\(pct)%")
+                    .font(.caption2.weight(.bold)).monospacedDigit()
+            }
+            .frame(width: 50, height: 50)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(valueText).font(.title2.bold()).monospacedDigit()
+                    Text("of \(Int(goal).formatted())").font(.caption).foregroundStyle(.secondary)
+                }
+                GeometryReader { geo in
+                    let barWidth = max(4, geo.size.width * CGFloat(progress))
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(tint.opacity(0.15))
+                        Capsule().fill(tint).frame(width: barWidth)
+                    }
+                }
+                .frame(height: 6)
+                if dist != nil || cal != nil {
+                    HStack(spacing: 8) {
+                        if let dist {
+                            let distText = dist >= 1000 ? String(format: "%.1f km", dist / 1000) : "\(Int(dist)) m"
+                            VitalMiniChip(value: distText, tint: tint)
+                        }
+                        if let cal {
+                            VitalMiniChip(value: "\(Int(cal.rounded())) kcal", tint: tint)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct HeartRateWideTileDetail: View {
+    let valueText: String
+    let series: [Double]
+    let todayValues: [Double]
+    let tint: Color
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(valueText).font(.title.bold()).monospacedDigit()
+                if let lo = todayValues.min(), let hi = todayValues.max() {
+                    Text("Today \(Int(lo.rounded()))–\(Int(hi.rounded())) bpm")
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+            Spacer(minLength: 8)
+            if series.count >= 3 {
+                VitalMiniSparkline(values: series, tint: tint, unit: "bpm")
+                    .frame(width: 126, height: 48)
+            } else {
+                VitalStatusPill(text: todayValues.isEmpty ? "Latest" : "Today", tint: tint)
+            }
+        }
+    }
+}
+
+private struct BiaWideTileDetail: View {
+    let valueText: String
+    let latest: HealthRecord?
+    let tint: Color
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(valueText).font(.title.bold()).monospacedDigit()
+                Text("Body fat").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 6)
+            if let latest {
+                HStack(spacing: 6) {
+                    if let muscle = latest.values["skeletalMuscleMassKg"] {
+                        VitalMiniChip(value: HealthVitalFormat.joined(muscle, "kg"), label: "Muscle", tint: tint)
+                    }
+                    if let water = latest.values["totalBodyWaterLiters"] {
+                        VitalMiniChip(value: HealthVitalFormat.joined(water, "L"), label: "Water", tint: tint)
+                    }
+                    if let bmr = latest.values["bmrKcal"] {
+                        VitalMiniChip(value: "\(Int(bmr.rounded()))", label: "BMR", tint: tint)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct EcgWideTileDetail: View {
+    let snapshot: HealthVitalSnapshot
+    let tint: Color
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(snapshot.valueText).font(.title2.bold()).monospacedDigit()
+                if let bpm = snapshot.secondaryText {
+                    VitalMiniChip(value: bpm, tint: tint)
+                } else {
+                    Text("Open for strip & PDF").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            VitalECGMotif(tint: tint)
+                .frame(width: 128, height: 36)
+        }
+    }
+}
+
+private struct GenericWideTileDetail: View {
+    let kind: String
+    let snapshot: HealthVitalSnapshot
+    let series: [Double]
+    let spo2Percent: Double?
+    let canMeasure: Bool
+    let unit: String
+    let tint: Color
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(snapshot.valueText).font(.title2.bold()).monospacedDigit()
+                    if let unitText = snapshot.unitText {
+                        Text(unitText).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if let secondary = snapshot.secondaryText {
+                    Text(secondary).font(.caption).foregroundStyle(tint).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            if series.count >= 3 {
+                VitalMiniSparkline(values: series, tint: tint, unit: unit)
+                    .frame(width: 120, height: 46)
+            } else if let spo2Percent {
+                VitalSpo2RangeBar(percent: spo2Percent, tint: tint)
+                    .frame(width: 128)
+            } else if canMeasure {
+                Label("Measure", systemImage: "waveform")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(tint.opacity(0.12), in: Capsule())
+            } else {
+                VitalStatusPill(text: snapshot.date == nil ? "No data" : "Latest", tint: tint)
+            }
+        }
+    }
+}
+
 // MARK: - Resize handle, sparkline, SpO2 bar, sleep bar & ECG motif
 
 private struct ResizeCornerArc: View {
@@ -1505,12 +1609,16 @@ private struct SleepMiniStageBar: View {
         let core = duration(.light)
         let awake = duration(.awake)
         let total = max(1, deep + rem + core + awake)
+        let deepRatio: CGFloat = CGFloat(deep / total)
+        let coreRatio: CGFloat = CGFloat(core / total)
+        let remRatio: CGFloat = CGFloat(rem / total)
+        let awakeRatio: CGFloat = CGFloat(awake / total)
         GeometryReader { geo in
             HStack(spacing: 2) {
-                if deep > 0 { segment(Color(red: 0.34, green: 0.25, blue: 0.85), width: geo.size.width * CGFloat(deep / total)) }
-                if core > 0 { segment(Color(red: 0.22, green: 0.52, blue: 1.0), width: geo.size.width * CGFloat(core / total)) }
-                if rem > 0 { segment(Color(red: 0.35, green: 0.78, blue: 0.98), width: geo.size.width * CGFloat(rem / total)) }
-                if awake > 0 { segment(Color(red: 1.0, green: 0.42, blue: 0.35), width: geo.size.width * CGFloat(awake / total)) }
+                if deep > 0 { segment(Color(red: 0.34, green: 0.25, blue: 0.85), width: geo.size.width * deepRatio) }
+                if core > 0 { segment(Color(red: 0.22, green: 0.52, blue: 1.0), width: geo.size.width * coreRatio) }
+                if rem > 0 { segment(Color(red: 0.35, green: 0.78, blue: 0.98), width: geo.size.width * remRatio) }
+                if awake > 0 { segment(Color(red: 1.0, green: 0.42, blue: 0.35), width: geo.size.width * awakeRatio) }
             }
             .clipShape(Capsule())
         }
@@ -1546,8 +1654,9 @@ private struct VitalMiniSparkline: View {
                 let step = w / CGFloat(values.count - 1)
                 var line = Path()
                 for (idx, val) in values.enumerated() {
-                    let x = pad + CGFloat(idx) * step
-                    let y = pad + h * (1 - CGFloat((val - lo) / span))
+                    let norm: CGFloat = CGFloat((val - lo) / span)
+                    let x: CGFloat = pad + CGFloat(idx) * step
+                    let y: CGFloat = pad + h * (1 - norm)
                     if idx == 0 { line.move(to: CGPoint(x: x, y: y)) }
                     else { line.addLine(to: CGPoint(x: x, y: y)) }
                 }
