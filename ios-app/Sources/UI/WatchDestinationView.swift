@@ -85,6 +85,7 @@ struct WatchDestinationView: View {
                 if target.action == .extract, connected { archiveSection }
             }
             .disabled(target.action != .trash && (loading || submitting || finished))
+            .softTopScrollEdge()
             .safeAreaInset(edge: .bottom) { footer }
             .navigationTitle(target.action.title)
             .navigationBarTitleDisplayMode(.inline)

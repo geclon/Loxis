@@ -63,6 +63,7 @@ struct WatchDriveAppsView: View {
                 }
             }
         }
+        .softTopScrollEdge()
         .navigationTitle(LoxisL10n.tr("driveapps.title"))
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query)
@@ -199,6 +200,7 @@ private struct DriveAppDetail: View {
                 }
             }
         }
+        .softTopScrollEdge()
         .navigationTitle(app.name)
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(action, isPresented: $confirming, titleVisibility: .visible) {

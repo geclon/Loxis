@@ -57,6 +57,7 @@ struct WatchDriveCreateView: View {
                 if let error { Text(error).foregroundStyle(.red) }
             }
             .disabled(busy)
+            .softTopScrollEdge()
             .navigationTitle(LoxisL10n.tr("drive.new"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -131,6 +132,7 @@ struct WatchDrivePropertiesView: View {
                     LabeledContent(LoxisL10n.tr("drive.modified"), value: Date(timeIntervalSince1970: Double(modified) / 1000).formatted())
                 }
             }
+            .softTopScrollEdge()
             .navigationTitle(LoxisL10n.tr("drive.properties"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button(LoxisL10n.tr("common.done")) { dismiss() } }

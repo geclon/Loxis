@@ -648,6 +648,7 @@ private struct HealthHistory: View {
                 }
             }
         }
+        .softTopScrollEdge()
         .confirmHealthDeletion($pendingDeletion, onDelete: onDelete)
         .navigationTitle(kind.map { HealthMetric($0).title } ?? "All Measurements")
     }
@@ -754,6 +755,7 @@ private struct HealthSharingSettings: View {
                 appleHealthSection
                 advancedDataSection
             }
+            .softTopScrollEdge()
             .navigationTitle("Health Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }

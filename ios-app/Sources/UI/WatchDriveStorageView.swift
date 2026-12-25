@@ -82,6 +82,7 @@ struct WatchDriveStorageView: View {
                 group("ldrive.largest", report.largest)
             }
         }
+        .softTopScrollEdge()
         .listStyle(.insetGrouped)
         .disabled(busy || connection != bridge.watchConnectionID)
         .navigationTitle(LoxisL10n.tr("ldrive.storage"))
@@ -116,6 +117,7 @@ struct WatchDriveStorageView: View {
                         }
                     } header: { Text(LoxisL10n.tr("drive.selected", active.count)) }
                 }
+                .softTopScrollEdge()
                 .navigationTitle(LoxisL10n.tr("drive.toTrash"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

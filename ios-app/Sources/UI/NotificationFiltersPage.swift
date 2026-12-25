@@ -57,6 +57,7 @@ struct NotificationFiltersPage: View {
                 Text(LoxisL10n.tr("watch.filters.reverse"))
             }
         }
+        .softTopScrollEdge()
         .toolbar(.hidden, for: .tabBar)
         .task(id: scenePhase) {
             if scenePhase == .active { await notifications.refreshAuthorizationStatus() }
@@ -112,6 +113,7 @@ private struct PhoneToWatchFilters: View {
             statusSection
             filtersBody
         }
+        .softTopScrollEdge()
         .navigationTitle(LoxisL10n.tr("watch.filters.direction"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)

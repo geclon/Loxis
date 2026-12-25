@@ -661,6 +661,7 @@ private struct SleepOvernightDetailsSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .softTopScrollEdge()
             .navigationTitle("Sleep Details")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

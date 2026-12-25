@@ -144,6 +144,78 @@ enum HealthVitalCatalog {
         }
     }
 
+    /// A clustered walking/activity bout derived from consecutive `steps` interval records.
+    struct StepActivityPeriod: Identifiable, Equatable {
+        let startMs: Int64
+        let endMs: Int64
+        let steps: Int
+
+        var id: String { "\(startMs)-\(endMs)-\(steps)" }
+        var startDate: Date { Date(timeIntervalSince1970: Double(startMs) / 1000) }
+        var endDate: Date { Date(timeIntervalSince1970: Double(endMs) / 1000) }
+    }
+
+    /// Clusters consecutive `steps` interval records on the same local day into walking /
+    /// activity periods whenever the gap between `prev.endMs` and `next.startMs` is within
+    /// `gapSeconds` (default 5 min). Records with `steps <= 0` (such as `dailyTotal`-only
+    /// calibration snapshots) are skipped so they never double-count or create empty rows.
+    /// Results are sorted newest-first.
+    static func stepActivityPeriods(
+        in records: [HealthRecord],
+        gapSeconds: TimeInterval = 300,
+        calendar: Calendar = .current
+    ) -> [StepActivityPeriod] {
+        let gapMs = Int64(max(0, gapSeconds) * 1000)
+        var intervals: [(startMs: Int64, endMs: Int64, steps: Double)] = []
+        intervals.reserveCapacity(records.count)
+        for record in records where record.kind == "steps" {
+            guard let delta = record.values["steps"], delta.isFinite, delta > 0 else { continue }
+            // Pure calibration snapshots have no positive step delta; also guard against
+            // any zero-duration snapshot that mirrors dailyTotal verbatim.
+            if let daily = record.values["dailyTotal"], daily.isFinite, record.startMs == record.endMs, delta >= daily {
+                continue
+            }
+            let startMs = min(record.startMs, record.endMs)
+            let endMs = max(record.startMs, record.endMs)
+            intervals.append((startMs, endMs, delta))
+        }
+        guard !intervals.isEmpty else { return [] }
+        intervals.sort { lhs, rhs in
+            if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
+            return lhs.endMs < rhs.endMs
+        }
+
+        var merged: [(startMs: Int64, endMs: Int64, steps: Double)] = []
+        for entry in intervals {
+            if let last = merged.last {
+                let lastEndDate = Date(timeIntervalSince1970: Double(last.endMs) / 1000)
+                let entryStartDate = Date(timeIntervalSince1970: Double(entry.startMs) / 1000)
+                let sameDay = calendar.isDate(lastEndDate, inSameDayAs: entryStartDate)
+                let withinGap = entry.startMs - last.endMs <= gapMs
+                if sameDay && withinGap {
+                    merged[merged.count - 1] = (
+                        startMs: last.startMs,
+                        endMs: max(last.endMs, entry.endMs),
+                        steps: last.steps + entry.steps
+                    )
+                    continue
+                }
+            }
+            merged.append(entry)
+        }
+
+        return merged
+            .compactMap { item -> StepActivityPeriod? in
+                let rounded = Int(item.steps.rounded())
+                guard rounded > 0 else { return nil }
+                return StepActivityPeriod(startMs: item.startMs, endMs: item.endMs, steps: rounded)
+            }
+            .sorted { lhs, rhs in
+                if lhs.endMs != rhs.endMs { return lhs.endMs > rhs.endMs }
+                return lhs.startMs > rhs.startMs
+            }
+    }
+
     /// Most recent record of a kind by end time (then start time), regardless of input order.
     static func latestRecord(for kind: String, in records: [HealthRecord]) -> HealthRecord? {
         var best: HealthRecord?
@@ -454,11 +526,23 @@ private struct VitalTilePressStyle: ButtonStyle {
     }
 }
 
+private struct ActiveResizeState: Equatable {
+    let kind: String
+    let dx: CGFloat
+    let willToggle: Bool
+}
+
+private struct VitalGridRow: Identifiable {
+    let kinds: [String]
+    var id: String { kinds.joined(separator: "-") }
+}
+
 // MARK: - Latest vitals grid
 
 /// Customizable "Latest Vitals" grid: tap a tile for the detail sheet, long-press and
 /// drag to reorder (saved to UserDefaults immediately), or enter Customize mode to
-/// remove tiles and add any of the 14 supported metrics back.
+/// remove tiles, resize 1× ↔ 2× by dragging the bottom-right corner handle, and add
+/// any of the 14 supported metrics back.
 @MainActor
 struct HealthVitalsGridView: View {
     let records: [HealthRecord]
@@ -471,57 +555,70 @@ struct HealthVitalsGridView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Namespace private var gridNamespace
     @State private var order: [String] = HealthVitalCatalog.loadOrder()
     @State private var wideKinds: Set<String> = HealthVitalCatalog.loadWideKinds()
     @State private var isEditing = false
     @State private var jiggle = false
     @State private var showAddSheet = false
     @State private var selectedVital: HealthVitalSelection? = nil
+    @State private var activeResize: ActiveResizeState? = nil
 
+    private let resizeThreshold: CGFloat = 32
     private var motion: Animation? { reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.82) }
+    private var resizeSpring: Animation? { reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.78) }
 
-    private var packedRows: [[String]] {
+    private var packedRows: [VitalGridRow] {
         let singleColumn = typeSize.isAccessibilitySize
-        var rows: [[String]] = []
+        var rows: [VitalGridRow] = []
         var pending: [String] = []
         for kind in order {
             if singleColumn || wideKinds.contains(kind) {
-                if !pending.isEmpty { rows.append(pending); pending = [] }
-                rows.append([kind])
+                if !pending.isEmpty { rows.append(VitalGridRow(kinds: pending)); pending = [] }
+                rows.append(VitalGridRow(kinds: [kind]))
             } else {
                 pending.append(kind)
                 if pending.count == 2 {
-                    rows.append(pending)
+                    rows.append(VitalGridRow(kinds: pending))
                     pending = []
                 }
             }
         }
-        if !pending.isEmpty { rows.append(pending) }
+        if !pending.isEmpty { rows.append(VitalGridRow(kinds: pending)) }
         return rows
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
+            if isEditing {
+                Text("Drag corner to resize · Hold & drag to reorder")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
             if order.isEmpty {
                 emptyState
             } else {
                 VStack(spacing: 12) {
-                    ForEach(Array(packedRows.enumerated()), id: \.offset) { _, row in
+                    ForEach(packedRows) { row in
+                        let rowActive = activeResize.map { row.kinds.contains($0.kind) } ?? false
                         HStack(spacing: 12) {
-                            ForEach(row, id: \.self) { kind in
+                            ForEach(row.kinds, id: \.self) { kind in
                                 tile(for: kind)
+                                    .id(kind)
+                                    .matchedGeometryEffect(id: kind, in: gridNamespace)
+                                    .transition(.scale(scale: 0.96).combined(with: .opacity))
+                                    .zIndex(activeResize?.kind == kind ? 10 : 0)
                             }
-                            if row.count == 1 && !typeSize.isAccessibilitySize && !wideKinds.contains(row[0]) {
+                            if row.kinds.count == 1 && !typeSize.isAccessibilitySize && !wideKinds.contains(row.kinds[0]) {
                                 Color.clear.frame(maxWidth: .infinity)
                             }
                         }
+                        .zIndex(rowActive ? 10 : 0)
                     }
                 }
-            }
-            if isEditing {
-                Text("Drag a tile to move. Drag the corner handle (or tap it) to resize 1× ↔ 2×.")
-                    .font(.caption).foregroundStyle(.secondary)
+                .animation(resizeSpring, value: wideKinds)
             }
         }
         .sheet(item: $selectedVital) { selection in
@@ -587,23 +684,50 @@ struct HealthVitalsGridView: View {
     private func tile(for kind: String) -> some View {
         Group {
             if isEditing {
+                let drag = activeResize?.kind == kind ? activeResize : nil
+                let isWide = wideKinds.contains(kind)
+                let tint = HealthVitalCatalog.metricTint(for: kind)
+                let previewScale = resizePreviewScale(isWide: isWide, drag: drag)
                 ZStack {
                     tileContent(for: kind, editing: true)
+                        .overlay {
+                            if let drag {
+                                VitalResizePreviewOverlay(
+                                    isWide: isWide,
+                                    dx: drag.dx,
+                                    willToggle: drag.willToggle,
+                                    threshold: resizeThreshold,
+                                    tint: tint
+                                )
+                            }
+                        }
                     VStack {
                         HStack {
                             removeButton(for: kind)
                             Spacer()
                         }
                         Spacer()
-                        HStack {
+                    }
+                    .allowsHitTesting(drag == nil)
+                    if !typeSize.isAccessibilitySize {
+                        VStack {
                             Spacer()
-                            if !typeSize.isAccessibilitySize {
-                                resizeHandle(for: kind)
+                            HStack {
+                                Spacer()
+                                resizeHandle(for: kind, drag: drag)
                             }
                         }
                     }
                 }
-                .rotationEffect(.degrees(jiggle ? 0.8 : -0.8))
+                .scaleEffect(x: previewScale.width, y: previewScale.height, anchor: .topLeading)
+                .shadow(
+                    color: drag.map { tint.opacity($0.willToggle ? 0.34 : 0.16) } ?? .clear,
+                    radius: drag?.willToggle == true ? 14 : 8,
+                    x: 0,
+                    y: drag == nil ? 0 : 4
+                )
+                .rotationEffect(.degrees(drag != nil ? 0 : (jiggle ? 0.8 : -0.8)))
+                .animation(reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.82), value: drag)
             } else if kind == "sleep" {
                 NavigationLink(value: HealthRoute.sleep) {
                     tileContent(for: kind, editing: false)
@@ -628,30 +752,58 @@ struct HealthVitalsGridView: View {
         .contextMenu { contextMenu(for: kind) }
     }
 
-    private func resizeHandle(for kind: String) -> some View {
+    private func resizePreviewScale(isWide: Bool, drag: ActiveResizeState?) -> CGSize {
+        guard !reduceMotion, let drag else { return CGSize(width: 1, height: 1) }
+        let dx = drag.dx
+        let horizontalDelta: CGFloat
+        if isWide {
+            let clamped = min(14, max(dx, -96))
+            horizontalDelta = clamped <= 0 ? max(-0.14, clamped / 340.0) : min(0.03, clamped / 340.0)
+        } else {
+            let clamped = max(-14, min(dx, 96))
+            horizontalDelta = clamped >= 0 ? min(0.14, clamped / 340.0) : max(-0.04, clamped / 300.0)
+        }
+        return CGSize(width: 1 + horizontalDelta, height: 1.02)
+    }
+
+    private func resizeHandle(for kind: String, drag: ActiveResizeState?) -> some View {
         let isWide = wideKinds.contains(kind)
         let tint = HealthVitalCatalog.metricTint(for: kind)
-        return ResizeCornerArc(tint: tint)
-            .frame(width: 28, height: 28)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                triggerResizeHaptic()
-                toggleWide(kind)
-            }
-            .gesture(
-                DragGesture(minimumDistance: 6)
-                    .onEnded { value in
-                        let dx = value.translation.width
-                        if !isWide && dx > 24 {
-                            triggerResizeHaptic()
-                            toggleWide(kind)
-                        } else if isWide && dx < -24 {
-                            triggerResizeHaptic()
-                            toggleWide(kind)
-                        }
+        let isActive = drag != nil
+        let willToggle = drag?.willToggle ?? false
+        return ResizeCornerHandle(
+            tint: tint,
+            isActive: isActive,
+            willToggle: willToggle,
+            reduceMotion: reduceMotion
+        )
+        .onTapGesture {
+            triggerResizeHaptic()
+            toggleWide(kind)
+        }
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .onChanged { value in
+                    let dx = value.translation.width
+                    let shouldToggle = isWide ? (dx < -resizeThreshold) : (dx > resizeThreshold)
+                    let previouslyToggling = activeResize?.kind == kind ? (activeResize?.willToggle ?? false) : false
+                    if shouldToggle && !previouslyToggling {
+                        triggerResizeHaptic()
                     }
-            )
-            .accessibilityLabel(isWide ? "Shrink \(HealthVitalCatalog.metricTitle(for: kind)) to 1 slot" : "Expand \(HealthVitalCatalog.metricTitle(for: kind)) to 2 slots")
+                    activeResize = ActiveResizeState(kind: kind, dx: dx, willToggle: shouldToggle)
+                }
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let shouldToggle = isWide ? (dx < -resizeThreshold) : (dx > resizeThreshold)
+                    withAnimation(resizeSpring) {
+                        activeResize = nil
+                    }
+                    if shouldToggle {
+                        toggleWide(kind)
+                    }
+                }
+        )
+        .accessibilityLabel(isWide ? "Shrink \(HealthVitalCatalog.metricTitle(for: kind)) to 1 slot" : "Expand \(HealthVitalCatalog.metricTitle(for: kind)) to 2 slots")
     }
 
     private func triggerResizeHaptic() {
@@ -879,6 +1031,7 @@ struct HealthVitalsGridView: View {
     private func setEditing(_ editing: Bool) {
         withAnimation(motion) {
             isEditing = editing
+            if !editing { activeResize = nil }
         }
         if editing, !reduceMotion {
             withAnimation(.easeInOut(duration: 0.16).repeatForever(autoreverses: true)) { jiggle = true }
@@ -912,7 +1065,7 @@ struct HealthVitalsGridView: View {
     }
 
     private func toggleWide(_ kind: String) {
-        withAnimation(motion) {
+        withAnimation(resizeSpring) {
             if wideKinds.contains(kind) { wideKinds.remove(kind) }
             else { wideKinds.insert(kind) }
         }
@@ -1130,7 +1283,26 @@ struct HealthVitalDetailSheet: View {
 
     @ViewBuilder
     private var recentSection: some View {
-        if HealthVitalCatalog.dailyTotalKinds.contains(kind) {
+        if kind == "steps" {
+            let periods = Array(HealthVitalCatalog.stepActivityPeriods(in: records).prefix(20))
+            VStack(alignment: .leading, spacing: 8) {
+                sectionHeader("Recent readings")
+                if periods.isEmpty {
+                    Text("Activity periods will appear as your watch syncs.").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(periods.enumerated()), id: \.element.id) { index, period in
+                            if index > 0 { Divider() }
+                            StepActivityPeriodRow(period: period)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75))
+                }
+            }
+        } else if HealthVitalCatalog.dailyTotalKinds.contains(kind) {
             let days = dailyHistory(for: kind)
             VStack(alignment: .leading, spacing: 8) {
                 sectionHeader("Daily totals")
@@ -1242,6 +1414,51 @@ struct HealthVitalDetailSheet: View {
 }
 
 // MARK: - Extracted tile subviews (keeps swiftc type-checking fast)
+
+private struct StepActivityPeriodRow: View {
+    let period: HealthVitalCatalog.StepActivityPeriod
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(stepsText)
+                .font(.body.weight(.semibold))
+                .monospacedDigit()
+            Spacer(minLength: 12)
+            Text(timeLabel)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .padding(.vertical, 10)
+    }
+
+    private var stepsText: String {
+        let count = HealthVitalFormat.number(Double(period.steps), fraction: 0...0)
+        return period.steps == 1 ? "\(count) step" : "\(count) steps"
+    }
+
+    private var timeLabel: String {
+        let calendar = Calendar.current
+        let start = period.startDate
+        let end = period.endDate
+        let startText = start.formatted(date: .omitted, time: .shortened)
+        let timeRange: String
+        if calendar.isDate(start, equalTo: end, toGranularity: .minute) {
+            timeRange = startText
+        } else {
+            let endText = end.formatted(date: .omitted, time: .shortened)
+            timeRange = "\(startText) – \(endText)"
+        }
+        if calendar.isDateInToday(start) {
+            return timeRange
+        }
+        if calendar.isDateInYesterday(start) {
+            return "Yesterday · \(timeRange)"
+        }
+        let dayText = start.formatted(.dateTime.day().month(.abbreviated))
+        return "\(dayText) · \(timeRange)"
+    }
+}
 
 private struct VitalMiniChip: View {
     let value: String
@@ -1549,20 +1766,148 @@ private struct GenericWideTileDetail: View {
 
 private struct ResizeCornerArc: View {
     let tint: Color
+    var isActive: Bool = false
+    var willToggle: Bool = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Canvas { context, size in
             var path = Path()
-            let inset: CGFloat = 5
-            let r: CGFloat = 11
-            path.move(to: CGPoint(x: size.width - inset - r, y: size.height - inset))
-            path.addQuadCurve(
-                to: CGPoint(x: size.width - inset, y: size.height - inset - r),
-                control: CGPoint(x: size.width - inset, y: size.height - inset)
+            let inset: CGFloat = 4
+            let r: CGFloat = 14
+            let cx = size.width - inset - r
+            let cy = size.height - inset - r
+            // Cubic Bezier approximation of a 90° circular arc (k = 0.55228475).
+            let k: CGFloat = 0.55228475
+            path.move(to: CGPoint(x: cx, y: cy + r))
+            path.addCurve(
+                to: CGPoint(x: cx + r, y: cy),
+                control1: CGPoint(x: cx + r * k, y: cy + r),
+                control2: CGPoint(x: cx + r, y: cy + r * k)
             )
-            context.stroke(path, with: .color(tint.opacity(0.85)), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+            let rimColor: Color = willToggle
+                ? .white.opacity(colorScheme == .dark ? 0.5 : 0.92)
+                : .black.opacity(colorScheme == .dark ? 0.48 : 0.26)
+            context.stroke(path, with: .color(rimColor), style: StrokeStyle(lineWidth: 7.4, lineCap: .round, lineJoin: .round))
+            let mainColor: Color = willToggle
+                ? tint
+                : (colorScheme == .dark ? .white.opacity(0.94) : .white)
+            context.stroke(path, with: .color(mainColor), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
         }
+        .shadow(
+            color: isActive
+                ? tint.opacity(willToggle ? 0.65 : 0.42)
+                : .black.opacity(colorScheme == .dark ? 0.5 : 0.24),
+            radius: isActive ? 7 : 3,
+            x: 0,
+            y: isActive ? 2 : 1
+        )
         .accessibilityHidden(true)
+    }
+}
+
+private struct ResizeCornerHandle: View {
+    let tint: Color
+    let isActive: Bool
+    let willToggle: Bool
+    let reduceMotion: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Color.clear
+            ResizeCornerArc(tint: tint, isActive: isActive, willToggle: willToggle)
+                .frame(width: 28, height: 28)
+                .scaleEffect(isActive && !reduceMotion ? (willToggle ? 1.22 : 1.18) : 1.0, anchor: .bottomTrailing)
+        }
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
+        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72), value: isActive)
+        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72), value: willToggle)
+    }
+}
+
+private struct VitalResizePreviewOverlay: View {
+    let isWide: Bool
+    let dx: CGFloat
+    let willToggle: Bool
+    let threshold: CGFloat
+    let tint: Color
+
+    private var label: String {
+        isWide ? "1× Compact" : "2× Wide"
+    }
+
+    private var iconName: String {
+        isWide ? "arrow.right.and.left" : "arrow.left.and.right"
+    }
+
+    private var progress: Double {
+        let relevant = isWide ? max(0, -dx) : max(0, dx)
+        return Double(min(1, relevant / max(1, threshold)))
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        ZStack {
+            shape
+                .fill(tint.opacity(willToggle ? 0.14 : 0.05 * progress))
+            shape
+                .strokeBorder(
+                    willToggle ? tint : tint.opacity(0.45 + 0.3 * progress),
+                    style: StrokeStyle(lineWidth: willToggle ? 2.5 : 1.5, dash: willToggle ? [] : [6, 5])
+                )
+            ResizeTargetBadge(
+                label: label,
+                iconName: iconName,
+                tint: tint,
+                willToggle: willToggle
+            )
+            .scaleEffect(willToggle ? 1.06 : CGFloat(0.9 + 0.1 * progress))
+            .opacity(max(0.55, 0.55 + 0.45 * progress))
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct ResizeTargetBadge: View {
+    let label: String
+    let iconName: String
+    let tint: Color
+    let willToggle: Bool
+
+    var body: some View {
+        let content = HStack(spacing: 5) {
+            Image(systemName: iconName)
+                .font(.caption2.weight(.bold))
+            Text(label)
+                .font(.caption.weight(.bold))
+        }
+        .foregroundStyle(willToggle ? Color.white : tint)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+
+        #if compiler(>=6.2)
+        if #available(iOS 26, *) {
+            content
+                .glassEffect(.regular.tint(willToggle ? tint : nil), in: Capsule())
+        } else {
+            legacyBadge(content)
+        }
+        #else
+        legacyBadge(content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func legacyBadge<C: View>(_ content: C) -> some View {
+        content
+            .background(
+                willToggle
+                    ? AnyShapeStyle(tint)
+                    : AnyShapeStyle(.ultraThinMaterial),
+                in: Capsule()
+            )
+            .overlay(Capsule().strokeBorder(tint.opacity(willToggle ? 0.25 : 0.45), lineWidth: 0.75))
     }
 }
 

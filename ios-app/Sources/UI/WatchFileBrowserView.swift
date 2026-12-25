@@ -323,6 +323,7 @@ struct WatchFileBrowserView: View {
             List {
                 browserContents
             }
+            .softTopScrollEdge()
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { folderGeometry.listFrame = $0 }
             .task(id: bridge.watchCurrentPath) {
                 guard let transition = folderTransition, transition.path == bridge.watchCurrentPath else { return }
@@ -624,6 +625,7 @@ struct WatchFileBrowserView: View {
                     }
                 }
             }
+            .softTopScrollEdge()
             .navigationTitle(LoxisL10n.tr("drive.folders"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

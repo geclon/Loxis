@@ -89,7 +89,7 @@ struct WatchWorkspaceView: View {
                 case .battery: WatchBatteryPage(battery: battery, notifications: notifications)
                 case .clipboard: clipboardPage
                 case .notifications: NotificationFiltersPage(model: notificationFilters, notifications: notifications)
-                case .quiet: Form { quietSection }
+                case .quiet: Form { quietSection }.softTopScrollEdge()
                 case .contacts: WatchContactsView(coordinator: contacts)
                 case .reminders: WatchRemindersView(coordinator: reminders)
                 }
@@ -308,6 +308,7 @@ struct WatchWorkspaceView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .softTopScrollEdge()
     }
 
     private var quietSection: some View {

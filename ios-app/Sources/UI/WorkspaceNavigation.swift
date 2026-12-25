@@ -23,6 +23,7 @@ struct WorkspacePage<Content: View, Backdrop: View>: View {
                     .frame(maxWidth: .infinity)
             }
             .background { backdrop }
+            .softTopScrollEdge()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
         }

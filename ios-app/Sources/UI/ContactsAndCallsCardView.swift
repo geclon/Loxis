@@ -56,6 +56,7 @@ struct WatchContactsView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .softTopScrollEdge()
     }
 
     private var permissionText: String {

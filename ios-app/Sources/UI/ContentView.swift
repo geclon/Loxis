@@ -714,6 +714,7 @@ struct ContentView: View {
             }
             LoxisUpdateSettings(updates: updates, automatic: $automaticUpdates)
         }
+        .softTopScrollEdge()
         .navigationTitle(LoxisL10n.tr("bridge.settings.nav_title"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -778,6 +779,7 @@ struct ContentView: View {
                 )
             }
         }
+        .softTopScrollEdge()
         .navigationTitle(LoxisL10n.tr("bridge.diagnostics.title"))
         .navigationBarTitleDisplayMode(.inline)
     }

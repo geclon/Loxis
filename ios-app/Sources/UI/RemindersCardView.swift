@@ -49,6 +49,7 @@ struct WatchRemindersView: View {
                 }
             }
         }
+        .softTopScrollEdge()
     }
 }
 #endif

@@ -131,6 +131,7 @@ struct WatchDriveSearchView: View {
                     ProgressView()
                 }
             }
+            .softTopScrollEdge()
             .navigationTitle(LoxisL10n.tr("drive.search"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button(LoxisL10n.tr("common.done")) { dismiss() } }

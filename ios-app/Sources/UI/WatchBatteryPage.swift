@@ -80,6 +80,7 @@ struct WatchBatteryPage: View {
                 Text(LoxisL10n.tr("watch.battery.alert_hint"))
             }
         }
+        .softTopScrollEdge()
         .task { await notifications.refreshAuthorizationStatus() }
     }
 }
