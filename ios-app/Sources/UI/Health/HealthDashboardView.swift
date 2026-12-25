@@ -260,13 +260,13 @@ struct HealthDashboardView: View {
                 .frame(width: 62, height: 62)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Today's Steps").font(.headline).foregroundStyle(.primary)
-                    if count > 0, let stepsToday {
+                    if count > 0 {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             Text(count.formatted(.number.precision(.fractionLength(0)))).font(.title2.bold()).monospacedDigit()
                                 .lineLimit(1).minimumScaleFactor(0.75)
                             Text("steps").font(.caption)
                         }
-                        Text("Goal \(Int(goal).formatted()) · Updated \(stepsToday.lastDate, style: .relative)")
+                        Text("Goal \(Int(goal).formatted())")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
                         Text("0 steps · Walk with watch or enable Activity history")

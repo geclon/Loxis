@@ -52,7 +52,7 @@ class MeasurementSessionTest {
         }
         val batch = sample(1000,70).copy(values=listOf(70,850,1,5,850,0,870).map { SensorValue(intValue=it) })
         assertEquals(listOf(850),SamsungMeasurements.intervals(batch))
-        assertEquals(listOf(45,45,45),listOf(Measure.OXYGEN,Measure.BODY,Measure.MFBIA).map { it.seconds })
+        assertEquals(listOf(60,45,45),listOf(Measure.OXYGEN,Measure.BODY,Measure.MFBIA).map { it.seconds })
     }
     @Test fun samsungBatchesCanEndBefore55SecondsWithCleanMeasuredCoverage() {
         for (kind in listOf(Measure.VARIABILITY, Measure.STRESS)) {
@@ -275,6 +275,70 @@ class MeasurementSessionTest {
         c2.add(samsungReport(11_000, 0, 800 to 0, 810 to 0, 790 to 0), 1_000)
         assertEquals(1_000L, c2.lockElapsed)
         assertEquals(3, c2.beatCount)
+        // 2 clean flag=0 beats separated by an empty ibi=0 tick lock without waiting for a 3rd beat.
+        val c3 = SpotCollector(Measure.STRESS, 10_000)
+        c3.add(samsungReport(10_500, -999), 500)
+        assertTrue(c3.warmupHint(1).contains("busy"))
+        c3.add(samsungReport(11_000, 0, 800 to 0), 1_000)
+        assertNull(c3.lockElapsed)
+        assertTrue(c3.warmupHint(1).contains("1 beat"))
+        c3.add(samsungReport(12_000, 0, 0 to 500), 2_000)
+        assertNull(c3.lockElapsed)
+        c3.add(samsungReport(13_000, 0, 810 to 0), 3_000)
+        assertEquals(3_000L, c3.lockElapsed)
+        assertEquals(1, c3.beatCount)
+        // Clean flag=0 beat followed by flag=1 live BPM tick (no bad beats) also locks cleanly.
+        val c4 = SpotCollector(Measure.STRESS, 10_000)
+        c4.add(samsungReport(11_000, 0, 800 to 0), 1_000)
+        assertNull(c4.lockElapsed)
+        c4.add(samsungReport(12_000, 1), 2_000)
+        assertEquals(2_000L, c4.lockElapsed)
+        assertEquals(68, c4.liveBpm)
+    }
+
+    @Test fun oxygenQualityGuardsAndStatusHints() = runBlocking {
+        fun spo2(status: Int, pct: Int, bpm: Int = 70, acc: Int = 1) = SensorSample(
+            HealthTrackers.SPO2_ON_DEMAND, 1_000,
+            listOf(status, pct, bpm, acc).map { SensorValue(intValue = it) },
+            SensorSource.SAMSUNG,
+        )
+        // Negative accuracy or <85% without a locked HR are rejected.
+        assertNull(SamsungMeasurements.terminal(spo2(2, 95, 70, -1)))
+        assertNull(SamsungMeasurements.terminal(spo2(2, 83, 0, 1)))
+        // Real low SpO2 with a valid locked HR and non-negative accuracy is preserved.
+        assertEquals(83.0, SamsungMeasurements.terminal(spo2(2, 83, 72, 1))!!.getValue("percent"), 0.0)
+        // Normal reading without HR (0) or 2-element payload is still preserved.
+        assertEquals(95.0, SamsungMeasurements.terminal(spo2(2, 95, 0, 0))!!.getValue("percent"), 0.0)
+        assertEquals(96.0, SamsungMeasurements.terminal(
+            SensorSample(HealthTrackers.SPO2_ON_DEMAND, 1_000, listOf(2, 96).map { SensorValue(intValue = it) }, SensorSource.SAMSUNG)
+        )!!.getValue("percent"), 0.0)
+        // Hints distinguish -4 (movement) and -5 (low signal), and terminal status=2 with bad quality fails immediately.
+        val hints = mutableListOf<String>()
+        val badSession = MeasurementSession({ flow {
+            emit(spo2(-4, 0, 0, 0))
+            emit(spo2(-5, 0, 0, 0))
+            emit(spo2(2, 83, 0, 1))
+            awaitCancellation()
+        } }, { 0L }, { 1_000L }, { })
+        try {
+            badSession.run(Measure.OXYGEN, 1) { hints += it.guidance }
+            fail("expected SessionIssue for low-quality terminal SpO2")
+        } catch (e: SessionIssue) {
+            assertTrue(e.display.contains("Low-quality"))
+        }
+        assertTrue(hints.any { it.contains("Movement") })
+        assertTrue(hints.any { it.contains("Low signal") })
+        // Status -6 throws immediately with helpful guidance.
+        val timeoutSession = MeasurementSession({ flow {
+            emit(spo2(-6, 0, 0, 0))
+            awaitCancellation()
+        } }, { 0L }, { 1_000L }, { })
+        try {
+            timeoutSession.run(Measure.OXYGEN, 1) {}
+            fail("expected SessionIssue for -6")
+        } catch (e: SessionIssue) {
+            assertTrue(e.display.contains("timed out"))
+        }
     }
 
     @Test fun stressIgnoresZeroIbiTicksAndUsesCalmPreparingSensorCopy() {
@@ -302,5 +366,116 @@ class MeasurementSessionTest {
         val (_, values) = c.finish(66_500L)
         assertTrue(values.getValue("rmssdMs") > 0.0)
         assertTrue(values.getValue("sdnnMs") > 0.0)
+    }
+
+    @Test fun stressFinishesEarlyAt30sWhenCleanBeatsReadyAndFlushesBeforeStop() = runBlocking {
+        var now = 0L
+        var flushes = 0
+        val session = MeasurementSession(
+            samples = { flow {
+                var sec = 0
+                while (true) {
+                    val t = 10_000L + sec * 1_000L
+                    while (now < sec * 1_000L) yield()
+                    emit(SensorSample(HealthTrackers.HEART_RATE_CONTINUOUS, t,
+                        listOf(75, 0, 1, 1, if (sec % 2 == 0) 790 else 810, 0).map { SensorValue(intValue = it) },
+                        SensorSource.SAMSUNG))
+                    sec++
+                    yield()
+                }
+            } },
+            monotonic = { now },
+            utc = { 10_000L },
+            wait = { dt ->
+                if (dt <= 1_000L) now += dt
+                yield()
+            },
+            onFlush = { flushes++ },
+        )
+        val record = session.run(Measure.STRESS, 1) {}
+        assertTrue(now < 60_000L)
+        assertTrue(flushes >= 1)
+        assertTrue(record.values.getValue("rmssdMs") > 0.0)
+    }
+
+    @Test fun stressHandlesSegmentedCleanBeatsTransientAgcDipsAndReportsDiagnosticsOnFailure() = runBlocking {
+        fun samsungReport(t: Long, flag: Int, vararg pairs: Pair<Int, Int>) = SensorSample(
+            HealthTrackers.HEART_RATE_CONTINUOUS, t,
+            (listOf(72, 0, flag, pairs.size) + pairs.flatMap { listOf(it.first, it.second) }).map { SensorValue(intValue = it) },
+            SensorSource.SAMSUNG,
+        )
+        // 1) Two clean 20-beat segments separated by a transient flag=-8 dip and acc=-1 burst (3 s batching delay).
+        val c = SpotCollector(Measure.STRESS, 10_000)
+        var t = 11_000L
+        repeat(20) { idx ->
+            c.add(samsungReport(t, 1, (if (idx % 2 == 0) 790 else 810) to 0), t - 10_000L)
+            t += 1_000L
+        }
+        // Transient optical blip: 2 reports with flag=-8 + 5 noisy acc=-1 beats (< 8 threshold, so no strap nag)
+        c.add(samsungReport(t, -8), t - 10_000L); t += 1_000L
+        c.add(samsungReport(t, -8), t - 10_000L); t += 1_000L
+        repeat(5) {
+            c.add(samsungReport(t, 1, 800 to -1), t - 10_000L)
+            t += 1_000L
+        }
+        assertTrue(c.badBeatStreak in 4..7)
+        // Next clean segment after 3 s delivery jitter (must not insert bogus gap if rawIntervalSum covers it)
+        t += 2_000L
+        repeat(20) { idx ->
+            c.add(samsungReport(t, 1, (if (idx % 2 == 0) 795 else 805) to 0), t - 10_000L)
+            t += 1_000L
+        }
+        assertEquals(0, c.badBeatStreak)
+        assertEquals(72, c.liveBpm)
+        val (_, values) = c.finish(t + 1_000L)
+        assertTrue(values.getValue("rmssdMs") > 0.0)
+        assertTrue(values.getValue("sdnnMs") > 0.0)
+
+        // 2) Truly sparse/noisy session (< 24 clean beats) still fails honestly with diagnostic counts.
+        val sparse = SpotCollector(Measure.STRESS, 10_000)
+        var st = 11_000L
+        repeat(15) {
+            sparse.add(samsungReport(st, 1, 800 to 0), st - 10_000L)
+            st += 1_000L
+        }
+        repeat(25) {
+            sparse.add(samsungReport(st, 1, 800 to -1), st - 10_000L)
+            st += 1_000L
+        }
+        val err = assertThrows(SessionIssue::class.java) { sparse.finish(st + 1_000L) }
+        assertTrue(err.display.contains("clean=15"))
+        assertTrue(err.display.contains("bad=25"))
+        assertTrue(err.display.contains("flags=1:40"))
+
+        // 3) Sustained bad beats (>= 8) triggers strap guidance in MeasurementSession.
+        var now = 0L
+        val hints = mutableListOf<String>()
+        val noisySession = MeasurementSession(
+            samples = { flow {
+                var sec = 0
+                while (sec < 65) {
+                    val ts = 10_000L + sec * 1_000L
+                    while (now < sec * 1_000L) yield()
+                    val acc = if (sec < 5) 0 else -1
+                    emit(samsungReport(ts, 1, 800 to acc))
+                    sec++
+                    yield()
+                }
+                awaitCancellation()
+            } },
+            monotonic = { now },
+            utc = { 10_000L },
+            wait = { dt -> now += dt; yield() },
+        )
+        try {
+            noisySession.run(Measure.STRESS, 1) { hints += it.guidance }
+            fail("expected SessionIssue for mostly noisy session")
+        } catch (e: SessionIssue) {
+            assertTrue(e.display.contains("clean="))
+        }
+        assertTrue(hints.any { it.contains("Adjust strap snugly") })
+        // 4) Strict IBI accuracy/range checks remain enforced.
+        val badRange = samsungReport(1_000, 1, 250 to 0, 2100 to 0, 800 to -1, 810 to 0)
+        assertEquals(listOf(null, null, null, 810), SamsungMeasurements.intervals(badRange))
     }
 }

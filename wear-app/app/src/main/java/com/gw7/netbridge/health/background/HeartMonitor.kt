@@ -180,7 +180,7 @@ internal class HeartMonitor(private val context: Context, private val store: Hea
         }
     }
 
-    /** Throttled (every 4 h) background SpO2 / Skin Temperature spot captures. */
+    /** Throttled (every 4 h on success, 20 min retry on timeout) background SpO2 / Skin Temperature spot captures. */
     suspend fun capturePeriodicSpots(checkStillForSpo2: Boolean) {
         val now = System.currentTimeMillis()
         if (HealthBackground.manual.value || powerPaused(context) || client.policyBlocked() ||
@@ -190,14 +190,18 @@ internal class HeartMonitor(private val context: Context, private val store: Hea
             if (tracker !in caps.samsung) return
             if (!HealthPermissions.backgroundAllowedFor(context, tracker, SensorSource.SAMSUNG)) return
             val ts = System.currentTimeMillis()
-            if (!HealthBackground.claimPeriodicSpot(context, isSpo2, ts)) return
+            if (!HealthBackground.isPeriodicSpotDue(context, isSpo2, ts)) return
             if (HealthBackground.manual.value || powerPaused(context) || client.policyBlocked() || store.settings() != settings) return
             if (checkStillForSpo2 && isSpo2 && !stillWrist(context)) return
+            if (HealthBackground.manual.value || powerPaused(context) || client.policyBlocked() || store.settings() != settings) return
+            HealthBackground.recordPeriodicSpotAttempt(context, isSpo2, ts)
             val sample = try {
                 withTimeoutOrNull(timeoutMs) {
-                    client.batchesResolved(caps, tracker).mapNotNull { batch ->
-                        batch.samples.firstOrNull { SamsungMeasurements.terminal(it) != null }
-                    }.first()
+                    client.batchesResolved(caps, tracker)
+                        .takeWhile { !HealthBackground.manual.value }
+                        .mapNotNull { batch ->
+                            batch.samples.firstOrNull { SamsungMeasurements.terminal(it) != null }
+                        }.firstOrNull()
                 }
             } catch (e: CancellationException) { throw e }
               catch (_: Exception) { null } ?: return
@@ -205,13 +209,15 @@ internal class HeartMonitor(private val context: Context, private val store: Hea
             val end = System.currentTimeMillis()
             if (HealthBackground.manual.value || store.settings() != settings || powerPaused(context)) return
             val record = HealthRecord(stableId("monitor/$kind/$end"), kind, end, end, values, "samsung", "measured")
-            store.append(record, settings)
+            if (store.append(record, settings)) {
+                HealthBackground.recordPeriodicSpotSuccess(context, isSpo2, end)
+            }
         }
         val lock = context.getSystemService(android.os.PowerManager::class.java)
             ?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Loxis:PeriodicSpots")
         try {
-            lock?.acquire(65_000L)
-            if (settings.sleepSpo2) runSpot(HealthTrackers.SPO2_ON_DEMAND, "spo2", isSpo2 = true, timeoutMs = 35_000L)
+            lock?.acquire(75_000L)
+            if (settings.sleepSpo2) runSpot(HealthTrackers.SPO2_ON_DEMAND, "spo2", isSpo2 = true, timeoutMs = 45_000L)
             if (settings.sleepSkinTemp) runSpot(HealthTrackers.SKIN_TEMPERATURE_ON_DEMAND, "skinTemp", isSpo2 = false, timeoutMs = 20_000L)
         } finally {
             if (lock?.isHeld == true) lock.release()

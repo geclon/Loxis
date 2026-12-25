@@ -83,16 +83,30 @@ object HealthBackground {
     private const val STILL_PREFS = "loxis_health_sched_v1"
     private const val KEY_LAST_STILL_ATTEMPT = "lastStillAttemptMs"
     private const val KEY_REASON = "lastStillReason"
-    private const val KEY_LAST_SPO2_MS = "lastPeriodicSpo2Ms"
-    private const val KEY_LAST_TEMP_MS = "lastPeriodicTempMs"
+    private const val KEY_LAST_SPO2_SUCCESS_MS = "lastPeriodicSpo2SuccessMs"
+    private const val KEY_LAST_SPO2_ATTEMPT_MS = "lastPeriodicSpo2AttemptMs"
+    private const val KEY_LAST_TEMP_SUCCESS_MS = "lastPeriodicTempSuccessMs"
+    private const val KEY_LAST_TEMP_ATTEMPT_MS = "lastPeriodicTempAttemptMs"
     internal const val PERIODIC_SPOT_INTERVAL_MS = 4L * 60 * 60_000L
-    internal fun isPeriodicSpotDue(lastMs: Long, nowMs: Long): Boolean =
-        lastMs <= 0L || nowMs - lastMs !in 0L until PERIODIC_SPOT_INTERVAL_MS
-    internal fun claimPeriodicSpot(c: Context, isSpo2: Boolean, nowMs: Long): Boolean = synchronized(scheduleLock) {
-        val key = if (isSpo2) KEY_LAST_SPO2_MS else KEY_LAST_TEMP_MS
+    internal const val PERIODIC_SPOT_RETRY_MS = 20L * 60_000L
+    internal fun isPeriodicSpotDue(lastSuccessMs: Long, lastAttemptMs: Long, nowMs: Long): Boolean {
+        val successDue = lastSuccessMs <= 0L || nowMs - lastSuccessMs !in 0L until PERIODIC_SPOT_INTERVAL_MS
+        val retryDue = lastAttemptMs <= 0L || nowMs - lastAttemptMs !in 0L until PERIODIC_SPOT_RETRY_MS
+        return successDue && retryDue
+    }
+    internal fun isPeriodicSpotDue(c: Context, isSpo2: Boolean, nowMs: Long): Boolean = synchronized(scheduleLock) {
         val p = schedPrefs(c)
-        if (!isPeriodicSpotDue(p.getLong(key, 0L), nowMs)) false
-        else { p.edit().putLong(key, nowMs).apply(); true }
+        val successKey = if (isSpo2) KEY_LAST_SPO2_SUCCESS_MS else KEY_LAST_TEMP_SUCCESS_MS
+        val attemptKey = if (isSpo2) KEY_LAST_SPO2_ATTEMPT_MS else KEY_LAST_TEMP_ATTEMPT_MS
+        isPeriodicSpotDue(p.getLong(successKey, 0L), p.getLong(attemptKey, 0L), nowMs)
+    }
+    internal fun recordPeriodicSpotAttempt(c: Context, isSpo2: Boolean, nowMs: Long): Unit = synchronized(scheduleLock) {
+        val attemptKey = if (isSpo2) KEY_LAST_SPO2_ATTEMPT_MS else KEY_LAST_TEMP_ATTEMPT_MS
+        schedPrefs(c).edit().putLong(attemptKey, nowMs).apply()
+    }
+    internal fun recordPeriodicSpotSuccess(c: Context, isSpo2: Boolean, nowMs: Long): Unit = synchronized(scheduleLock) {
+        val successKey = if (isSpo2) KEY_LAST_SPO2_SUCCESS_MS else KEY_LAST_TEMP_SUCCESS_MS
+        schedPrefs(c).edit().putLong(successKey, nowMs).apply()
     }
     private val scheduleLock = Any()
     internal fun lastStillCheck(c: Context): Pair<Long, String>? {
@@ -373,13 +387,13 @@ object HealthBackground {
                 }
             }
         } else if (outcome == StillResult.SAVED || outcome == StillResult.NO_READING) {
-            // Wrist was already confirmed still; run throttled (4h) SpO2 / Skin Temp spot checks
+            // Wrist was already confirmed still; run throttled (4h success / 20m retry) SpO2 / Skin Temp spot checks
             // inside their own bounded timeout so HR never gets starved.
-            withTimeoutOrNull(65_000L) {
+            withTimeoutOrNull(75_000L) {
                 interruptibleStillWindow({
                     blocked(c, s, store, System.currentTimeMillis()) == null && store.settings() == s
                 }) {
-                    HeartMonitor(c, store, s).capturePeriodicSpots(checkStillForSpo2 = false)
+                    HeartMonitor(c, store, s).capturePeriodicSpots(checkStillForSpo2 = true)
                 }
             }
         }

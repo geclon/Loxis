@@ -78,9 +78,21 @@ internal object SamsungMeasurements {
         fun i(n: Int) = sample.values.getOrNull(n)?.intValue
         fun f(n: Int) = sample.values.getOrNull(n)?.floatValue?.toDouble()?.takeIf { it.isFinite() }
         return when (sample.trackerType) {
-            HealthTrackers.SPO2_ON_DEMAND -> if (i(0) == 2 && i(1)?.let { it in 70..100 } == true) buildMap {
-                put("percent", i(1)!!.toDouble()); i(2)?.takeIf { it in 20..250 }?.let { put("bpm",it.toDouble()) }; i(3)?.let { put("accuracy",it.toDouble()) }
-            } else null
+            HealthTrackers.SPO2_ON_DEMAND -> {
+                val status = i(0)
+                val percent = i(1)
+                val bpm = i(2)
+                val accuracy = i(3)
+                if (status != 2 || percent == null || percent !in 70..100) return null
+                // Reject explicit error accuracy or severely low (<85%) readings without a locked heart rate.
+                if (accuracy != null && accuracy < 0) return null
+                if (percent < 85 && bpm != null && bpm !in 20..250) return null
+                buildMap {
+                    put("percent", percent.toDouble())
+                    bpm?.takeIf { it in 20..250 }?.let { put("bpm", it.toDouble()) }
+                    accuracy?.let { put("accuracy", it.toDouble()) }
+                }
+            }
             HealthTrackers.SKIN_TEMPERATURE_CONTINUOUS, HealthTrackers.SKIN_TEMPERATURE_ON_DEMAND -> if (i(2) == 0 && f(0)?.let { it in 10.0..45.0 } == true) buildMap {
                 put("celsius",f(0)!!); f(1)?.let { put("ambientCelsius",it) }
             } else null

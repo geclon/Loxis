@@ -16,7 +16,12 @@ class WellnessSignalTest {
         val v=Intervals.analyze(List(30){950} + listOf(null,1990) + List(30){1050})!!
         assertEquals(0.0,v.rmssdMs,.00001)
         assertNull(Intervals.analyze(List(10){1000}))
-        assertNull(Intervals.analyze(List(40){null} + List(32){1000}))
+        // Clean 32-beat sub-window after a long noisy start is now recovered.
+        val recovered = Intervals.analyze(List(40){null} + List(32){1000})!!
+        assertEquals(0.0, recovered.rmssdMs, .00001)
+        // Too few clean beats (<24) or alternating nulls (<60% clean) must still return null.
+        assertNull(Intervals.analyze(List(40){null} + List(23){1000}))
+        assertNull(Intervals.analyze(List(30){ if (it % 2 == 0) 1000 else null }))
     }
     @Test fun watch7OpticalSessionWithBriefAccuracyBlipsStillComputesHrv() {
         // ~60 s at ~75 bpm with 2 brief 2-3 s optical blips (~75% clean coverage, >=30 s good IBIs)
@@ -28,6 +33,32 @@ class WellnessSignalTest {
         val summary = Intervals.analyze(clean1 + blip1 + clean2 + blip2 + clean3)
         assertNotNull(summary)
         assertTrue(summary!!.rmssdMs > 0.0 && summary.sdnnMs > 0.0)
+    }
+    @Test fun cleanSubWindowSurvivesLongNoisyBurstsAtStartAndEnd() {
+        // 18 s noisy start + 30 clean beats (~24 s) + 15 s noisy end: whole list < 60% clean,
+        // but sub-window satisfies >=24 beats, >=60% clean, >=20 s, >=12 pairs.
+        val noisyStart = List(18) { null }
+        val clean = List(30) { if (it % 2 == 0) 790 else 810 }
+        val noisyEnd = List(15) { null }
+        val summary = Intervals.analyze(noisyStart + clean + noisyEnd)
+        assertNotNull(summary)
+        assertEquals(20.0, summary!!.rmssdMs, 0.01)
+        // Genuinely poor capture (< 24 clean beats) must still return null.
+        assertNull(Intervals.analyze(noisyStart + List(20) { 800 } + noisyEnd))
+    }
+    @Test fun segmentedWatch7CaptureWithBriefOpticalDipRecoversHonestlyWithoutBridgingGaps() {
+        // Two 20-beat clean segments separated by a 16-beat optical hiccup (< 24 in any single segment,
+        // 40 clean beats / 38 honest pairs total, >= 45% clean ratio across active span).
+        val seg1 = List(20) { if (it % 2 == 0) 790 else 810 }
+        val blip = List(16) { null }
+        val seg2 = List(20) { if (it % 2 == 0) 800 else 820 }
+        val summary = Intervals.analyze(seg1 + blip + seg2)
+        assertNotNull(summary)
+        // Differences are strictly +/-20 ms within each segment, never bridged across null.
+        assertEquals(20.0, summary!!.rmssdMs, 0.01)
+        // Too few honest pairs (< 16) when fragmented every 2 beats must still return null.
+        val fragmented = List(12) { listOf(800, 810, null, null) }.flatten()
+        assertNull(Intervals.analyze(fragmented))
     }
     private fun trace(inverted:Boolean=false,mains:Boolean=true):List<EcgTrace.Point> = List(16_000) { i ->
         val t=i/500.0

@@ -279,6 +279,15 @@ private enum HealthVitalFormat {
         let remainder = Int(seconds) % 60
         return remainder == 0 ? "\(minutes) min" : "\(minutes) min \(remainder) s"
     }
+
+    static func elapsedShort(since date: Date, now: Date = Date()) -> String {
+        let seconds = max(0, now.timeIntervalSince(date))
+        let minutes = Int(seconds / 60)
+        if minutes < 1 { return "Just now" }
+        if minutes < 60 { return "\(minutes)m ago" }
+        if minutes < 1440 { return "\(minutes / 60)h ago" }
+        return "\(minutes / 1440)d ago"
+    }
 }
 
 /// Display-only relative HRV scale; no absolute RMSSD cutoff or score is sent to HealthKit.
@@ -559,7 +568,6 @@ struct HealthVitalsGridView: View {
     @State private var order: [String] = HealthVitalCatalog.loadOrder()
     @State private var wideKinds: Set<String> = HealthVitalCatalog.loadWideKinds()
     @State private var isEditing = false
-    @State private var jiggle = false
     @State private var showAddSheet = false
     @State private var selectedVital: HealthVitalSelection? = nil
     @State private var activeResize: ActiveResizeState? = nil
@@ -726,8 +734,14 @@ struct HealthVitalsGridView: View {
                     x: 0,
                     y: drag == nil ? 0 : 4
                 )
-                .rotationEffect(.degrees(drag != nil ? 0 : (jiggle ? 0.8 : -0.8)))
                 .animation(reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.82), value: drag)
+                .modifier(VitalJiggleModifier(
+                    active: isEditing,
+                    paused: drag != nil,
+                    isWide: isWide,
+                    seed: kind.hashValue,
+                    reduceMotion: reduceMotion
+                ))
             } else if kind == "sleep" {
                 NavigationLink(value: HealthRoute.sleep) {
                     tileContent(for: kind, editing: false)
@@ -742,7 +756,16 @@ struct HealthVitalsGridView: View {
                 .buttonStyle(VitalTilePressStyle(reduceMotion: reduceMotion))
             }
         }
-        .onDrag { VitalTileDropDelegate.provider(for: kind) }
+        .onDrag {
+            if !isEditing {
+                Task { @MainActor in
+                    guard !isEditing else { return }
+                    triggerResizeHaptic()
+                    setEditing(true)
+                }
+            }
+            return VitalTileDropDelegate.provider(for: kind)
+        }
         .onDrop(of: Array(VitalTileDropDelegate.dragTypes.values), delegate: VitalTileDropDelegate(
             targetKind: kind,
             order: $order,
@@ -872,6 +895,11 @@ struct HealthVitalsGridView: View {
                 Text(secondary).font(.caption).foregroundStyle(tint).lineLimit(1)
             }
             Spacer(minLength: 0)
+            if let date = snapshot.date {
+                VitalElapsedLabel(date: date)
+            } else {
+                Text("No readings").font(.caption2).foregroundStyle(.tertiary)
+            }
         }
         .frame(minHeight: 112, alignment: .topLeading)
     }
@@ -885,7 +913,10 @@ struct HealthVitalsGridView: View {
                 }
                 .frame(width: 28, height: 28)
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Spacer()
+                Spacer(minLength: 6)
+                if let date = snapshot.date {
+                    VitalElapsedLabel(date: date)
+                }
                 if !editing {
                     Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
                 }
@@ -1032,11 +1063,6 @@ struct HealthVitalsGridView: View {
         withAnimation(motion) {
             isEditing = editing
             if !editing { activeResize = nil }
-        }
-        if editing, !reduceMotion {
-            withAnimation(.easeInOut(duration: 0.16).repeatForever(autoreverses: true)) { jiggle = true }
-        } else {
-            withAnimation(.easeOut(duration: 0.2)) { jiggle = false }
         }
     }
 
@@ -1490,6 +1516,20 @@ private struct VitalStatusPill: View {
     }
 }
 
+private struct VitalElapsedLabel: View {
+    let date: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            Text(HealthVitalFormat.elapsedShort(since: date, now: context.date))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+    }
+}
+
 private struct SleepVitalTileView: View {
     let latestNight: HealthNightSummary?
     let readiness: Int?
@@ -1533,7 +1573,10 @@ private struct SleepVitalTileView: View {
                 }
                 .frame(width: 28, height: 28)
                 Text("Sleep").font(.subheadline.weight(.semibold)).lineLimit(1)
-                Spacer()
+                Spacer(minLength: 6)
+                if let end = latestNight?.end {
+                    VitalElapsedLabel(date: end)
+                }
                 if !editing {
                     Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
                 }
@@ -1585,6 +1628,11 @@ private struct SleepVitalTileView: View {
                 Text(badgeText).font(.caption).foregroundStyle(tint).lineLimit(1)
             }
             Spacer(minLength: 0)
+            if let end = latestNight?.end {
+                VitalElapsedLabel(date: end)
+            } else {
+                Text("No readings").font(.caption2).foregroundStyle(.tertiary)
+            }
         }
         .frame(minHeight: 112, alignment: .topLeading)
     }
@@ -1803,6 +1851,45 @@ private struct ResizeCornerArc: View {
             y: isActive ? 2 : 1
         )
         .accessibilityHidden(true)
+    }
+}
+
+private struct VitalJiggleModifier: ViewModifier {
+    let active: Bool
+    let paused: Bool
+    let isWide: Bool
+    let seed: Int
+    let reduceMotion: Bool
+
+    @State private var wobblePhase = false
+
+    private var shouldJiggle: Bool {
+        active && !paused && !reduceMotion
+    }
+
+    private var angleDegrees: Double {
+        guard shouldJiggle else { return 0 }
+        let base: Double = wobblePhase ? 0.85 : -0.85
+        return seed.isMultiple(of: 2) ? base : -base
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .rotationEffect(.degrees(angleDegrees))
+            .task(id: "\(active)-\(paused)-\(isWide)-\(reduceMotion)") {
+                if shouldJiggle {
+                    wobblePhase = false
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                    guard !Task.isCancelled, shouldJiggle else { return }
+                    withAnimation(.easeInOut(duration: 0.15).repeatForever(autoreverses: true)) {
+                        wobblePhase = true
+                    }
+                } else {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        wobblePhase = false
+                    }
+                }
+            }
     }
 }
 

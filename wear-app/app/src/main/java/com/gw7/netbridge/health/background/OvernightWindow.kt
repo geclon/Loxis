@@ -90,8 +90,8 @@ internal class OvernightWindow(private val window:Long,private val withRaw:Boole
                 if(i(2)==0 && v in 10.0..45.0 && temp.size<1024) { temp.add(v); accepted=true }
             }
             "SPO2_ON_DEMAND" -> {
-                val v=i(1) ?: return
-                if(i(0)==2 && v in 70..100 && oxy.size<64) { oxy.add(v.toDouble()); accepted=true }
+                val v = com.gw7.netbridge.health.measure.SamsungMeasurements.terminal(s)?.get("percent") ?: return
+                if (oxy.size < 64) { oxy.add(v); accepted = true }
             }
             "PPG_CONTINUOUS" -> {
                 if(!withRaw || raw.size>=512 || i(1)!=0 || i(3)!=0 || i(5)!=0) return
