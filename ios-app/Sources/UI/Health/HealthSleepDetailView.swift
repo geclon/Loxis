@@ -710,7 +710,8 @@ private struct SleepNightMetrics {
         let minStage = night.stageWindows.map(\.start).min()
         let minWindow = night.windows.map(\.start).min()
         let fallbackStart = night.end.addingTimeInterval(-max(0, night.coverageMinutes) * 60)
-        self.startDate = [minStage, minWindow].compactMap { $0 }.min() ?? fallbackStart
+        let nightStart = [minStage, minWindow].compactMap { $0 }.min() ?? fallbackStart
+        self.startDate = nightStart
         self.endDate = [night.end, night.stageWindows.map(\.end).max(), night.windows.map(\.end).max()].compactMap { $0 }.max() ?? night.end
         self.inBedMinutes = max(night.coverageMinutes, 0)
 
@@ -747,7 +748,7 @@ private struct SleepNightMetrics {
         let totalObservedMin = asleepMin + awakeMin
         self.asleepMinutes = asleepMin
 
-        let latencyMin: Double? = firstAsleepStart.map { max(0, $0.timeIntervalSince(self.startDate) / 60) }
+        let latencyMin: Double? = firstAsleepStart.map { max(0, $0.timeIntervalSince(nightStart) / 60) }
 
         if isLatest, let readiness = dashboard.readiness {
             self.headlineTitle = "Readiness"
