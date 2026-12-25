@@ -180,7 +180,6 @@ struct HealthDashboardView: View {
                 Circle().fill(enabled ? Color.green : .gray).frame(width: 7, height: 7)
                 if !enabled { Text("Connect watch to sync") }
                 else if syncing { Text("Watch connected · Syncing…") }
-                else if let lastSync { Text("Watch connected · Synced \(lastSync, style: .time)") }
                 else { Text("Watch connected") }
             }
             .font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -260,13 +259,13 @@ struct HealthDashboardView: View {
                 .frame(width: 62, height: 62)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Today's Steps").font(.headline).foregroundStyle(.primary)
-                    if count > 0 {
+                    if count > 0, let stepsToday {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             Text(count.formatted(.number.precision(.fractionLength(0)))).font(.title2.bold()).monospacedDigit()
                                 .lineLimit(1).minimumScaleFactor(0.75)
                             Text("steps").font(.caption)
                         }
-                        Text("Goal \(Int(goal).formatted())")
+                        Text("Goal \(Int(goal).formatted()) · Updated \(stepsToday.lastDate, style: .relative)")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
                         Text("0 steps · Walk with watch or enable Activity history")
