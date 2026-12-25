@@ -260,9 +260,14 @@ enum HealthAnalytics {
             return total + end - start
         }
         let primaryWeight = weights.max() ?? 0
-        return zip(clusters, weights).filter { _, weight in
-            weight == primaryWeight || weight >= 60 * 60 * 1000 || weight * 2 >= primaryWeight
-        }.flatMap { $0.0.items }
+        let hourMs: Int64 = 60 * 60 * 1000
+        var kept: [HealthRecord] = []
+        for (cluster, weight) in zip(clusters, weights) {
+            if weight == primaryWeight || weight >= hourMs || weight * 2 >= primaryWeight {
+                kept.append(contentsOf: cluster.items)
+            }
+        }
+        return kept
     }
 
     private static func sleepScore(stageWindows: [HealthSleepStageWindow], coverageMinutes: Double,
