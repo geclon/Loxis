@@ -497,7 +497,8 @@ extension HealthWireTests {
 
         // Decode 16 records in one envelope; reject 0 and 17.
         struct Envelope: Encodable { let records: [HealthRecord]; let type = "records"; let v = 1 }
-        let start: Int64 = 1_800_000
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let start: Int64 = ((nowMs - 3_600_000) / 30_000) * 30_000
         let epochs = (0..<60).map { i in
             sleepEpoch(start + Int64(i) * 30_000, session: Double(start), payload: beatPairs([(0, 800), (800, 800)]))
         }
