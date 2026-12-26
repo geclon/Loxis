@@ -152,10 +152,8 @@ final class HealthInbox {
     // serialized with consent changes; a revoked generation cannot publish staged bytes.
     // When deferDirSync is true (bulk sleepEpoch streaming), coalesce directory fsyncs
     // to once per 32 records and flushDir() unconditionally at pull completion.
-    @discardableResult func commit(_ row: HealthRecord, deferDirSync: Bool = false, publish: (() throws -> Void) throws -> Void = { try $0() }) throws -> Bool {
-        try commitBatch([row], deferDirSync: deferDirSync) { _, body in
-            try publish(body)
-        }
+    @discardableResult func commit(_ row: HealthRecord, deferDirSync: Bool = false) throws -> Bool {
+        try commitBatch([row], deferDirSync: deferDirSync)
     }
 
     // Stage and publish 1..16 records in one disk work item. All rows are validated and
