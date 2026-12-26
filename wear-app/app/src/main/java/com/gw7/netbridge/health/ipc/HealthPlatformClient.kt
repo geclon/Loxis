@@ -26,8 +26,8 @@ class HealthPlatformClient(context: Context) {
     }
     suspend fun supportsSleepV2(): Boolean = sleepV2BeatRoute() != null
     companion object {
-        internal const val SLEEP_V2_ACCEL_PERIOD_US = 38_000
-        internal const val SLEEP_V2_ACCEL_BATCH_US = 8_000_000
+        internal const val SLEEP_V2_ACCEL_PERIOD_US = 20_000
+        internal const val SLEEP_V2_ACCEL_BATCH_US = 4_000_000
     }
     internal fun sleepV2Samples(tracker: String, epochClock: (Long) -> Long): Flow<SensorSample> {
         require(tracker == HealthTrackers.ACCELEROMETER_CONTINUOUS || tracker == HealthTrackers.HEART_BEAT_CONTINUOUS)

@@ -190,18 +190,22 @@ class HealthRecordStore(context: Context) {
         }
         return inserted
     }
+    private class BatchRejectedException : RuntimeException()
     suspend fun append(record: HealthRecord, monitoring: HealthSettings? = null): Boolean =
         appendBatch(listOf(record), monitoring, notify = true)
     suspend fun appendBatch(records: List<HealthRecord>, monitoring: HealthSettings? = null, notify: Boolean = true): Boolean {
         if (records.isEmpty()) return true
-        val ok = tx { d ->
-            val now = System.currentTimeMillis()
-            purge(d, now)
-            var allInserted = true
-            for (record in records) {
-                if (!appendInTx(d, record, monitoring, now)) { allInserted = false; break }
+        val ok = try {
+            tx { d ->
+                val now = System.currentTimeMillis()
+                purge(d, now)
+                for (record in records) {
+                    if (!appendInTx(d, record, monitoring, now)) throw BatchRejectedException()
+                }
+                true
             }
-            allInserted
+        } catch (_: BatchRejectedException) {
+            false
         }
         if (ok && notify) notifySync()
         return ok

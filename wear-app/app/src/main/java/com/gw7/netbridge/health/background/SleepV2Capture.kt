@@ -136,12 +136,10 @@ internal suspend fun captureSleepEpochs(
     beatTracker: String = HealthTrackers.HEART_BEAT_CONTINUOUS,
     beatSource: SensorSource = SensorSource.WEAR,
     onBeatFlush: (suspend () -> Unit)? = null,
-    autoAwakeMotionExit: Boolean = false,
     appendBatch: (suspend (List<HealthRecord>, Boolean) -> Boolean)? = null,
     batchFlushEpochs: Int = 10,
     wakeChannel: Channel<Unit>? = null,
-    awakeMotionThreshold: Double = 0.25,
-    awakeMotionEpochs: Int = 3,
+    emitHrWindow: Boolean = true,
     onEpochEmitted: (suspend (Int, HealthRecord) -> Unit)? = null,
     onFinalized: (() -> Unit)? = null,
 ) {
@@ -149,8 +147,6 @@ internal suspend fun captureSleepEpochs(
     var committedEnd = grid.session
     var emittedEpochs = 0
     var interrupted = false
-    var awakeByMotion = false
-    var highMotionEpochs = 0
     val pendingBatch = mutableListOf<HealthRecord>()
     var pendingEpochCount = 0
     var hrBucketStart = -1L
@@ -202,6 +198,7 @@ internal suspend fun captureSleepEpochs(
     }
 
     suspend fun recordEpochHr(record: HealthRecord) {
+        if (!emitHrWindow) return
         val bucketStart = grid.session + ((record.startMs - grid.session) / (60L * EPOCH_MS)) * (60L * EPOCH_MS)
         if (hrBucketStart != -1L && bucketStart != hrBucketStart) {
             buildHrWindowRecord()?.let { hrRecord ->
@@ -234,14 +231,6 @@ internal suspend fun captureSleepEpochs(
             }
             if (!interrupted && record.kind == "sleepEpoch") {
                 onEpochEmitted?.invoke(emittedEpochs, record)
-                if (autoAwakeMotionExit) {
-                    val variance = record.values["motionVariance"]
-                    if (variance != null && variance >= awakeMotionThreshold) {
-                        if (++highMotionEpochs >= awakeMotionEpochs) { awakeByMotion = true; break }
-                    } else if (variance != null) {
-                        highMotionEpochs = 0
-                    }
-                }
             }
         }
     }
@@ -267,7 +256,8 @@ internal suspend fun captureSleepEpochs(
                 throw HealthClientException(HealthFailure.SENSOR_UNAVAILABLE, "Sleep sensor stopped")
             })
             val flushIntervalMs = if (beatSource == SensorSource.SAMSUNG) 60_000L else 25_000L
-            val graceMs = if (beatSource == SensorSource.SAMSUNG) 65_000L else 2_000L
+            // Public accelerometer uses 4 s FIFO batching; keep grace safely above batch latency.
+            val graceMs = if (beatSource == SensorSource.SAMSUNG) 65_000L else 10_000L
             if (onBeatFlush != null) {
                 jobs.add(launch {
                     while (true) {
@@ -296,10 +286,6 @@ internal suspend fun captureSleepEpochs(
                         }
                         SleepV2State.ACTIVE -> {
                             writeThrough(now() - graceMs)
-                            if (awakeByMotion) {
-                                if (onBeatFlush != null) withTimeoutOrNull(2_000) { onBeatFlush() }
-                                break
-                            }
                         }
                     }
                 }
@@ -320,7 +306,7 @@ internal suspend fun captureSleepEpochs(
                 val ending = state()
                 if (ending == SleepV2State.NATURAL_END ||
                     ending == SleepV2State.GRACEFUL_END ||
-                    (ending == SleepV2State.ACTIVE && (committedEnd == grid.end || awakeByMotion))
+                    (ending == SleepV2State.ACTIVE && committedEnd == grid.end)
                 ) {
                     // Sensors are unregistered. Preserve a fully elapsed final epoch inside the
                     // short delivery grace period, never invent the remaining partial epoch.
@@ -355,7 +341,7 @@ internal class SleepV2Capture(
     private val stopRequested: () -> Boolean = { false },
     private val gracefulStopRequested: () -> Boolean = { false },
     private val wakeChannel: Channel<Unit>? = null,
-    private val onEpochCaptured: ((Int) -> Unit)? = null,
+    private val onEpochCaptured: ((Int, Double?) -> Unit)? = null,
     private val onCheckStepWake: (suspend (Int) -> Unit)? = null,
     private val onFinalized: (() -> Unit)? = null,
 ) {
@@ -392,12 +378,11 @@ internal class SleepV2Capture(
         val flush: (suspend () -> Unit)? = if (beatRoute.second == SensorSource.SAMSUNG) {
             {
                 try { client.flush(beatRoute.first) }
+                catch (_: TimeoutCancellationException) { }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { }
             }
         } else null
-        val spotScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        var spotJob: Job? = null
         try {
             lock.acquire(MAX_EPOCHS * EPOCH_MS + 60_000)
             captureSleepEpochs(
@@ -419,32 +404,15 @@ internal class SleepV2Capture(
                 beatTracker = beatRoute.first,
                 beatSource = beatRoute.second,
                 onBeatFlush = flush,
-                autoAwakeMotionExit = config.scheduleStartHour == null,
                 appendBatch = { records, notify -> store.appendBatch(records, config, notify = notify) },
                 batchFlushEpochs = 10,
                 wakeChannel = wakeChannel,
+                emitHrWindow = config.heartRateMode != HeartRateMode.MANUAL_ONLY,
                 onEpochEmitted = { count, record ->
-                    onEpochCaptured?.invoke(count)
                     val variance = record.values["motionVariance"]
-                    if (count >= 60 && variance != null && variance >= 0.15) {
+                    onEpochCaptured?.invoke(count, variance)
+                    if (count >= 60 && variance != null && variance >= 0.25) {
                         onCheckStepWake?.invoke(count)
-                    }
-                    if (count >= 180 && variance != null && variance < 0.04 &&
-                        !powerPaused(context) && spotJob?.isActive != true
-                    ) {
-                        val now = System.currentTimeMillis()
-                        val spo2Due = config.sleepSpo2 && HealthBackground.isPeriodicSpotDue(context, true, now)
-                        val tempDue = config.sleepSkinTemp && HealthBackground.isPeriodicSpotDue(context, false, now)
-                        if (spo2Due || tempDue) {
-                            spotJob = spotScope.launch {
-                                try {
-                                    withTimeoutOrNull(75_000L) {
-                                        HeartMonitor(context, store, config).capturePeriodicSpots(checkStillForSpo2 = false)
-                                    }
-                                } catch (e: CancellationException) { throw e }
-                                catch (_: Exception) { }
-                            }
-                        }
                     }
                 },
                 onFinalized = {
@@ -453,7 +421,6 @@ internal class SleepV2Capture(
                 },
             )
         } finally {
-            spotScope.cancel()
             if (lock.isHeld) lock.release()
         }
     }

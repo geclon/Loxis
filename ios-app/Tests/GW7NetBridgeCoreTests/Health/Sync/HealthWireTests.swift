@@ -525,24 +525,34 @@ extension HealthWireTests {
         }
         // Without sleepFeaturesEnabled, multi-record sleep batch is rejected with full count (no partial writes).
         deliverBatch(encoded16, sleep: true, expecting: .rejected(recordCount: 16))
+        deliverBatch(Data("{}".utf8), sleep: true, expecting: .rejected(recordCount: 0))
         XCTAssertTrue(try sync.summaries().isEmpty)
 
         // With sleepFeaturesEnabled, all 60 epochs save in 16-row chunks + 12-row tail.
         XCTAssertTrue(sync.setSleepFeaturesEnabled(true, expectedPeerId: peer.uuidString))
         let token = sync.dashboardAuthorization
         sync.pullStarted(token)
+        XCTAssertFalse(sync.allowMarkerlessRecovery)
         for chunkStart in stride(from: 0, to: epochs.count, by: 16) {
             let slice = Array(epochs[chunkStart..<min(chunkStart + 16, epochs.count)])
             deliverBatch(try HealthWire.encode(Envelope(records: slice)), sleep: true, expecting: .savedBatch)
         }
         // Single-record envelope returns savedSingle(id) for legacy 0x02 receipt.
         deliverBatch(try HealthWire.records(row), sleep: true, expecting: .savedSingle(row.id))
-        sync.pullFinished(token, success: true)
 
-        // dashboardSnapshot unseals payloads for a settled markerless 60-epoch night, but NOT while in progress.
+        // While pulling or after a failed pull, markerless recovery stays blocked (no partial-pull classification).
         let lastEnd: Int64 = start + Int64(epochs.count) * 30_000
         let inProgress = Date(timeIntervalSince1970: Double(lastEnd + CoreMLSleepStageV2.settledGapMs - 1_000) / 1000)
         let settled = Date(timeIntervalSince1970: Double(lastEnd + CoreMLSleepStageV2.settledGapMs + 1_000) / 1000)
+        XCTAssertTrue(try sync.dashboardSnapshot(now: settled).analyticsRecords.allSatisfy { $0.payloadBase64 == nil })
+        sync.pullFinished(token, success: false)
+        XCTAssertFalse(sync.allowMarkerlessRecovery)
+        XCTAssertTrue(try sync.dashboardSnapshot(now: settled).analyticsRecords.allSatisfy { $0.payloadBase64 == nil })
+
+        // Clean pull completion re-enables markerless recovery for settled (>= 10 min) contiguous sessions.
+        sync.pullStarted(token)
+        sync.pullFinished(token, success: true)
+        XCTAssertTrue(sync.allowMarkerlessRecovery)
         XCTAssertTrue(try sync.dashboardSnapshot(now: inProgress).analyticsRecords.allSatisfy { $0.payloadBase64 == nil })
         let unsealed = try sync.dashboardSnapshot(now: settled)
         XCTAssertEqual(unsealed.analyticsRecords.filter { $0.kind == "sleepEpoch" && $0.payloadBase64 != nil }.count, 60)

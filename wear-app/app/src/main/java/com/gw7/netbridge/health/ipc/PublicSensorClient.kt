@@ -13,6 +13,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -100,5 +101,5 @@ internal class PublicSensorClient(
                 flushJob?.cancel()
                 sensors.unregisterListener(listener)
             }
-        }.flowOn(Dispatchers.Default)
+        }.buffer(512).flowOn(Dispatchers.Default)
 }

@@ -21,6 +21,89 @@ import android.content.IntentFilter
 import com.gw7.netbridge.health.ipc.SensorSource
 import com.gw7.netbridge.health.measure.SamsungMeasurements
 
+/** Corroborated automatic wake detector. Enforces >= 60 epochs (30 min) minimum,
+ * distinct unlocked screen-on sessions, safe midnight step re-baselining, and
+ * rejects isolated motion or locked 20s notification glances. */
+internal class WakeDetector(
+    private val minEpochs: Int = 60,
+    private val screenHoldMs: Long = 20_000L,
+    private val windowMs: Long = 180_000L,
+    private val stepDeltaThreshold: Int = 15,
+    private val highMotionThreshold: Double = 0.25,
+    private val highMotionEpochsRequired: Int = 3,
+) {
+    private var capturedEpochs = 0
+    private var baselineSteps: Int? = null
+    private var screenOnAt: Long? = null
+    private var lastScreenOnAt: Long = -1L
+    private var unlockedThisScreenOn = false
+    private val unlockedSessions = ArrayDeque<Long>()
+    private var highMotionStreak = 0
+
+    fun reset(initialSteps: Int? = null) {
+        capturedEpochs = 0
+        baselineSteps = initialSteps
+        screenOnAt = null
+        lastScreenOnAt = -1L
+        unlockedThisScreenOn = false
+        unlockedSessions.clear()
+        highMotionStreak = 0
+    }
+
+    fun onScreenOn(nowElapsed: Long) {
+        screenOnAt = nowElapsed
+        lastScreenOnAt = nowElapsed
+        unlockedThisScreenOn = false
+    }
+
+    fun onScreenOff() {
+        screenOnAt = null
+        unlockedThisScreenOn = false
+    }
+
+    /** Returns true when unlocked session triggers wake (>= 2 distinct unlocked sessions in 3 min,
+     * sustained >= 20s unlocked hold, or >= 3 high-motion epochs corroborated by this unlock). */
+    fun onUserPresent(nowElapsed: Long): Boolean {
+        val started = screenOnAt ?: return false
+        if (unlockedThisScreenOn) return false
+        unlockedThisScreenOn = true
+        unlockedSessions.addLast(nowElapsed)
+        while (unlockedSessions.isNotEmpty() && nowElapsed - unlockedSessions.first() > windowMs) {
+            unlockedSessions.removeFirst()
+        }
+        if (capturedEpochs < minEpochs) return false
+        return unlockedSessions.size >= 2 ||
+            (nowElapsed - started >= screenHoldMs) ||
+            highMotionStreak >= highMotionEpochsRequired
+    }
+
+    /** Called when screen stays on for screenHoldMs; wakes only if unlocked during this screen-on. */
+    fun onScreenHoldElapsed(startedAt: Long): Boolean =
+        capturedEpochs >= minEpochs && screenOnAt == startedAt && unlockedThisScreenOn
+
+    /** Returns true if sustained high motion (>= 3 epochs) is corroborated by a recent screen-on. */
+    fun onEpoch(count: Int, motionVariance: Double?, nowElapsed: Long): Boolean {
+        capturedEpochs = count
+        if (motionVariance != null) {
+            if (motionVariance >= highMotionThreshold) highMotionStreak++ else highMotionStreak = 0
+        }
+        if (capturedEpochs < minEpochs || highMotionStreak < highMotionEpochsRequired) return false
+        return lastScreenOnAt >= 0L && nowElapsed - lastScreenOnAt <= windowMs
+    }
+
+    /** Midnight-safe step check: re-baselines lazily if baseline is null or counter decreased. */
+    fun onSteps(currentSteps: Int?, epochs: Int = capturedEpochs): Boolean {
+        capturedEpochs = maxOf(capturedEpochs, epochs)
+        val current = currentSteps ?: return false
+        val base = baselineSteps
+        if (base == null || current < base) {
+            baselineSteps = current
+            return false
+        }
+        return capturedEpochs >= minEpochs && (current - base) >= stepDeltaThreshold
+    }
+}
+
 /** User-visible bounded capture. Sensor flows (and hence listeners) are cancelled between cycles.
  * Health Services does the idle sleep detection; no always-on movement polling. */
 class OvernightService : Service() {
@@ -32,13 +115,11 @@ class OvernightService : Service() {
     @Volatile private var lowBatteryStop=false
     @Volatile private var manualWake=false
     @Volatile private var autoWakeTriggered=false
-    @Volatile private var capturedEpochs=0
     @Volatile private var sleepV2Active=false
-    @Volatile private var wakeBaselineSteps: Int? = null
+    private val wakeDetector = WakeDetector()
+    private val wakeLock = Any()
     private val wakeChannel = Channel<Unit>(Channel.CONFLATED)
-    private var screenOnAtElapsed: Long? = null
     private var screenOnJob: Job? = null
-    private val screenOnHistory = ArrayDeque<Long>()
     private val night = MutableStateFlow(false)
 
     private fun requestGracefulExit(timeoutMs: Long = 3_500L) {
@@ -80,39 +161,30 @@ class OvernightService : Service() {
                         }
                     }
                 }
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                Intent.ACTION_SCREEN_ON -> {
                     if (!sleepV2Active) return
                     val nowElapsed = SystemClock.elapsedRealtime()
-                    val duplicateUserPresent = intent.action == Intent.ACTION_USER_PRESENT &&
-                        screenOnAtElapsed != null && nowElapsed - (screenOnAtElapsed ?: 0L) < 2_000L
-                    if (!duplicateUserPresent) {
-                        screenOnHistory.addLast(nowElapsed)
-                        while (screenOnHistory.isNotEmpty() && nowElapsed - screenOnHistory.first() > 180_000L) {
-                            screenOnHistory.removeFirst()
-                        }
+                    synchronized(wakeLock) { wakeDetector.onScreenOn(nowElapsed) }
+                    screenOnJob?.cancel()
+                    screenOnJob = scope.launch {
+                        delay(20_000L)
+                        val shouldWake = synchronized(wakeLock) { sleepV2Active && wakeDetector.onScreenHoldElapsed(nowElapsed) }
+                        if (shouldWake) triggerAutoWake()
                     }
-                    if (capturedEpochs >= 60 && screenOnHistory.size >= 2) {
+                    scope.launch(Dispatchers.IO) { checkStepWake(-1) }
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    if (!sleepV2Active) return
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    val shouldWake = synchronized(wakeLock) { wakeDetector.onUserPresent(nowElapsed) }
+                    if (shouldWake) {
                         triggerAutoWake()
                         return
                     }
-                    if (screenOnAtElapsed == null) {
-                        screenOnAtElapsed = nowElapsed
-                        screenOnJob?.cancel()
-                        screenOnJob = scope.launch {
-                            delay(20_000L)
-                            if (screenOnAtElapsed == nowElapsed && sleepV2Active && capturedEpochs >= 60) {
-                                triggerAutoWake()
-                            }
-                        }
-                    }
-                    if (capturedEpochs >= 60 && wakeBaselineSteps != null) {
-                        scope.launch(Dispatchers.IO) {
-                            checkStepWake(capturedEpochs)
-                        }
-                    }
+                    scope.launch(Dispatchers.IO) { checkStepWake(-1) }
                 }
                 Intent.ACTION_SCREEN_OFF -> {
-                    screenOnAtElapsed = null
+                    synchronized(wakeLock) { wakeDetector.onScreenOff() }
                     screenOnJob?.cancel()
                     screenOnJob = null
                 }
@@ -121,14 +193,16 @@ class OvernightService : Service() {
     }
 
     private suspend fun checkStepWake(epochs: Int) {
-        if (epochs < 60 || autoWakeTriggered || manualWake || userOrPowerStop) return
-        val base = wakeBaselineSteps ?: return
+        if (autoWakeTriggered || manualWake || userOrPowerStop) return
         runCatching {
             val app = applicationContext
             if (HealthBackground.activityGranted(app)) {
                 HealthBackground.flushPassive(app)
                 val current = HealthRecordStore(app).observedStepsToday()
-                if (current != null && current - base >= 15) triggerAutoWake()
+                val shouldWake = synchronized(wakeLock) {
+                    if (epochs >= 0) wakeDetector.onSteps(current, epochs) else wakeDetector.onSteps(current)
+                }
+                if (shouldWake) triggerAutoWake()
             }
         }
     }
@@ -219,8 +293,8 @@ class OvernightService : Service() {
             // V2 never falls through to raw/legacy routes; after natural wake run throttled SpO2/temp spots if due.
             sleepV2Active = true
             sleeping = true
-            capturedEpochs = 0
-            wakeBaselineSteps = runCatching { store.observedStepsToday() }.getOrNull()
+            val initialSteps = runCatching { store.observedStepsToday() }.getOrNull()
+            synchronized(wakeLock) { wakeDetector.reset(initialSteps) }
             try {
                 SleepV2Capture(
                     context = this,
@@ -230,7 +304,12 @@ class OvernightService : Service() {
                     stopRequested = { userOrPowerStop },
                     gracefulStopRequested = { lowBatteryStop || manualWake || autoWakeTriggered },
                     wakeChannel = wakeChannel,
-                    onEpochCaptured = { count -> capturedEpochs = count },
+                    onEpochCaptured = { count, variance ->
+                        val shouldWake = synchronized(wakeLock) {
+                            wakeDetector.onEpoch(count, variance, SystemClock.elapsedRealtime())
+                        }
+                        if (shouldWake) triggerAutoWake()
+                    },
                     onCheckStepWake = ::checkStepWake,
                 ).run()
             } finally {

@@ -396,4 +396,21 @@ class HealthRecordStoreTest {
         assertNull(store.lastAcknowledgedBatch("other"))
         assertEquals(batch.drop(3).map { it.id }, store.pending(10).map { it.id })
     }
+
+    @Test fun appendBatchRollsBackAtomicallyOnMidBatchFailure() = runBlocking {
+        store.configure(HealthSettings(enabled = true), t)
+        val valid = record(10)
+        // Sleep epoch fails when sleepV2 is disabled; whole batch must roll back.
+        val rejected = HealthRecord(
+            stableId("bad-epoch"),
+            "sleepEpoch",
+            t - t % 30_000,
+            t - t % 30_000 + 30_000,
+            mapOf("sessionMs" to (t - t % 30_000).toDouble(), "accSamples" to 0.0),
+            "wear",
+            "unknown"
+        )
+        assertFalse(store.appendBatch(listOf(valid, rejected), notify = false))
+        assertTrue(store.pending(10).isEmpty())
+    }
 }

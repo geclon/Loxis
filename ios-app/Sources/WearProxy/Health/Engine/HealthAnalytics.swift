@@ -136,6 +136,7 @@ struct HealthV2NightCache {
 
 enum HealthAnalytics {
     static func dashboard(records: [HealthRecord], now: Date = Date(), calendar: Calendar = .current,
+                          allowMarkerlessRecovery: Bool = true,
                           classifier: any HealthWindowClassifying = MotionWindowClassifier(),
                           stageClassifier: any HealthSleepStageClassifying = CoreMLSleepStageClassifier(),
                           v2Stages: (([HealthRecord], [HealthRecord]) -> [HealthSleepStageWindow])? = nil) -> HealthDashboardSummary {
@@ -168,11 +169,12 @@ enum HealthAnalytics {
         }
 
         let keys = Set(groups.keys).union(markers.keys).sorted()
+        let markerlessNowMs: Int64? = allowMarkerlessRecovery ? endMs : nil
         let stageRunner: ([HealthRecord], [HealthRecord]) -> [HealthSleepStageWindow] = v2Stages ?? { epochs, marks in
-            CoreMLSleepStageV2.stages(records: epochs, markers: marks, nowMs: endMs)
+            CoreMLSleepStageV2.stages(records: epochs, markers: marks, nowMs: markerlessNowMs)
         }
         var nights = keys.map { key in
-            summarize(groups[key] ?? [], markers: markers[key] ?? [], nowMs: endMs, classifier: classifier,
+            summarize(groups[key] ?? [], markers: markers[key] ?? [], nowMs: markerlessNowMs, classifier: classifier,
                       stageClassifier: stageClassifier, v2Stages: stageRunner)
         }
         guard let key = keys.last, var latest = nights.last else {
@@ -379,7 +381,7 @@ enum HealthAnalytics {
             HealthSleepStageWindow(recordID: feature.recordID, start: feature.start, end: feature.end, stage: index < classified.count ? classified[index] : .unknown)
         }
         let effectiveMarkers = CoreMLSleepStageV2.resolvedMarkers(records: capture, markers: activeMarkers, nowMs: nowMs)
-        let stageWindows = !hasV2 ? legacyStages : v2Stages(capture, effectiveMarkers)
+        let stageWindows = !hasV2 ? legacyStages : (effectiveMarkers.isEmpty ? [] : v2Stages(capture, effectiveMarkers))
         let observed = stageWindows.filter { $0.stage != .unknown }
         let duration = observed.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
         let sleeping = observed.filter { $0.stage != .awake }.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }

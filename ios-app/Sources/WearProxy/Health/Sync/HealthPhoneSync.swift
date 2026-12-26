@@ -157,9 +157,8 @@ final class HealthInbox {
     }
 
     // Stage and publish 1..16 records in one disk work item. All rows are validated and
-    // conflict-checked before writing any file. Atomic `.completeFileProtection` writes
-    // and the revocation gate remain intact; redundant per-epoch fsync is skipped while
-    // `deferDirSync` is active and flushed unconditionally at pull completion.
+    // conflict-checked before writing any file. Each written file is fsync'd and the
+    // directory is fsync'd once per batch before returning so ACKs are crash-safe.
     @discardableResult func commitBatch(_ rows: [HealthRecord], deferDirSync: Bool = false,
                                         publish: (HealthRecord, () throws -> Void) throws -> Void = { _, body in try body() }) throws -> Bool {
         guard !rows.isEmpty else { return false }
@@ -217,7 +216,7 @@ final class HealthInbox {
             for (row, data) in encoded {
                 let target = file(row.id)
                 defer { try? fm.removeItem(at: staging) }
-                try durableWrite(data, to: staging, sync: !(deferDirSync && row.kind == "sleepEpoch"))
+                try durableWrite(data, to: staging, sync: true)
                 beforePublish?()
                 try publish(row) { try self.fm.moveItem(at: staging, to: target) }
                 inserted = true
@@ -228,14 +227,7 @@ final class HealthInbox {
         for row in rows where !deleted.contains(row.id) {
             summaryCache?[row.id] = row.withoutPayload
         }
-        let wroteNonEpoch = toWrite.contains { $0.kind != "sleepEpoch" }
-        if deferDirSync && !wroteNonEpoch {
-            dirSyncPending = true
-            commitsSinceDirSync += rows.count
-            if commitsSinceDirSync >= Self.deferredDirSyncBatch {
-                try flushDir()
-            }
-        } else if !toWrite.isEmpty || !existingNonEpoch.isEmpty {
+        if !toWrite.isEmpty || !existingNonEpoch.isEmpty {
             try syncDirectory(dir)
             dirSyncPending = false
             commitsSinceDirSync = 0
@@ -320,8 +312,10 @@ public final class HealthPhoneSync: @unchecked Sendable {
     typealias Pull = (UUID, UUID, @escaping (Bool) -> Void) -> Void
     private var pull: Pull?
     private var pulling: UUID?
+    private var lastPullFailed = false
     private var lastSuccess: (peer: UUID, date: Date)?
     public var isSyncing: Bool { locked { pulling == epoch } }
+    public var allowMarkerlessRecovery: Bool { locked { pulling != epoch && !lastPullFailed } }
     public var lastSync: Date? { locked { lastSuccess?.peer == live ? lastSuccess?.date : nil } }
     public var canSync: Bool { locked { live.map(allowed) == true } }
 
@@ -355,6 +349,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
         locked {
             guard pulling == authorization else { return }
             pulling = nil
+            lastPullFailed = !success
             if success, let live, epoch == authorization, allowed(live) {
                 lastSuccess = (live, Date())
             }
@@ -389,12 +384,20 @@ public final class HealthPhoneSync: @unchecked Sendable {
         publicationGate.lock(); defer { publicationGate.unlock() }; return try body()
     }
     private func refreshPin(available: Bool) {
+        var shouldSync = false
         gate {
             let pin = available ? persistedPin() : nil
             let sleep = persistedSleepPeer(pin)
-            locked { approvedPeer = pin; approvedSleepPeer = sleep; epoch = UUID(); pulling = nil }
+            locked {
+                approvedPeer = pin
+                approvedSleepPeer = sleep
+                epoch = UUID()
+                pulling = nil
+                shouldSync = available && live.map(allowed) == true
+            }
         }
         changed()
+        if shouldSync { syncNow() }
     }
     private func locked<T>(_ body:()throws->T) rethrows -> T { lock.lock(); defer{lock.unlock()};return try body() }
     private var pendingChangeWork: DispatchWorkItem?
@@ -468,9 +471,9 @@ public final class HealthPhoneSync: @unchecked Sendable {
                 guard let peer = locked({ erasing ? nil : live }), peer.uuidString == expectedPeerId else { return false }
                 do { try pin(peer) } catch { return false }
                 let sleep = persistedSleepPeer(peer.uuidString)
-                locked { approvedPeer = peer.uuidString; approvedSleepPeer = sleep; epoch = UUID(); pulling = nil }
+                locked { approvedPeer = peer.uuidString; approvedSleepPeer = sleep; epoch = UUID(); pulling = nil; lastPullFailed = false }
             } else {
-                locked { approvedPeer = nil; approvedSleepPeer = nil; lastSuccess = nil; epoch = UUID(); pulling = nil }
+                locked { approvedPeer = nil; approvedSleepPeer = nil; lastSuccess = nil; epoch = UUID(); pulling = nil; lastPullFailed = false }
                 forgetSleepPeer()
                 defaults.removeObject(forKey: Self.key)
                 defaults.removeObject(forKey: "loxis_health_raw")
@@ -523,13 +526,14 @@ public final class HealthPhoneSync: @unchecked Sendable {
     }
     public var dashboardAuthorization: UUID { locked { epoch } }
     public var dashboardContentRevision:UUID { locked { contentRevision } }
-    public func dashboardSnapshot(now: Date = Date()) throws -> (summaries:[HealthRecord], analyticsRecords:[HealthRecord], contentRevision:UUID) {
+    public func dashboardSnapshot(now: Date = Date(), allowMarkerlessRecovery: Bool? = nil) throws -> (summaries:[HealthRecord], analyticsRecords:[HealthRecord], contentRevision:UUID) {
         let revision = dashboardAuthorization
+        let recovery = allowMarkerlessRecovery ?? self.allowMarkerlessRecovery
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         return try disk.sync {
             let rows = try inbox.summaries()
             func permitted() -> Bool { locked { revision == epoch && sleepFeaturesEnabled } }
-            let analytics = permitted() ? try inbox.dashboardRecords(rows, nowMs: nowMs, stillAllowed: permitted) : []
+            let analytics = permitted() ? try inbox.dashboardRecords(rows, nowMs: recovery ? nowMs : nil, stillAllowed: permitted) : []
             return (rows,permitted() ? analytics : rows.filter { !$0.isSleepFeature }, dashboardContentRevision)
         }
     }

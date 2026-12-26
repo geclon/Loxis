@@ -461,8 +461,9 @@ final class HealthMailboxClient {
                 case .savedBatch:
                     receipt = Data([7]) + Data(SHA256.hash(data:envelope).prefix(16))
                 case .rejected(let count):
-                    if wasBatch && count > 1 {
-                        // Isolate any bad record in single-record mode without skipping valid siblings.
+                    if wasBatch {
+                        // Fall back to single-record mode on any batch rejection (including JSON
+                        // decode failures with count == 0) so 0x06 is only sent in single-record mode.
                         self.batchRecords = false
                         self.cursor = HealthReadCursor()
                         if self.phase == .confirming {
@@ -472,6 +473,7 @@ final class HealthMailboxClient {
                         }
                         return
                     }
+                    _ = count
                     HealthPhoneSync.shared.report("A rejected record was left on the watch.")
                     guard self.pullMode.streaming else { self.clear(); return }
                     self.skipped = true

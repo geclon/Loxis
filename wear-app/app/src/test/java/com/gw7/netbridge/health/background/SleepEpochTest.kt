@@ -328,23 +328,23 @@ class SleepEpochTest {
         }
     }
 
-    @Test fun autoAwakeMotionExitStopsAfterThreeConsecutiveActiveEpochs() = runBlocking {
+    @Test fun motionAloneNeverExitsCaptureAndWakeDetectorRequiresSixtyEpochsAndCorroboration() = runBlocking {
+        // 1. captureSleepEpochs no longer breaks early on 3 high-motion epochs alone.
         var time = start
         val records = mutableListOf<HealthRecord>()
         captureSleepEpochs(
             grid = SleepEpochGrid(start),
             now = { time },
-            state = { SleepV2State.ACTIVE },
+            state = { if (time >= start + 5 * 30_000L + 12_000L) SleepV2State.NATURAL_END else SleepV2State.ACTIVE },
             samples = { tracker -> flow {
                 if (tracker == HealthTrackers.ACCELEROMETER_CONTINUOUS) {
-                    // Emit 5 active epochs as time advances; default threshold 0.25 x 3 epochs exits at 3.
                     for (epoch in 0 until 5) {
                         for (bin in 0 until 675) {
                             val t = start + epoch * 30_000L + bin * 40L
                             if (t > time) time = t
                             emit(motion(t, if (bin % 2 == 0) 9.2f else 10.4f))
                         }
-                        time = start + (epoch + 1) * 30_000L + 2_500L
+                        time = start + (epoch + 1) * 30_000L + 12_000L
                         yield()
                     }
                 }
@@ -352,11 +352,92 @@ class SleepEpochTest {
             } },
             append = { record -> records.add(record); true },
             waitMs = { dt -> time += dt; yield() },
-            autoAwakeMotionExit = true,
         )
-        assertEquals(3, records.count { it.kind == "sleepEpoch" })
+        assertEquals(5, records.count { it.kind == "sleepEpoch" })
         assertEquals("sleepSession", records.last().kind)
-        assertEquals(3.0, records.last().values.getValue("epochs"), 0.0)
+
+        // 2. WakeDetector enforces >= 60 epochs, unlock corroboration, and midnight-safe steps.
+        val detector = WakeDetector()
+        detector.reset(initialSteps = null)
+        // Below 60 epochs nothing triggers auto-wake.
+        detector.onScreenOn(1_000L)
+        assertFalse(detector.onUserPresent(2_000L))
+        assertFalse(detector.onScreenHoldElapsed(1_000L))
+        assertFalse(detector.onEpoch(59, 1.0, 3_000L))
+        assertFalse(detector.onSteps(500, 59)) // first reading re-baselines to 500
+        assertFalse(detector.onSteps(600, 59)) // delta=100, still < 60 epochs
+
+        // Midnight rollover re-baselines instead of firing false delta.
+        detector.reset(initialSteps = 8_000)
+        assertFalse(detector.onSteps(5, 60))
+        assertFalse(detector.onSteps(19, 60))
+        assertTrue(detector.onSteps(20, 60))
+
+        // 20s screen-on WITHOUT unlock (notification glance) never wakes.
+        detector.reset(initialSteps = 100)
+        assertFalse(detector.onEpoch(60, 0.01, 0L))
+        detector.onScreenOn(10_000L)
+        assertFalse(detector.onScreenHoldElapsed(10_000L))
+        // Unlocking during that screen-on allows hold expiry to wake.
+        detector.onUserPresent(15_000L)
+        assertTrue(detector.onScreenHoldElapsed(10_000L))
+
+        // Duplicate USER_PRESENT in same screen-on never double-counts; 2nd distinct unlocked session wakes.
+        detector.reset(initialSteps = 100)
+        detector.onEpoch(60, 0.01, 0L)
+        detector.onScreenOn(1_000L)
+        assertFalse(detector.onUserPresent(2_000L))
+        assertFalse(detector.onUserPresent(3_000L)) // duplicate ignored
+        detector.onScreenOff()
+        detector.onScreenOn(30_000L)
+        assertTrue(detector.onUserPresent(31_000L))
+
+        // Isolated high motion (no screen-on) never wakes even after 60 epochs.
+        detector.reset(initialSteps = 100)
+        assertFalse(detector.onEpoch(60, 0.5, 100_000L))
+        assertFalse(detector.onEpoch(61, 0.5, 130_000L))
+        assertFalse(detector.onEpoch(62, 0.5, 160_000L))
+        // Corroborated by recent screen-on -> wakes.
+        detector.onScreenOn(170_000L)
+        assertTrue(detector.onEpoch(63, 0.5, 190_000L))
+    }
+
+    @Test fun manualOnlyModeSuppressesOvernightHeartRateSummaryAndTimeoutFlushSurvives() = runBlocking {
+        var time = start
+        val records = mutableListOf<HealthRecord>()
+        var flushAttempts = 0
+        captureSleepEpochs(
+            grid = SleepEpochGrid(start),
+            now = { time },
+            state = { if (time >= start + 190_000L) SleepV2State.NATURAL_END else SleepV2State.ACTIVE },
+            samples = { tracker -> flow {
+                if (tracker == HealthTrackers.HEART_RATE_CONTINUOUS) {
+                    for (sec in 1..15) {
+                        val t = start + sec * 1_000L
+                        if (t > time) time = t
+                        emit(samsungHr(t, 1, 800 to 0))
+                    }
+                }
+                awaitCancellation()
+            } },
+            append = { r -> records.add(r); true },
+            waitMs = { dt -> time += dt; yield() },
+            beatTracker = HealthTrackers.HEART_RATE_CONTINUOUS,
+            beatSource = SensorSource.SAMSUNG,
+            onBeatFlush = {
+                flushAttempts++
+                try {
+                    withTimeout(1) { delay(5_000) }
+                } catch (_: TimeoutCancellationException) {
+                    // Mirrors SleepV2Capture's flush lambda: timeout must not kill periodic loop.
+                }
+            },
+            emitHrWindow = false,
+        )
+        assertTrue(flushAttempts >= 2)
+        assertTrue(records.any { it.kind == "sleepEpoch" && it.values.containsKey("hrMedianBpm") })
+        assertTrue(records.none { it.kind == "heartRate" })
+        assertEquals("sleepSession", records.last().kind)
     }
 
     @Test fun gracefulEndEmitsSessionOnlyWithAtLeastSixtyEpochsAndFlushesSilentlyDuringNight() = runBlocking {
@@ -373,11 +454,14 @@ class SleepEpochTest {
                 samples = { tracker -> flow {
                     if (tracker == HealthTrackers.HEART_BEAT_CONTINUOUS) {
                         for (ep in 0 until targetEpochs) {
+                            val epStart = start + ep * 30_000L
+                            while (time < epStart) yield()
                             for (b in 0 until 10) {
-                                val t = start + ep * 30_000L + (b + 1) * 1_000L
+                                val t = epStart + (b + 1) * 1_000L
                                 if (t > time) time = t
                                 emit(beat(t, if (ep % 2 == 0) 1000 else 800))
                             }
+                            yield()
                         }
                     }
                     awaitCancellation()
@@ -417,7 +501,7 @@ class SleepEpochTest {
     }
 
     @Test fun sleepV2AccelerometerUsesBatchedLowRateParameters() {
-        assertEquals(38_000, com.gw7.netbridge.health.ipc.HealthPlatformClient.SLEEP_V2_ACCEL_PERIOD_US)
-        assertEquals(8_000_000, com.gw7.netbridge.health.ipc.HealthPlatformClient.SLEEP_V2_ACCEL_BATCH_US)
+        assertEquals(20_000, com.gw7.netbridge.health.ipc.HealthPlatformClient.SLEEP_V2_ACCEL_PERIOD_US)
+        assertEquals(4_000_000, com.gw7.netbridge.health.ipc.HealthPlatformClient.SLEEP_V2_ACCEL_BATCH_US)
     }
 }

@@ -303,6 +303,15 @@ final class HealthEngineTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(incomplete.latestNight).stageWindows.isEmpty)
         XCTAssertNil(incomplete.latestNight?.sleepScore)
         XCTAssertNil(incomplete.readiness)
+
+        // When allowMarkerlessRecovery is false (active or failed pull), even a contiguous markerless night stays blocked.
+        let blocked = HealthAnalytics.dashboard(records: rows, now: now, calendar: utc, allowMarkerlessRecovery: false) { _, _ in
+            XCTFail("Unfinished/failed pull must not classify markerless night")
+            return []
+        }
+        XCTAssertTrue(try XCTUnwrap(blocked.latestNight).stageWindows.isEmpty)
+        XCTAssertNil(blocked.latestNight?.sleepScore)
+        XCTAssertNil(blocked.readiness)
     }
 
     func testMarkerOnlyNeverStagesLegacyData() throws {

@@ -257,11 +257,11 @@ object HealthWatchSync {
             val proof = b.copyOfRange(1, 17)
             val proofHex = proof.joinToString("") { "%02x".format(it) }
             val batchCommit = synchronized(this) {
-                if (!allowed(c, p) || !batchRecords) return false
+                if (!allowed(c, p)) return false
                 val data = bytes
                 val expectedIds = currentEnvelopeIds
                 val count = currentEnvelopeCount
-                val completed = data != null && count > 1 && pos + lastLength == data.size &&
+                val completed = batchRecords && data != null && count > 1 && pos + lastLength == data.size &&
                     batch.size >= count && batch.take(count).map { it.id } == expectedIds &&
                     java.security.MessageDigest.isEqual(
                         java.security.MessageDigest.getInstance("SHA-256").digest(data).copyOf(16),
