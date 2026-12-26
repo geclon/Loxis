@@ -30,6 +30,23 @@ Bluetooth manager
     XX:XX:XX:XX:07:08 0x7a020c
 '@
 $wcs = 'Companion address=00:11:22:33:03:04 Companion type=BLE Companion OS type=Android'
+$legacyBt = @'
+Bluetooth manager
+  State: ON
+  Bonded devices:
+    02:00:00:00:00:15 [ DUAL ] iPhone 15
+    00:11:22:33:00:01 [ CLASSIC ] Headphones
+  Devices in DB:
+'@
+$legacyWcs = "Companion address=02:00:00:00:00:15 Companion type=BLE Companion OS type=iOS`nServer status: Started"
+$legacyState = Parse-WatchCompanionState $legacyWcs $legacyBt
+Assert-True ($legacyState.BondsComplete -and $legacyState.HasIphone) 'Wear OS 3 iPhone bond was missed'
+Assert-True ((Get-CompanionStatus $legacyWcs $legacyBt (Get-Companion $legacyWcs) $legacyState) -eq 'iphone') 'Wear OS 3 iPhone companion was not verified'
+$addressOnlyWcs = 'Companion address=02:00:00:00:00:15'
+Assert-True ((Get-CompanionStatus $addressOnlyWcs $legacyBt $null (Parse-WatchCompanionState $addressOnlyWcs $legacyBt)) -eq 'iphone') 'Wear OS 3 companion without OS type was not verified'
+$redactedLegacyWcs = "Companion address=<redacted> Companion type=BLE`nCompanion proxy [ 02:00:00:00:00:15 ] iPhone 15`nServer status=Started Companion set=true"
+Assert-True ((Get-CompanionStatus $redactedLegacyWcs $legacyBt (Get-Companion $redactedLegacyWcs) (Parse-WatchCompanionState $redactedLegacyWcs $legacyBt)) -eq 'iphone') 'Wear OS 3 redacted companion address with proxy MAC was not verified'
+Assert-True (!(Parse-WatchCompanionState $legacyWcs ($legacyBt -replace '\[ DUAL \] iPhone', '[ DUAL ] Speaker for iPhone')).HasIphone) 'An accessory mentioning iPhone was classified as an iPhone'
 $parsed = Parse-WatchCompanionState $wcs $bt
 Assert-True ($parsed.BondsComplete -and $parsed.BondedDevices.Count -eq 3) 'Incorrect Android 17 bond count'
 Assert-True ($parsed.IphoneEntries.Count -eq 1 -and $parsed.CompanionEntry.IsIphone) 'LE UUID assigned to wrong device'
@@ -217,6 +234,8 @@ function Reset-RepairMock {
     $script:preBootCompanion = "Error: historical`nCompanion address=$($old.Mac) Companion type=BLE Companion OS type=Android`nCompanion proxy [ XX:XX:XX:XX:05:06 ] Other phone"
     $script:startWithIphone = $false
     $script:watchSdk = '37'
+    $script:osMode = '1'
+    $script:ignoreOsModeWrite = $false
     $script:runtime = '1'
     $script:runtimeAfterReboot = '3'
     $script:ignoreRuntimeWrite = $false
@@ -259,7 +278,13 @@ function Invoke-LoxisAdb($AdbArgs, $TimeoutMs) {
             }
             return (New-AdbReply $script:runtime)
         }
+        '^shell settings get global paired_device_os_type$' { return (New-AdbReply $script:osMode) }
         '^shell settings get global ' { return (New-AdbReply '1') }
+        '^shell settings put global paired_device_os_type [12]$' {
+            $script:events.Add("os-mode-$($AdbArgs[-1])")
+            if (!$script:ignoreOsModeWrite) { $script:osMode = $AdbArgs[-1] }
+            return (New-AdbReply)
+        }
         '^shell settings put global wear_connectivity_runtime_type 3$' {
             if ($script:booted) {
                 $script:events.Add('runtime-3-postboot')
@@ -323,6 +348,26 @@ function Invoke-LoxisAdb($AdbArgs, $TimeoutMs) {
         default { throw "Unexpected mocked adb command: $command" }
     }
 }
+
+$modernAfter = $script:after
+foreach ($ignoreWrite in @($false, $true)) {
+    Reset-RepairMock
+    $script:watchSdk = '30'
+    $script:startWithIphone = $true
+    $script:postBootCompanion = $legacyWcs
+    $script:after = $legacyBt
+    $script:ignoreOsModeWrite = $ignoreWrite
+    $expectedResult = if ($ignoreWrite) { 1 } else { 0 }
+    Assert-True ((& $repair) -eq $expectedResult -and $script:events.Contains('os-mode-2') -and
+        !$script:events.Contains('unpair') -and !$script:events.Contains('reboot')) 'Wear OS 3 repair failed to enforce or verify iOS mode'
+}
+$script:after = $modernAfter
+Reset-RepairMock
+$script:watchSdk = '31'
+$script:osMode = '2'
+$script:startWithIphone = $true
+$script:postBootCompanion += "`nServer status: Started"
+Assert-True ((& $repair) -eq 0 -and $script:events.Contains('os-mode-1') -and !$script:events.Contains('reboot')) 'API 31 repair failed to restore Android mode'
 
 Reset-RepairMock
 Assert-True ((& $repair) -eq 0) 'Verified removal should complete'

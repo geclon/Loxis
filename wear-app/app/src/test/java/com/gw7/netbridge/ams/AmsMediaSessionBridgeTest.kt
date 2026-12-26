@@ -1093,6 +1093,23 @@ class AmsMediaSessionBridgeTest {
     }
 
     @Test
+    @Config(sdk = [30])
+    fun wearOs3PublishesStandardMediaSessionNotification() {
+        ShadowBuild.setManufacturer("Mobvoi")
+        val bridge = testBridge()
+        try {
+            bridge.update(AmsTrackState(title = "Song", playbackState = AmsPlaybackState.PLAYING), fetchCoverArt = false)
+            val notification = checkNotNull(nowBarNotification())
+            @Suppress("DEPRECATION")
+            val token = notification.extras.getParcelable<MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION)
+            assertEquals(sessionOf(bridge).sessionToken, token)
+            assertNull(notification.extras.getBundle("customDisplayBundle"))
+        } finally {
+            bridge.release()
+        }
+    }
+
+    @Test
     fun routesNowBarToBuiltInPlayerOnOneUi9AndOnNonSamsungWatches() {
         val ultra2Bridge = AmsMediaSessionBridge(
             app,

@@ -784,6 +784,7 @@ internal class AncsNotificationPoster(
     }
 
     private fun panelExtras(appId: String, tag: String, id: Int) = Bundle().apply {
+        if (!Build.MANUFACTURER.equals("samsung", ignoreCase = true)) return@apply
         val display = Bundle().apply {
             // Samsung uses the large icon as the header without drawing a corner badge.
             putBoolean("showLargeIconOnly", true)
@@ -868,6 +869,9 @@ internal class AncsNotificationPoster(
         if (channelsReady) return
         manager.createNotificationChannel(
             NotificationChannel(ALERTS_CHANNEL, context.getStringOrFallback(R.string.wear_ancs, "iPhone notifications"), NotificationManager.IMPORTANCE_HIGH)
+                .apply {
+                    if (!Build.MANUFACTURER.equals("samsung", ignoreCase = true)) enableVibration(true)
+                }
         )
         manager.createNotificationChannel(
             NotificationChannel(

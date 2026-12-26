@@ -23,6 +23,7 @@ import android.media.VolumeProvider
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -508,10 +509,12 @@ internal class AmsMediaSessionBridge(
             }
             if (bitmap == null) return@fetchIconAsync
             store.cachedIconUri(source.iosBundleId)?.let { uri ->
-                runCatching {
-                    context.grantUriPermission(MEDIA_CONTROLLER_PACKAGE, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }.onFailure { Log.w(TAG, "Could not grant Samsung MediaController access to the app icon", it) }
-                session.setExtras(buildExtras(source, uri))
+                if (Build.MANUFACTURER.equals("samsung", ignoreCase = true)) {
+                    runCatching {
+                        context.grantUriPermission(MEDIA_CONTROLLER_PACKAGE, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }.onFailure { Log.w(TAG, "Could not grant Samsung MediaController access to the app icon", it) }
+                    session.setExtras(buildExtras(source, uri))
+                }
             }
             refreshNowBar()
             publishLiveState()
@@ -892,38 +895,9 @@ internal class AmsMediaSessionBridge(
             val largeIcon = Bitmap.createScaledBitmap(artwork, NOW_BAR_ICON_SIZE, NOW_BAR_ICON_SIZE, true).let {
                 if (it.config == Bitmap.Config.ARGB_8888) it else it.copy(Bitmap.Config.ARGB_8888, false)
             }
-            val iconBitmap = nowBar.realArtwork ?: nowBar.appIcon
-            val nowBarIcon = if (iconBitmap != null) {
-                Icon.createWithBitmap(createCircularNowBarBitmap(iconBitmap))
-            } else {
-                Icon.createWithResource(context, source.iconResId)
-            }
             val (colorStart, colorEnd) = extractNowBarPalette(artwork, isRealArtwork, source)
-            val cardTitleView = RemoteViews(context.packageName, R.layout.now_bar_card_text).apply {
-                setTextViewText(R.id.now_bar_card_title, nowBar.title)
-            }
-            val nowBarData = Bundle().apply {
-                putInt("type", 1)
-                putParcelable("cardIconLeft", nowBarIcon)
-                putParcelable("queIcon", nowBarIcon)
-                putParcelable("expandViewIcon", nowBarIcon)
-                putString("cardContents", nowBar.title)
-                putParcelable("cardChronometerRemoteView", cardTitleView)
-                putString("expandPrimaryInfo", nowBar.title)
-                if (nowBar.subtitle.isNotBlank()) putString("expandSecondaryInfo", nowBar.subtitle)
-                putInt("expandChronometerPosition", 1)
-                putInt("cardColorStart", colorStart)
-                putInt("cardColorEnd", colorEnd)
-                putInt("expandViewColorStart", colorStart)
-                putInt("expandViewColorEnd", colorEnd)
-            }
-            val customDisplayBundle = Bundle().apply {
-                putBoolean("enableNowBar", true)
-                putBundle("nowBarData", nowBarData)
-            }
-            val extras = Bundle().apply { putBundle("customDisplayBundle", customDisplayBundle) }
             // Publish the transport notification alongside the active media session.
-            val notification = Notification.Builder(context, CHANNEL_ID)
+            val builder = Notification.Builder(context, CHANNEL_ID)
                 .setSmallIcon(source.iconResId)
                 .setContentTitle(nowBar.title)
                 .setContentText(nowBar.subtitle)
@@ -935,9 +909,41 @@ internal class AmsMediaSessionBridge(
                 .setOngoing(true)
                 .setLocalOnly(true)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .addExtras(extras)
-                .build()
-            manager.notify(NOW_BAR_TAG, NOW_BAR_NOTIFICATION_ID, notification)
+            if (Build.MANUFACTURER.equals("samsung", ignoreCase = true)) {
+                val iconBitmap = nowBar.realArtwork ?: nowBar.appIcon
+                val nowBarIcon = if (iconBitmap != null) {
+                    Icon.createWithBitmap(createCircularNowBarBitmap(iconBitmap))
+                } else {
+                    Icon.createWithResource(context, source.iconResId)
+                }
+                val cardTitleView = RemoteViews(context.packageName, R.layout.now_bar_card_text).apply {
+                    setTextViewText(R.id.now_bar_card_title, nowBar.title)
+                }
+                val nowBarData = Bundle().apply {
+                    putInt("type", 1)
+                    putParcelable("cardIconLeft", nowBarIcon)
+                    putParcelable("queIcon", nowBarIcon)
+                    putParcelable("expandViewIcon", nowBarIcon)
+                    putString("cardContents", nowBar.title)
+                    putParcelable("cardChronometerRemoteView", cardTitleView)
+                    putString("expandPrimaryInfo", nowBar.title)
+                    if (nowBar.subtitle.isNotBlank()) putString("expandSecondaryInfo", nowBar.subtitle)
+                    putInt("expandChronometerPosition", 1)
+                    putInt("cardColorStart", colorStart)
+                    putInt("cardColorEnd", colorEnd)
+                    putInt("expandViewColorStart", colorStart)
+                    putInt("expandViewColorEnd", colorEnd)
+                }
+                builder.addExtras(Bundle().apply {
+                    putBundle("customDisplayBundle", Bundle().apply {
+                        putBoolean("enableNowBar", true)
+                        putBundle("nowBarData", nowBarData)
+                    })
+                })
+            } else {
+                mediaSession?.let { builder.setStyle(Notification.MediaStyle().setMediaSession(it.sessionToken)) }
+            }
+            manager.notify(NOW_BAR_TAG, NOW_BAR_NOTIFICATION_ID, builder.build())
             postedNowBar = nowBar
         } catch (_: SecurityException) {
         }

@@ -104,24 +104,32 @@ internal object ClassicIphoneLocator {
         if (!canConnect(context)) return null
         return try {
             val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return null
-            if (macOverride != null) {
-                require(BluetoothAdapter.checkBluetoothAddress(macOverride.uppercase())) { "Invalid Bluetooth address" }
-                return adapter.bondedDevices.firstOrNull { it.address.equals(macOverride, ignoreCase = true) }
-            }
-            val bonded = adapter.bondedDevices
-            val classic = bonded.filter { it.type != BluetoothDevice.DEVICE_TYPE_LE }
-            classic.firstOrNull { it.address == preferred?.address }
-                ?: preferred?.name?.let { name -> classic.singleOrNull { it.name == name } }
-                ?: classic.singleOrNull { device -> device.uuids.orEmpty().any { it.uuid == profile } }
-                ?: classic.singleOrNull { device -> device.uuids.orEmpty().any { it.uuid in iphoneProfiles } }
-                ?: classic.singleOrNull { device -> device.name.orEmpty().let { name ->
-                    name.contains("iphone", ignoreCase = true) || name.contains("apple", ignoreCase = true)
-                } }
-                ?: classic.singleOrNull()
-                ?: bonded.singleOrNull { it.address == preferred?.address }
+            selectObexDevice(adapter.bondedDevices, preferred, macOverride, profile)
         } catch (_: SecurityException) {
             null
         }
+    }
+
+    internal fun selectObexDevice(
+        bonded: Set<BluetoothDevice>,
+        preferred: BluetoothDevice?,
+        macOverride: String?,
+        profile: UUID?
+    ): BluetoothDevice? {
+        // The registered Wear companion address can be stale or refer to a separate LE address.
+        val classic = bonded.filter { it.bondState == BluetoothDevice.BOND_BONDED && isDeviceClassicOrDual(it) }
+        if (macOverride != null) {
+            require(BluetoothAdapter.checkBluetoothAddress(macOverride.uppercase())) { "Invalid Bluetooth address" }
+            return classic.firstOrNull { it.address.equals(macOverride, ignoreCase = true) }
+        }
+        val preferredBond = classic.firstOrNull { it.address == preferred?.address }
+            ?: preferred?.name?.takeIf { it.isNotBlank() }?.let { name -> classic.singleOrNull { it.name == name } }
+        if (preferredBond != null) return preferredBond
+        val iphones = classic.filter { it.name.orEmpty().contains("iPhone", ignoreCase = true) }
+        val candidates = iphones.ifEmpty { classic }
+        return candidates.singleOrNull { device -> device.uuids.orEmpty().any { it.uuid == profile } }
+            ?: candidates.singleOrNull { device -> device.uuids.orEmpty().any { it.uuid in iphoneProfiles } }
+            ?: iphones.singleOrNull()
     }
 
     fun findHfp(
@@ -135,7 +143,10 @@ internal object ClassicIphoneLocator {
             (companionAddress as? CompanionAddressState.Found)?.address
         )
         val classic = bonded.filter { it.bondState == BluetoothDevice.BOND_BONDED && isDeviceClassicOrDual(it) }
-        if (companionMac != null) return classic.firstOrNull { it.address.equals(companionMac, ignoreCase = true) }
+        if (companionMac != null) {
+            return classic.firstOrNull { it.address.equals(companionMac, ignoreCase = true) }
+                ?: classic.firstOrNull { it.address == preferred?.address }
+        }
         classic.firstOrNull { it.address == preferred?.address }?.let { return it }
         preferred?.name?.let { name -> classic.singleOrNull { it.name == name } }?.let { return it }
 

@@ -10,11 +10,13 @@ import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.Icon
+import android.os.Build
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -25,6 +27,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowNotificationManager
+import org.robolectric.shadows.ShadowBuild
 
 private const val SHELL = "com.android.shell"
 private const val TAG = "gw7_ancs"
@@ -54,11 +57,36 @@ class AncsDelegatedPosterTest {
         }
     }
     private val poster = AncsNotificationPoster(context) { sender, _ -> contactPhotos[sender] }
+    private val originalManufacturer = Build.MANUFACTURER
 
     @Before
     fun setUp() {
+        ShadowBuild.setManufacturer("Samsung")
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         shadow.setCanNotifyAsPackage(SHELL, true)
+    }
+
+    @After
+    fun restoreManufacturer() {
+        ShadowBuild.setManufacturer(originalManufacturer)
+    }
+
+    @Test
+    @Config(sdk = [30])
+    fun wearOs3PostsLocallyWithReplyAndVibratingAlertChannel() {
+        ShadowBuild.setManufacturer("Mobvoi")
+        shadow.setCanNotifyAsPackage(SHELL, false)
+        shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+
+        assertTrue(post(sender = "+12025550103", text = "Hello"))
+        val notification = manager.activeNotifications.single { it.tag == TAG }.notification
+        assertNull(notification.extras.getBundle("customDisplayBundle"))
+        assertEquals("Hello", messages(notification).single().text.toString())
+        assertEquals("key_imessage_reply", notification.actions.single().remoteInputs.single().resultKey)
+        assertTrue(notification.deleteIntent != null)
+        val channel = manager.getNotificationChannel(notification.channelId)
+        assertEquals(NotificationManager.IMPORTANCE_HIGH, channel.importance)
+        assertTrue(channel.shouldVibrate())
     }
 
     @Test

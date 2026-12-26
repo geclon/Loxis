@@ -4,12 +4,13 @@ import android.Manifest
 import android.content.ContentResolver
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Snapshot of the native Wear SysProxy-related `Settings.Global` flags on Galaxy Watch 7.
+ * Snapshot of the native Wear SysProxy-related `Settings.Global` flags.
  */
 data class SysProxyEnforcerStatus(
     val runtimeType: Int?,
@@ -20,7 +21,8 @@ data class SysProxyEnforcerStatus(
     val changedCount: Int = 0,
     val writeError: String? = null,
     val pairedDeviceOsType: Int? = null,
-    val disableHfp: Boolean = false
+    val disableHfp: Boolean = false,
+    val expectedPairedDeviceOsType: Int = WearSysProxySettingsEnforcer.expectedPairedOsType()
 ) {
     val isRuntimeTypeOk: Boolean
         get() = runtimeType == WearSysProxySettingsEnforcer.TARGET_RUNTIME_TYPE
@@ -38,7 +40,7 @@ data class SysProxyEnforcerStatus(
         get() = !isHfpProfileDisabled && !isUserHfpClientDisabled
 
     val isPairedOsTypeOk: Boolean
-        get() = pairedDeviceOsType == WearSysProxySettingsEnforcer.PAIRED_OS_TYPE_ANDROID
+        get() = pairedDeviceOsType == expectedPairedDeviceOsType
 
     val isAllApplied: Boolean
         get() = isRuntimeTypeOk && isForceBleOk && isPairedOsTypeOk &&
@@ -113,6 +115,10 @@ object WearSysProxySettingsEnforcer {
     const val KEY_PAIRED_DEVICE_OS_TYPE = "paired_device_os_type"
     const val PAIRED_OS_TYPE_ANDROID = 1
     const val PAIRED_OS_TYPE_IOS = 2
+
+    // Wear OS 3 selects BLE SysProxy from the companion OS type.
+    internal fun expectedPairedOsType(sdk: Int = Build.VERSION.SDK_INT): Int =
+        if (sdk <= Build.VERSION_CODES.R) PAIRED_OS_TYPE_IOS else PAIRED_OS_TYPE_ANDROID
 
     fun hasWriteSecureSettingsPermission(context: Context): Boolean {
         return context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
@@ -273,7 +279,7 @@ object WearSysProxySettingsEnforcer {
         val intTargets = listOf(
             KEY_RUNTIME_TYPE to TARGET_RUNTIME_TYPE,
             KEY_FORCE_BLE_MODE to TARGET_FORCE_BLE_MODE,
-            KEY_PAIRED_DEVICE_OS_TYPE to PAIRED_OS_TYPE_ANDROID,
+            KEY_PAIRED_DEVICE_OS_TYPE to expectedPairedOsType(),
             KEY_USER_HFP_CLIENT_SETTING to hfpTarget
         )
 

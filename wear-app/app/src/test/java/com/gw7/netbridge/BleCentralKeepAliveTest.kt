@@ -243,6 +243,15 @@ class BleCentralKeepAliveTest {
     }
 
     @Test
+    fun forcedIosModePrefersBondedIphoneOverStaleAndroidAddress() {
+        val android = Candidate("AA:BB:CC:DD:EE:01", 0x020c)
+        val iphone = Candidate("AA:BB:CC:DD:EE:02", name = "iPhone 15")
+        for (candidates in listOf(listOf(iphone), listOf(android, iphone))) {
+            assertEquals(iphone.address, CompanionTargetResolver.resolveTarget(android.address, 2, candidates)?.mac)
+        }
+    }
+
+    @Test
     fun testResolveTargetFallsBackToBondedDevicesWhenOsTypeNotIosOrCompanionMissing() {
         val matchingBonded = CompanionTargetResolver.resolveTarget(
             companionAddressRaw = "aa:bb:cc:dd:ee:02",

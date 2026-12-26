@@ -45,7 +45,7 @@ if defined checkOnly if defined repairOnly goto invalidArgs
 if defined checkOnly goto setup
 if defined repairOnly goto setup
 if exist "%toolsDir%Loxis-WearOS.apk" goto setup
-echo   %M2%[R] Repair SysProxy%RST%  Runtime 3 + Force BLE 1, no APK needed
+echo   %M2%[R] Repair SysProxy%RST%  Runtime, BLE and Wear OS mode, no APK needed
 echo   %DIM%[I] Install or update Loxis    [C] Cancel%RST%
 choice /c RIC /n /m "  Choose [R]epair, [I]nstall or [C]ancel: "
 if errorlevel 3 goto cancelled
@@ -1003,6 +1003,9 @@ function Parse-WatchCompanionState {
                 $bracketedClass = $Matches.ContainsKey('bracket')
             }
             $isPhone = $null -ne $deviceClass -and ($deviceClass -band 0x1F00) -eq 0x0200
+            # Android 11 can list only the transport and name. Use this to keep a bond, never to authorize unpairing.
+            $legacyIphone = $null -eq $deviceClass -and
+                $details -match '^\[\s*(?:DUAL|CLASSIC|BR/EDR)\s*\]\s+iPhone\b'
             $isConnected = $row.Groups['connected'].Success -or $details -match '(?:^|\s)\(Connected\)|\b(?:ACL BR/EDR|LE):\s*Y\b'
             $bonded += [pscustomobject]@{
                 Address = $row.Groups['address'].Value.ToUpperInvariant()
@@ -1014,7 +1017,8 @@ function Parse-WatchCompanionState {
                 IsPhone = $isPhone
                 MayBePhone = $isPhone -or $null -eq $deviceClass
                 IsAudio = ($null -ne $deviceClass -and ($deviceClass -band 0x1F00) -eq 0x0400) -or $details -match $audioUuid
-                IsIphone = $deviceClass -eq 0x7A020C -or ($null -eq $count -and ($isPhone -or $null -eq $deviceClass) -and $details -match $appleUuid)
+                IsIphone = $legacyIphone -or $deviceClass -eq 0x7A020C -or ($null -eq $count -and ($isPhone -or $null -eq $deviceClass) -and $details -match $appleUuid)
+                IsLegacyIphone = $legacyIphone
             }
             $inUuids = $false
             continue
@@ -1089,6 +1093,21 @@ function Get-CompanionStatus([string]$Wear, [string]$Bt, $Device, $State) {
     $addresses = [regex]::Matches($Wear, '(?im)^[ \t]*Companion address[ \t]*[:=][ \t]*([^\r\n]*)')
     $proxies = [regex]::Matches($Wear, '(?im)^[ \t]*Companion proxy[ \t]*\[([^\]\r\n]*)\]')
     if ($addresses.Count -gt 1 -or $proxies.Count -gt 1) { return 'unknown' }
+    # Some legacy dumps report the address without an OS type (or redact it on user builds while showing Companion proxy).
+    if ($State.CompanionEntry -and $State.CompanionEntry.IsLegacyIphone -and !$State.CompanionEntry.IsAudio -and $addresses.Count -eq 1) {
+        $addrVal = $addresses[0].Groups[1].Value.Trim()
+        $legacyAddress = ''
+        if ($addrVal -match "^($mac)\b") {
+            $legacyAddress = $Matches[1]
+        } elseif ($addrVal -match '^<redacted>(?:\s|$)' -and $proxies.Count -eq 1 -and $proxies[0].Groups[1].Value.Trim() -match "^($mac)$") {
+            $legacyAddress = $Matches[1]
+        }
+        if ($legacyAddress -and (Test-BondEntryMatch $State.CompanionEntry $legacyAddress) -and
+            (!$trackedAddress -or (Test-BondAddressMatch $legacyAddress $trackedAddress)) -and
+            (!$proxies.Count -or (Test-BondAddressMatch $legacyAddress $proxies[0].Groups[1].Value.Trim()))) {
+            return 'iphone'
+        }
+    }
     $unassigned = '^(?:null|none|not set|00:00:00:00:00:00)\s*(?:$|Companion\b)'
     if ($addresses.Count -and $addresses[0].Groups[1].Value.Trim() -notmatch $unassigned) { return 'unknown' }
     if ($proxies.Count -and $proxies[0].Groups[1].Value.Trim() -notmatch $unassigned) { return 'unknown' }
@@ -1106,7 +1125,8 @@ function Test-OldAndroid($Device, [string]$Bt) {
     if (!$Device -or $Device.OS -ne 'Android' -or !$Device.Name -or $Device.Name -match 'iPhone|^null$|^unknown$') { return $false }
     $state = Parse-WatchCompanionState ("Companion address=" + $Device.Mac) $Bt
     $target = $state.CompanionEntry
-    if (!$state.BluetoothOn -or !$state.BondsComplete -or !$state.HasIphone -or !$target -or
+    if (!$state.BluetoothOn -or !$state.BondsComplete -or
+        @($state.IphoneEntries | Where-Object { !$_.IsLegacyIphone }).Count -eq 0 -or !$target -or
         !$target.IsPhone -or $target.IsAudio -or $target.IsIphone -or $target.Line -match 'iPhone' -or
         $Device.Connection -in @('connected','unknown')) { return $false }
     # The alias can establish presence but is not the address the unpair helper uses.
@@ -1130,7 +1150,7 @@ function Test-OtherBondsKept($Before, $After, [string]$RemovedMac = '') {
     return $true
 }
 
-function Invoke-BluetoothCycleAfterUnpair($Before) {
+function Invoke-BluetoothCycleAfterUnpair($Before, [string]$ExpectedOsMode) {
     Write-Host '  Waiting 5 seconds for the bond change to be saved...'
     Start-Sleep -Seconds 5
     Assert-Watch
@@ -1149,7 +1169,7 @@ function Invoke-BluetoothCycleAfterUnpair($Before) {
     }
     Assert-Watch
     Write-Host '  Checking SysProxy settings again after Bluetooth restart...'
-    $proxy = Set-VerifiedProxySettings
+    $proxy = Set-VerifiedProxySettings $ExpectedOsMode
     if ($proxy.Changed) { $null = Invoke-WatchCmd @('shell','sync') 15000 }
     for ($i = 1; $i -le 4; $i++) {
         $bt = Invoke-WatchCmd @('shell','dumpsys','bluetooth_manager') 15000
@@ -1181,7 +1201,7 @@ function Get-GattState([string]$Bt, [string]$Wcs = '') {
     return 'unconfirmed (GATT list unavailable)'
 }
 
-function Remove-OldAndroid($Device) {
+function Remove-OldAndroid($Device, [string]$ExpectedOsMode) {
     Assert-Watch
     $wear = Get-WearConnectivityDump
     $current = Get-Companion $wear
@@ -1217,28 +1237,31 @@ function Remove-OldAndroid($Device) {
         }
         if ([IO.File]::Exists($localFile)) { [IO.File]::Delete($localFile) }
     }
-    Invoke-BluetoothCycleAfterUnpair $before
+    Invoke-BluetoothCycleAfterUnpair $before $ExpectedOsMode
     return $before
 }
 
-function Set-VerifiedProxySettings {
+function Set-VerifiedProxySettings([string]$ExpectedOsMode) {
     $runtimeKey = 'wear_connectivity_runtime_type'
     $forceKey = 'wear_sysproxy_force_ble_mode'
     $runtime = Get-GlobalValue $runtimeKey
     $force = Get-GlobalValue $forceKey
-    $osMode = Get-GlobalValue 'paired_device_os_type'
+    $osKey = 'paired_device_os_type'
+    $osMode = Get-GlobalValue $osKey
     $osModeLabel = switch ($osMode) {
         '1' { '1 (Android mode for Gemini)' }
         '2' { '2 (iOS)' }
         default { $osMode }
     }
     Write-Host ("  Runtime = $runtime     Force BLE = $force     Wear OS mode = $osModeLabel")
-    if ($runtime -ne '3') { $null = Invoke-WatchCmd @('shell','settings','put','global',$runtimeKey,'3') }
+    if ($osMode -ne $ExpectedOsMode) { $null = Invoke-WatchCmd @('shell','settings','put','global',$osKey,$ExpectedOsMode) }
     if ($force -ne '1') { $null = Invoke-WatchCmd @('shell','settings','put','global',$forceKey,'1') }
-    if ((Get-GlobalValue $runtimeKey) -ne '3' -or (Get-GlobalValue $forceKey) -ne '1') { throw 'Could not verify Runtime = 3 and Force BLE = 1. Run --repair.' }
-    Write-Host '  [OK] Runtime = 3 and Force BLE = 1 verified.' -ForegroundColor Green
+    if ($runtime -ne '3') { $null = Invoke-WatchCmd @('shell','settings','put','global',$runtimeKey,'3') }
+    if ((Get-GlobalValue $runtimeKey) -ne '3' -or (Get-GlobalValue $forceKey) -ne '1' -or
+        (Get-GlobalValue $osKey) -ne $ExpectedOsMode) { throw 'Could not verify Runtime, Force BLE and Wear OS mode. Run --repair.' }
+    Write-Host "  [OK] Runtime = 3, Force BLE = 1 and Wear OS mode = $ExpectedOsMode verified." -ForegroundColor Green
     return [pscustomobject]@{
-        Changed       = ($runtime -ne '3' -or $force -ne '1')
+        Changed       = ($runtime -ne '3' -or $force -ne '1' -or $osMode -ne $ExpectedOsMode)
         RuntimeBefore = $runtime
         ForceBefore   = $force
         OsMode        = $osMode
@@ -1382,11 +1405,15 @@ if ($env:probeMode -in @('prepare','repair')) {
             }
         }
         $sdk = Invoke-LoxisAdb @('-s',$env:watchSerial,'shell','getprop','ro.build.version.sdk') 4000
-        $settingsPsm = $sdk.Code -eq 0 -and $sdk.Text -match '^\d+$' -and [int]$sdk.Text -ge 37
-        $proxyRes = Set-VerifiedProxySettings
+        if ($sdk.Code -ne 0 -or $sdk.Text -notmatch '^\d+$') { throw 'Cannot determine the watch Android API level.' }
+        $settingsPsm = [int]$sdk.Text -ge 37
+        $expectedOsMode = if ([int]$sdk.Text -le 30) { '2' } else { '1' }
+        # Keep the companion identity reported before changing the OS mode.
+        $originalWcs = Get-WearConnectivityDump
+        $proxyRes = Set-VerifiedProxySettings $expectedOsMode
         if ($proxyRes.Changed) { Start-Sleep -Milliseconds 1500 }
         $bt = Invoke-WatchCmd @('shell','dumpsys','bluetooth_manager') 15000
-        $wcs = Get-WearConnectivityDump
+        $wcs = if ($proxyRes.Changed) { Get-WearConnectivityDump } else { $originalWcs }
         if (!$settingsPsm -and $proxyRes.Changed -and (Get-GattState $bt $wcs) -notlike 'started*') {
             Start-Sleep -Seconds 2
             $bt = Invoke-WatchCmd @('shell','dumpsys','bluetooth_manager') 15000
@@ -1394,9 +1421,10 @@ if ($env:probeMode -in @('prepare','repair')) {
         }
         $gatt = Get-GattState $bt $wcs
         Write-Host ("  Local SysProxy service 3675C0FF: $gatt")
-        $device = Get-Companion $wcs
-        $bondState = Parse-WatchCompanionState $wcs $bt
-        $status = Get-CompanionStatus $wcs $bt $device $bondState
+        $companionDump = if ($proxyRes.OsMode -ne $expectedOsMode) { $originalWcs } else { $wcs }
+        $device = Get-Companion $companionDump
+        $bondState = Parse-WatchCompanionState $companionDump $bt
+        $status = Get-CompanionStatus $companionDump $bt $device $bondState
         $restart = $false
         $before = $bondState
         $oldAddress = ''
@@ -1420,7 +1448,7 @@ if ($env:probeMode -in @('prepare','repair')) {
                         throw 'Old Android companion is still present. All pairings were kept. Run --repair to continue.'
                     }
                     if (!$pendingPath -or $script:watchBoot -like 'transport-*') { throw 'Cannot verify the same watch after restart. Pairings kept.' }
-                    $before = Remove-OldAndroid $device
+                    $before = Remove-OldAndroid $device $expectedOsMode
                     $oldAddress = $device.Mac
                     $restart = $true
                 }
@@ -1450,7 +1478,7 @@ if ($env:probeMode -in @('prepare','repair')) {
                 Save-PendingRestart $pendingPath $before $oldAddress
                 Restart-WatchAndVerifyIdentity $hardwareSerial
             }
-            $null = Set-VerifiedProxySettings
+            $null = Set-VerifiedProxySettings $expectedOsMode
             for ($attempt = 1; $attempt -le 4; $attempt++) {
                 Assert-Watch
                 $status = 'unknown'
@@ -1475,11 +1503,12 @@ if ($env:probeMode -in @('prepare','repair')) {
         }
         Assert-Watch
         if ((Get-GlobalValue 'wear_connectivity_runtime_type') -ne '3' -or
-            (Get-GlobalValue 'wear_sysproxy_force_ble_mode') -ne '1') {
-            throw 'Runtime or Force BLE changed during setup. Run --repair.'
+            (Get-GlobalValue 'wear_sysproxy_force_ble_mode') -ne '1' -or
+            (Get-GlobalValue 'paired_device_os_type') -ne $expectedOsMode) {
+            throw 'Runtime, Force BLE or Wear OS mode changed during setup. Run --repair.'
         }
         if ($restart) { Remove-Item -LiteralPath $pendingPath -Force }
-        Write-Host '  [OK] Setup verified. Runtime = 3, Force BLE = 1, and no old Android companion.' -ForegroundColor Green
+        Write-Host "  [OK] Setup verified. Runtime = 3, Force BLE = 1, Wear OS mode = $expectedOsMode, and no old Android companion." -ForegroundColor Green
         if ($restart -and $bondState.HasIphone) {
             Write-Host '  If the iPhone does not reconnect, open Settings > Bluetooth and turn Bluetooth off, then on.'
         }

@@ -17,7 +17,30 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [34])
 class WearSysProxySettingsEnforcerTest {
+    @Test
+    @Config(sdk = [30])
+    fun wearOs3WritesAndVerifiesIosModeThroughRecovery() {
+        val enforcer = WearSysProxySettingsEnforcer
+        val key = enforcer.KEY_PAIRED_DEVICE_OS_TYPE
+        val store = FakeGlobalSettingsStore(mapOf(key to "1"))
+        assertFalse(enforcer.readStatus(store, hasPermission = true).isPairedOsTypeOk)
+        assertTrue(enforcer.beginSysProxySocketSwitchRecovery(store, hasPermission = true))
+        assertEquals("2", store.values[key])
+        val status = enforcer.finishSysProxySocketSwitchRecovery(store, hasPermission = true)
+        assertTrue(status.isAllApplied)
+        assertEquals(2, status.pairedDeviceOsType)
+        assertEquals(0, enforcer.ensureApplied(store, hasPermission = true).changedCount)
+    }
+
+    @Test
+    fun pairedOsTypeChangesAtApi31() {
+        assertEquals(2, WearSysProxySettingsEnforcer.expectedPairedOsType(30))
+        assertEquals(1, WearSysProxySettingsEnforcer.expectedPairedOsType(31))
+    }
+
     @After
     fun resetKickGuard() {
         WearSysProxySettingsEnforcer.resetRuntimeTypeKickGuardForTest()

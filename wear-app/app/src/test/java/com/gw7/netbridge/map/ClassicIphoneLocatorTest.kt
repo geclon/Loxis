@@ -24,6 +24,31 @@ import org.robolectric.annotation.Config
 @Config(manifest = Config.NONE, sdk = [34])
 class ClassicIphoneLocatorTest {
     @Test
+    @Config(sdk = [30])
+    fun obexIgnoresStalePeerAndOtherBondsWhenIphoneHasNoCachedUuids() {
+        val stale = device("02:00:00:00:00:01", BluetoothDevice.DEVICE_TYPE_DUAL)
+        shadowOf(stale).setBondState(BluetoothDevice.BOND_NONE)
+        val headset = device("02:00:00:00:00:02", BluetoothDevice.DEVICE_TYPE_CLASSIC)
+        val phone = device("02:00:00:00:00:03", BluetoothDevice.DEVICE_TYPE_DUAL)
+        shadowOf(phone).setName("iPhone 15")
+        val le = device("02:00:00:00:00:04", BluetoothDevice.DEVICE_TYPE_LE)
+        val profile = ClassicIphoneLocator.MAP_MSE
+        val android = device("02:00:00:00:00:05", BluetoothDevice.DEVICE_TYPE_DUAL)
+        shadowOf(android).setUuids(arrayOf(ParcelUuid(profile)))
+        val bonds = setOf(stale, headset, phone, le, android)
+        assertEquals(phone, ClassicIphoneLocator.selectObexDevice(bonds, stale, null, profile))
+        assertNull(ClassicIphoneLocator.selectObexDevice(bonds, null, stale.address, profile))
+        assertNull(ClassicIphoneLocator.selectObexDevice(bonds, le, le.address, profile))
+        assertNull(ClassicIphoneLocator.selectObexDevice(setOf(headset), null, null, profile))
+    }
+
+    @Test
+    fun verifiedHfpPeerCanReplaceAnUnbondedCompanionAddress() {
+        val phone = device("02:00:00:00:00:01", BluetoothDevice.DEVICE_TYPE_DUAL)
+        assertEquals(phone, ClassicIphoneLocator.findHfp(setOf(phone), phone, Found("02:00:00:00:00:02")))
+    }
+
+    @Test
     fun hfpAudioGatewayIdentifiesAClassicOrDualPhoneAmongOtherBonds() {
         val headset = device("02:00:00:00:00:01", BluetoothDevice.DEVICE_TYPE_CLASSIC)
         for (type in listOf(BluetoothDevice.DEVICE_TYPE_CLASSIC, BluetoothDevice.DEVICE_TYPE_DUAL)) {

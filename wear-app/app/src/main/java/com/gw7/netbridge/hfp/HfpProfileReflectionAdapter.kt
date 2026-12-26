@@ -81,15 +81,12 @@ internal class HfpProfileReflectionAdapter(
         registration?.detach(onApiUnavailable)
     }
 
-    private class BoundProxy(val adapter: BluetoothAdapter, val proxy: BluetoothProfile) :
+    internal class BoundProxy(val adapter: BluetoothAdapter, val proxy: BluetoothProfile) :
         HfpProfileSession {
 
-        private class Capabilities(
-            val connect: Method?,
-            var clcc: Method?
-        )
-
         // Every profile operation is serialized on the HFP worker.
+        private val isSamsung = Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+        private val connectMethod by lazy { findMethod("connect", BluetoothDevice::class.java) }
         private val disconnectMethod by lazy { findMethod("disconnect", BluetoothDevice::class.java) }
         // Android 17 blocks getCurrentCalls. The coordinator already monitors call and
         // audio broadcasts, ANCS and AudioManager, so skip the optional snapshot there.
@@ -97,27 +94,28 @@ internal class HfpProfileReflectionAdapter(
             if (Build.VERSION.SDK_INT < 37) findMethod("getCurrentCalls", BluetoothDevice::class.java) else null
         }
         private var currentCallsBlocked = false
-        private val capabilities by lazy {
-            Capabilities(
-                findMethod("connect", BluetoothDevice::class.java),
-                findMethod("sendAtClccCommand", BluetoothDevice::class.java)
-            )
-        }
+        private val clccMethod by lazy { findMethod("sendAtClccCommand", BluetoothDevice::class.java) }
+        private var clccBlocked = false
         private val vendorCommand by lazy {
             findMethod("sendVendorAtCommand", BluetoothDevice::class.java, Integer.TYPE, String::class.java)
         }
 
-        override fun probe(address: String): Boolean = bluetoothOperation("HFP CLCC") {
-            val methods = requireCapabilities()
+        override fun probe(address: String): Boolean {
+            if (!isSamsung) return connectionState(address) == BluetoothProfile.STATE_CONNECTED
+            return probeSamsung(address)
+        }
+
+        private fun probeSamsung(address: String): Boolean = bluetoothOperation("HFP CLCC") {
+            requireConnectMethod()
             val device = adapter.getRemoteDevice(address)
-            methods.clcc?.let { method ->
+            clccMethod?.takeUnless { clccBlocked }?.let { method ->
                 try {
                     return@bluetoothOperation invokeBoolean(method, device).also { result ->
                         Log.i(TAG, "HFP probe($address) -> $result")
                     }
                 } catch (error: HfpApiUnavailableException) {
                     if (error.cause !is NoSuchMethodException && error.cause !is LinkageError) throw error
-                    methods.clcc = null
+                    clccBlocked = true
                 }
             }
             val vendor = vendorCommand ?: throw HfpApiUnavailableException("HFP call check unavailable")
@@ -131,7 +129,7 @@ internal class HfpProfileReflectionAdapter(
             val device = adapter.getRemoteDevice(address)
             // Android adds the AT prefix. Apple is the command vendor, not the accessory vendor.
             if (initialize) {
-                val vendor = if (Build.MANUFACTURER.equals("samsung", ignoreCase = true)) "0075" else "0000"
+                val vendor = if (isSamsung) "0075" else "0000"
                 // Wear OS exposes no Bluetooth product ID. Advertise battery reporting only.
                 val revision = BuildConfig.VERSION_CODE.toString(16).padStart(4, '0')
                 if (!invokeBoolean(method, device, APPLE, "+XAPL=$vendor-0000-$revision,2")) {
@@ -145,7 +143,11 @@ internal class HfpProfileReflectionAdapter(
         }
 
         override fun connect(address: String): Boolean = bluetoothOperation("HFP connect") {
-            invokeBoolean(checkNotNull(requireCapabilities().connect), adapter.getRemoteDevice(address)).also { result ->
+            val method = requireConnectMethod()
+            if (isSamsung && (clccMethod == null || clccBlocked) && vendorCommand == null) {
+                throw HfpApiUnavailableException("HFP call check unavailable")
+            }
+            invokeBoolean(method, adapter.getRemoteDevice(address)).also { result ->
                 Log.i(TAG, "HFP connect($address) -> $result")
             }
         }
@@ -162,8 +164,11 @@ internal class HfpProfileReflectionAdapter(
             result
         }
 
-        override fun connectionState(address: String): Int =
+        override fun connectionState(address: String): Int = if (isSamsung) {
             if (probe(address)) BluetoothProfile.STATE_CONNECTED else BluetoothProfile.STATE_DISCONNECTED
+        } else {
+            bluetoothOperation("HFP connection state") { proxy.getConnectionState(adapter.getRemoteDevice(address)) }
+        }
 
         override fun hasActiveCalls(address: String): Boolean {
             if (currentCallsBlocked) return false
@@ -190,12 +195,8 @@ internal class HfpProfileReflectionAdapter(
             }
         }
 
-        private fun requireCapabilities(): Capabilities = capabilities.also { methods ->
-            if (methods.connect == null) throw HfpApiUnavailableException("HFP connect unavailable")
-            if (methods.clcc == null && vendorCommand == null) {
-                throw HfpApiUnavailableException("HFP call check unavailable")
-            }
-        }
+        private fun requireConnectMethod(): Method =
+            connectMethod ?: throw HfpApiUnavailableException("HFP connect unavailable")
 
         private fun findMethod(name: String, vararg parameters: Class<*>): Method? = try {
             proxy.javaClass.getMethod(name, *parameters)

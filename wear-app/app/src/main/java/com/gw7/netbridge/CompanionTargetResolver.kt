@@ -78,13 +78,18 @@ object CompanionTargetResolver {
         val valid = candidates.mapNotNull { device ->
             normalizeValidMac(device.address)?.let { it to device }
         }.toMap()
+        val configured = valid[companionMac]
+        val eligible = valid.entries.filter { !it.value.audio }
+        // Mode 2 is forced on Wear OS 3 even if the address still points to an old Android phone.
+        val hasBetterAppleEvidence = eligible.any {
+            it.value.phoneScore >= 2 && it.value.phoneScore > (configured?.phoneScore ?: 0)
+        }
         if (companionMac != null && pairedDeviceOsType == WearSysProxySettingsEnforcer.PAIRED_OS_TYPE_IOS &&
-            valid[companionMac]?.audio != true
+            configured?.audio != true && !hasBetterAppleEvidence
         ) {
             return CompanionTarget(companionMac, CompanionMacSource.COMPANION_ADDRESS)
         }
 
-        val eligible = valid.entries.filter { !it.value.audio }
         val rank = compareBy<Map.Entry<String, Candidate>>(
             { it.value.phoneScore },
             { it.value.activeBleLink },

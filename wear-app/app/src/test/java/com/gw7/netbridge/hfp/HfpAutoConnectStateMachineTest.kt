@@ -4,6 +4,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -28,6 +29,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -35,6 +38,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowBuild
 import org.robolectric.util.ReflectionHelpers
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
@@ -1844,6 +1848,18 @@ class HfpAutoConnectStateMachineTest {
 @Config(manifest = Config.NONE, sdk = [34])
 @LooperMode(LooperMode.Mode.PAUSED)
 class HfpProxyLifecycleTest {
+    private val originalManufacturer = Build.MANUFACTURER
+
+    @Before
+    fun useSamsungHfpProxy() {
+        ShadowBuild.setManufacturer("Samsung")
+    }
+
+    @After
+    fun restoreManufacturer() {
+        ShadowBuild.setManufacturer(originalManufacturer)
+    }
+
     @Test
     fun appleBatteryCommandsUseTheVerifiedProfileAndNegotiateOnce() = with(Fixture()) {
         machine.onWatchBattery(90)

@@ -213,7 +213,7 @@ class WearDiagnosticsTest {
         assertEquals(
             SysProxyDiagnosticReason.OK,
             WearDiagnostics.resolveSysProxyReason(
-                SysProxyEnforcerStatus(3, 1, 0L, 1, hasWriteSecureSettings = true, pairedDeviceOsType = 1, disableHfp = false)
+                SysProxyEnforcerStatus(3, 1, 0L, 1, hasWriteSecureSettings = true, pairedDeviceOsType = 2, expectedPairedDeviceOsType = 2)
             )
         )
 
