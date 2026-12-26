@@ -751,7 +751,11 @@ private struct SleepNightMetrics {
         let totalObservedMin = asleepMin + awakeMin
         self.asleepMinutes = asleepMin
 
-        let latencyMin: Double? = firstAsleepStart.map { max(0, $0.timeIntervalSince(nightStart) / 60) }
+        let latencyMin: Double? = firstAsleepStart.flatMap { start in
+            let minutes = max(0, start.timeIntervalSince(nightStart) / 60)
+            return minutes > 0 ? minutes : nil
+        }
+        let autoDetectedOnset = firstAsleepStart != nil && latencyMin == nil
 
         if isLatest, let readiness = dashboard.readiness {
             self.headlineTitle = "Readiness"
@@ -835,7 +839,9 @@ private struct SleepNightMetrics {
                 id: "latency",
                 title: "Sleep Latency",
                 value: latencyMin.map { SleepFormat.duration($0) } ?? "—",
-                status: Self.latencyBadge(latencyMin)
+                status: autoDetectedOnset
+                    ? SleepStatusBadge(text: "Auto-detected", tint: .secondary)
+                    : Self.latencyBadge(latencyMin)
             )
         ]
     }

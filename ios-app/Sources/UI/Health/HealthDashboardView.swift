@@ -38,7 +38,9 @@ struct HealthDashboardView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var records = [HealthRecord]()  // Headers only; history can still delete individual records.
-    @State private var measurements = [HealthRecord]()  // Ordinary vitals, without thousands of V2 transport rows.
+    @State private var measurements = [HealthRecord]()  // Real ordinary vitals (export/settings, no V2 transport or derived sleep HR).
+    @State private var displayVitals = [HealthRecord]()  // Ordinary vitals + display-only overnight sleep HR buckets.
+    @State private var visibleHistoryCount = 0
     @State private var stageCache = HealthV2NightCache()
     @State private var loadedAuthorization: UUID?
     @State private var loadedContentRevision: UUID?
@@ -93,7 +95,7 @@ struct HealthDashboardView: View {
             }
         }
         .sheet(isPresented: $showSettings) {
-            HealthSharingSettings(records: measurements, dashboard: dashboard)
+            HealthSharingSettings(records: measurements, storedCount: records.count, dashboard: dashboard)
         }
         .navigationDestination(for: HealthRoute.self) { route in
             switch route {
@@ -314,7 +316,7 @@ struct HealthDashboardView: View {
 
     private var vitals: some View {
         HealthVitalsGridView(
-            records: measurements,
+            records: displayVitals,
             canMeasure: enabled,
             sending: sending,
             latestNight: dashboard?.latestNight,
@@ -361,7 +363,7 @@ struct HealthDashboardView: View {
             Text("History").font(.title3.bold())
             VStack(spacing: 0) {
                 NavigationLink(value: HealthRoute.allHistory) {
-                    historyRow("All Measurements (\(records.count))", "list.bullet.rectangle")
+                    historyRow("All Measurements (\(visibleHistoryCount))", "list.bullet.rectangle")
                 }
                 Divider()
                 NavigationLink(value: HealthRoute.bodyCompositionHistory) {
@@ -431,7 +433,7 @@ struct HealthDashboardView: View {
 
     private func clearSnapshot() {
         snapshotGeneration = UUID()
-        records = []; measurements = []; dashboard = nil
+        records = []; measurements = []; displayVitals = []; visibleHistoryCount = 0; dashboard = nil
         stageCache = HealthV2NightCache()
         loadedAuthorization = nil; loadedContentRevision = nil; loadedDay = nil; loadedAt = nil; loadedAllowMarkerless = true
     }
@@ -461,23 +463,27 @@ struct HealthDashboardView: View {
                 let snapshot = try HealthPhoneSync.shared.dashboardSnapshot(now: now, allowMarkerlessRecovery: recovery)
                 let headers = snapshot.summaries.sorted { $0.endMs > $1.endMs }
                 let ordinary = headers.filter { $0.kind != "sleepEpoch" && $0.kind != "sleepSession" }
+                let sleepHR = Self.derivedSleepHeartRateRecords(from: headers, existing: ordinary)
+                let vitals = sleepHR.isEmpty ? ordinary : (ordinary + sleepHR).sorted { $0.endMs > $1.endMs }
+                let historyCount = HealthHistoryBuilder.sections(from: headers, filter: .all, calendar: calendar).reduce(0) { $0 + $1.entries.count }
                 var nextCache = HealthV2NightCache()
                 let result = HealthAnalytics.dashboard(records: snapshot.analyticsRecords, now: now, calendar: calendar,
                                                        allowMarkerlessRecovery: recovery) { epochs, markers in
                     nextCache.stages(records: epochs, markers: markers, nowMs: nowMs, reusing: previousCache)
                 }
-                return (headers, ordinary, result, nextCache, snapshot.contentRevision)
+                return (headers, ordinary, vitals, historyCount, result, nextCache, snapshot.contentRevision)
             }.value
             guard !Task.isCancelled, scenePhase == .active else { return }
             guard generation == snapshotGeneration, authorization == sync.dashboardAuthorization else {
                 needsRead = true
                 return
             }
-            let staleRevision = loaded.4 != sync.dashboardContentRevision
-            records = loaded.0; measurements = loaded.1; dashboard = loaded.2; stageCache = loaded.3
-            loadedAuthorization = authorization; loadedContentRevision = loaded.4; loadedDay = day; loadedAt = now
+            let staleRevision = loaded.6 != sync.dashboardContentRevision
+            records = loaded.0; measurements = loaded.1; displayVitals = loaded.2; visibleHistoryCount = loaded.3
+            dashboard = loaded.4; stageCache = loaded.5
+            loadedAuthorization = authorization; loadedContentRevision = loaded.6; loadedDay = day; loadedAt = now
             loadedAllowMarkerless = recovery
-            maybeAutoExportToAppleHealth(records: loaded.1, revision: loaded.4)
+            maybeAutoExportToAppleHealth(records: loaded.1, revision: loaded.6)
             if staleRevision { needsRead = true }
         } catch {
             guard !Task.isCancelled, scenePhase == .active, generation == snapshotGeneration,
@@ -485,6 +491,44 @@ struct HealthDashboardView: View {
             clearSnapshot()
             failure = "Health storage is unavailable. Unlock your phone and try again."
         }
+    }
+
+    /// Display-only 30-minute median HR records derived from measured sleepEpoch rows.
+    /// Never persisted, deleted, or exported to Apple Health.
+    nonisolated private static func derivedSleepHeartRateRecords(from all: [HealthRecord], existing: [HealthRecord]) -> [HealthRecord] {
+        let realTimes = existing.filter { $0.kind == "heartRate" }.map(\.endMs)
+        var buckets: [Int64: (bpms: [Double], maxEnd: Int64)] = [:]
+        let bucketMs: Int64 = 1_800_000
+        let halfWindowMs: Int64 = 900_000
+        for row in all where row.kind == "sleepEpoch" {
+            guard let bpm = row.values["hrMedianBpm"], bpm.isFinite, (20...250).contains(bpm) else { continue }
+            let bucket = (row.startMs / bucketMs) * bucketMs
+            if var entry = buckets[bucket] {
+                entry.bpms.append(bpm)
+                entry.maxEnd = max(entry.maxEnd, row.endMs)
+                buckets[bucket] = entry
+            } else {
+                buckets[bucket] = ([bpm], row.endMs)
+            }
+        }
+        var derived: [HealthRecord] = []
+        for (bucket, entry) in buckets {
+            let midpoint = bucket + halfWindowMs
+            if realTimes.contains(where: { abs($0 - midpoint) <= halfWindowMs }) { continue }
+            let sorted = entry.bpms.sorted()
+            let mid = sorted.count / 2
+            let median = sorted.count.isMultiple(of: 2) ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
+            derived.append(HealthRecord(
+                id: "sleep-hr-\(bucket)",
+                kind: "heartRate",
+                startMs: bucket,
+                endMs: entry.maxEnd,
+                values: ["bpm": median],
+                source: "sleep",
+                quality: "measured"
+            ))
+        }
+        return derived
     }
 
     private func maybeAutoExportToAppleHealth(records: [HealthRecord], revision: UUID) {
@@ -604,16 +648,241 @@ private extension HealthRecord {
     }
 }
 
-private struct HealthHistory: View {
-    let records: [HealthRecord]
-    let kind: String?
-    let onDelete: (String) -> Void
-    @State private var pendingDeletion: HealthRecord?
+private enum HealthHistoryFilter: String, CaseIterable, Identifiable {
+    case all = "All"
+    case vitals = "Vitals"
+    case body = "Body"
+    case activity = "Activity"
+    case ecg = "ECG"
+
+    var id: String { rawValue }
+
+    func matches(_ kind: String) -> Bool {
+        switch self {
+        case .all: return true
+        case .vitals: return ["heartRate", "spo2", "hrv", "stress", "skinTemp", "breathing"].contains(kind)
+        case .body: return ["bia", "mfbia", "sweatLoss"].contains(kind)
+        case .activity: return HealthVitalCatalog.dailyTotalKinds.contains(kind)
+        case .ecg: return kind == "ecg"
+        }
+    }
+}
+
+private enum HealthHistoryEntry: Identifiable {
+    case record(HealthRecord)
+    case dailyTotal(id: String, kind: String, value: Double, date: Date, intervals: Int)
+
+    var id: String {
+        switch self {
+        case .record(let record): return record.id
+        case .dailyTotal(let id, _, _, _, _): return id
+        }
+    }
+
+    var date: Date {
+        switch self {
+        case .record(let record): return record.date
+        case .dailyTotal(_, _, _, let date, _): return date
+        }
+    }
+}
+
+private struct HealthHistoryDaySection: Identifiable {
+    let day: Date
+    let title: String
+    let entries: [HealthHistoryEntry]
+    var id: Date { day }
+}
+
+private enum HealthHistoryBuilder {
+    static let hiddenKinds: Set<String> = [
+        "sleepEpoch", "sleepSession", "overnightWindow", "sleepState", "ppg"
+    ]
+
+    static func sections(from records: [HealthRecord], filter: HealthHistoryFilter,
+                         calendar: Calendar = .current) -> [HealthHistoryDaySection] {
+        let visible = records.filter { !hiddenKinds.contains($0.kind) && filter.matches($0.kind) }
+        guard !visible.isEmpty else { return [] }
+        let grouped = Dictionary(grouping: visible) { record -> Date in
+            let ts: Int64 = HealthVitalCatalog.dailyTotalKinds.contains(record.kind) &&
+                !(record.kind == "steps" && record.values["dailyTotal"] != nil)
+                ? record.startMs : record.endMs
+            return calendar.startOfDay(for: Date(timeIntervalSince1970: Double(ts) / 1000))
+        }
+        return grouped.keys.sorted(by: >).compactMap { day in
+            let dayRecords = grouped[day] ?? []
+            var entries: [HealthHistoryEntry] = []
+            for kind in ["steps", "calories", "distance", "floors"] {
+                let matching = dayRecords.filter { $0.kind == kind }
+                guard !matching.isEmpty,
+                      let total = HealthVitalCatalog.todayTotal(for: kind, in: matching, now: day, calendar: calendar) else { continue }
+                let dayMs = Int64(day.timeIntervalSince1970 * 1000)
+                entries.append(.dailyTotal(id: "daily-\(kind)-\(dayMs)", kind: kind, value: total.value,
+                                           date: total.lastDate, intervals: matching.count))
+            }
+            for record in dayRecords where !HealthVitalCatalog.dailyTotalKinds.contains(record.kind) {
+                entries.append(.record(record))
+            }
+            entries.sort { $0.date > $1.date }
+            guard !entries.isEmpty else { return nil }
+            return HealthHistoryDaySection(day: day, title: dayTitle(day, calendar: calendar), entries: entries)
+        }
+    }
+
+    static func dayTitle(_ day: Date, calendar: Calendar) -> String {
+        if calendar.isDateInToday(day) { return "Today" }
+        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        return day.formatted(date: .abbreviated, time: .omitted)
+    }
+
+    static func dailyValueText(kind: String, value: Double) -> String {
+        switch kind {
+        case "steps": return "\(Int(value.rounded()).formatted()) steps"
+        case "calories": return "\(Int(value.rounded()).formatted()) kcal"
+        case "distance":
+            return value >= 1000
+                ? String(format: "%.2f km", value / 1000)
+                : "\(Int(value.rounded()).formatted()) m"
+        case "floors": return "\(Int(value.rounded()).formatted()) floors"
+        default: return value.formatted(.number.precision(.fractionLength(0...1)))
+        }
+    }
+
+    static func primaryValueText(for record: HealthRecord) -> String? {
+        if let text = HealthVitalSnapshot.valueText(for: record.kind, in: record) { return text }
+        if let fat = record.reading("bodyFatPercent") { return fat }
+        if let first = HealthRecord.fields.first(where: { record.values[$0.key] != nil }) {
+            return record.reading(first.key)
+        }
+        return nil
+    }
+}
+
+private struct HealthHistoryFilterStrip: View {
+    @Binding var selection: HealthHistoryFilter
 
     var body: some View {
-        let entries = records.filter { kind == nil || $0.kind == kind || (kind == "bia" && $0.kind == "mfbia") }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(HealthHistoryFilter.allCases) { item in
+                    let active = selection == item
+                    Button { selection = item } label: {
+                        Text(item.rawValue)
+                            .font(.subheadline.weight(active ? .semibold : .medium))
+                            .foregroundStyle(active ? Color.white : Color.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(active ? Color.indigo : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+}
+
+private struct HealthHistoryCompactRow: View {
+    let kind: String
+    let subtitle: String?
+    let value: String?
+    let time: Date
+    let showsChevron: Bool
+
+    var body: some View {
+        let item = HealthMetric(kind)
+        HStack(spacing: 12) {
+            Image(systemName: item.icon)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(item.tint)
+                .frame(width: 28, height: 28)
+                .background(item.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).font(.body.weight(.medium))
+                if let subtitle {
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 2) {
+                if let value {
+                    Text(value).font(.body.weight(.semibold)).monospacedDigit()
+                }
+                Text(time.formatted(date: .omitted, time: .shortened))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if showsChevron {
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct HealthHistoryRecordSheet: View {
+    let record: HealthRecord
+    let onDelete: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let item = HealthMetric(record.kind)
+        NavigationStack {
+            List {
+                Section {
+                    LabeledContent("Metric", value: item.title)
+                    LabeledContent("Recorded", value: record.date.formatted(date: .abbreviated, time: .shortened))
+                    if record.quality == "estimated" {
+                        LabeledContent("Quality", value: "Estimated")
+                    }
+                }
+                let detailRows = HealthRecord.fields.filter { record.values[$0.key] != nil }
+                if !detailRows.isEmpty || record.kind == "mfbia" {
+                    Section("Values") {
+                        ForEach(detailRows, id: \.key) { field in
+                            if let reading = record.reading(field.key) {
+                                LabeledContent(field.label, value: reading)
+                            }
+                        }
+                        if record.kind == "mfbia" {
+                            ForEach([5, 10, 50, 250], id: \.self) { frequency in
+                                if let ohms = record.values["impedance\(frequency)KOhm"] {
+                                    LabeledContent("Impedance at \(frequency) kHz", value: "\(ohms.formatted()) Ω")
+                                }
+                                if let angle = record.values["impedance\(frequency)KDegrees"] {
+                                    LabeledContent("Phase at \(frequency) kHz", value: "\(angle.formatted())°")
+                                }
+                            }
+                        }
+                    }
+                }
+                Section {
+                    Button("Delete Reading", role: .destructive) {
+                        dismiss()
+                        onDelete()
+                    }
+                }
+            }
+            .navigationTitle(item.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct HealthBodyCompositionHistoryList: View {
+    let entries: [HealthRecord]
+    @Binding var pendingDeletion: HealthRecord?
+
+    var body: some View {
         List {
-            if entries.isEmpty { Text("No readings yet. Take a measurement on your watch to see it here.").foregroundStyle(.secondary) }
+            if entries.isEmpty {
+                Text("No readings yet. Take a measurement on your watch to see it here.").foregroundStyle(.secondary)
+            }
             ForEach(entries) { record in
                 let item = HealthMetric(record.kind)
                 Section {
@@ -659,15 +928,100 @@ private struct HealthHistory: View {
                 }
             }
         }
+    }
+}
+
+private struct HealthHistory: View {
+    let records: [HealthRecord]
+    let kind: String?
+    let onDelete: (String) -> Void
+    @State private var filter: HealthHistoryFilter = .all
+    @State private var selectedRecord: HealthRecord?
+    @State private var pendingDeletion: HealthRecord?
+
+    var body: some View {
+        Group {
+            if let kind {
+                let entries = records.filter { $0.kind == kind || (kind == "bia" && $0.kind == "mfbia") }
+                HealthBodyCompositionHistoryList(entries: entries, pendingDeletion: $pendingDeletion)
+            } else {
+                compactList
+            }
+        }
         .softTopScrollEdge()
         .confirmHealthDeletion($pendingDeletion, onDelete: onDelete)
+        .sheet(item: $selectedRecord) { record in
+            HealthHistoryRecordSheet(record: record, onDelete: { pendingDeletion = record })
+        }
         .navigationTitle(kind.map { HealthMetric($0).title } ?? "All Measurements")
+    }
+
+    private var compactList: some View {
+        let sections = HealthHistoryBuilder.sections(from: records, filter: filter)
+        return List {
+            Section {
+                HealthHistoryFilterStrip(selection: $filter)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
+            }
+            if sections.isEmpty {
+                Text("No readings yet. Take a measurement on your watch to see it here.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(sections) { section in
+                Section(section.title) {
+                    ForEach(section.entries) { entry in
+                        entryRow(entry)
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+    }
+
+    @ViewBuilder
+    private func entryRow(_ entry: HealthHistoryEntry) -> some View {
+        switch entry {
+        case .dailyTotal(_, let rowKind, let value, let date, let intervals):
+            let subtitle = intervals > 1 ? "Daily total · \(intervals) intervals" : "Daily total"
+            HealthHistoryCompactRow(
+                kind: rowKind,
+                subtitle: subtitle,
+                value: HealthHistoryBuilder.dailyValueText(kind: rowKind, value: value),
+                time: date,
+                showsChevron: false
+            )
+        case .record(let record):
+            let value = HealthHistoryBuilder.primaryValueText(for: record)
+            let subtitle = record.quality == "estimated" ? "Estimated" : nil
+            if record.kind == "ecg" {
+                NavigationLink(value: HealthRoute.ecgPreview(id: record.id)) {
+                    HealthHistoryCompactRow(kind: record.kind, subtitle: subtitle, value: value, time: record.date, showsChevron: false)
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) { pendingDeletion = record } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                }
+            } else {
+                Button { selectedRecord = record } label: {
+                    HealthHistoryCompactRow(kind: record.kind, subtitle: subtitle, value: value, time: record.date, showsChevron: true)
+                }
+                .buttonStyle(.plain)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) { pendingDeletion = record } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                }
+            }
+        }
     }
 }
 
 @MainActor
 private struct HealthSharingSettings: View {
     let records: [HealthRecord]
+    let storedCount: Int
     let dashboard: HealthDashboardSummary?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -678,6 +1032,10 @@ private struct HealthSharingSettings: View {
     @State private var rawEnabled = false
     @State private var sleepFeaturesEnabled = false
     @State private var includeSleepStages = false
+    @State private var retentionDays = HealthPhoneSync.shared.retentionDays
+    @State private var pruning = false
+    @State private var pruneStatus: String?
+    @State private var currentStoredCount = 0
     @State private var confirmSleepExport = false
     @AppStorage(HealthAppleSyncPrefs.autoExportKey) private var autoExportEnabled = false
     @State private var lastAppleExport: Date? = UserDefaults.standard.object(forKey: HealthAppleSyncPrefs.lastExportKey) as? Date
@@ -1043,6 +1401,50 @@ private struct HealthSharingSettings: View {
                 if rawEnabled { sync.syncNow() }
             }))
             .disabled(!canSync || pulling)
+            Picker("Auto-delete old data", selection: Binding(get: { retentionDays }, set: { newValue in
+                retentionDays = newValue
+                sync.retentionDays = newValue
+                pruneStatus = nil
+            })) {
+                Text("14 days").tag(14)
+                Text("30 days").tag(30)
+                Text("90 days").tag(90)
+                Text("Never").tag(0)
+            }
+            LabeledContent("Stored records", value: "\((currentStoredCount > 0 || pruneStatus != nil) ? currentStoredCount : storedCount)")
+            Button {
+                guard !pruning else { return }
+                pruning = true
+                pruneStatus = nil
+                let baseCount = (currentStoredCount > 0 || pruneStatus != nil) ? currentStoredCount : storedCount
+                Task.detached(priority: .utility) {
+                    let removed = HealthPhoneSync.shared.pruneExpired()
+                    await MainActor.run {
+                        pruning = false
+                        currentStoredCount = max(0, baseCount - removed)
+                        if removed == 0 {
+                            pruneStatus = "No old records to remove."
+                        } else if removed == 1 {
+                            pruneStatus = "Removed 1 old record."
+                        } else {
+                            pruneStatus = "Removed \(removed) old records."
+                        }
+                    }
+                }
+            } label: {
+                if pruning {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Cleaning up…")
+                    }
+                } else {
+                    Text("Clean Up Old Data Now")
+                }
+            }
+            .disabled(pruning || busy)
+            if let pruneStatus {
+                Text(pruneStatus).font(.footnote).foregroundStyle(.secondary)
+            }
             Button("Delete Local Data", role: .destructive) { eraseConfirmation = true }.disabled(busy)
         } header: {
             Text("Advanced & Data")

@@ -267,6 +267,36 @@ final class HealthInbox {
             try syncDirectory(dir)
         }
     }
+    // Deletes records strictly older than retention cutoffs without writing deletion tombstones.
+    // A 14-day + 1-hour floor guarantees expired watch queue records can never resurrect.
+    // Bulky raw sleep/waveform transport kinds cap at 16 days (matching HealthAnalytics' lookback).
+    func pruneExpired(retentionDays: Int, now: Date = Date()) throws -> Int {
+        guard retentionDays > 0 else { return 0 }
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let floorCutoffMs = nowMs - (14 * 86_400_000 + 3_600_000)
+        let normalCutoffMs = min(floorCutoffMs, nowMs - Int64(retentionDays) * 86_400_000)
+        let rawCutoffMs = min(floorCutoffMs, nowMs - Int64(min(retentionDays, 16)) * 86_400_000)
+        let rawKinds: Set<String> = ["sleepEpoch", "sleepSession", "overnightWindow", "ppg"]
+        let rows = try summaries()
+        var removed = 0
+        for row in rows {
+            let cutoff = rawKinds.contains(row.kind) ? rawCutoffMs : normalCutoffMs
+            guard row.endMs < cutoff else { continue }
+            let url = file(row.id)
+            if fm.fileExists(atPath: url.path) {
+                let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                try fm.removeItem(at: url)
+                if let used = usage, let size { usage = (max(0, used.count - 1), max(0, used.bytes - size)) }
+                else { usage = nil }
+                removed += 1
+            }
+            summaryCache?.removeValue(forKey: row.id)
+        }
+        if removed > 0, fm.fileExists(atPath: dir.path) {
+            try syncDirectory(dir)
+        }
+        return removed
+    }
     func erase() throws {
         defer { summaryCache = nil; usage = nil; deletedCache = nil }
         if fm.fileExists(atPath: dir.path) { try fm.removeItem(at: dir); try syncDirectory(dir.deletingLastPathComponent()) }
@@ -313,6 +343,10 @@ public final class HealthPhoneSync: @unchecked Sendable {
     private var pull: Pull?
     private var pulling: UUID?
     private var lastPullFailed = false
+    private var lastPrunedAt: TimeInterval?
+    private static let pruneThrottleSeconds: TimeInterval = 6 * 3600
+    public static let retentionOptions = [14, 30, 90, 0]
+    private static let retentionKey = "loxis_health_retention_days_v1"
     private var lastSuccess: (peer: UUID, date: Date)?
     public var isSyncing: Bool { locked { pulling == epoch } }
     public var allowMarkerlessRecovery: Bool { locked { pulling != epoch && !lastPullFailed } }
@@ -346,6 +380,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
         disk.async { [weak self] in
             try? self?.inbox.flushDir()
         }
+        var shouldAutoPrune = false
         locked {
             guard pulling == authorization else { return }
             pulling = nil
@@ -353,7 +388,24 @@ public final class HealthPhoneSync: @unchecked Sendable {
             if success, let live, epoch == authorization, allowed(live) {
                 lastSuccess = (live, Date())
             }
+            if success {
+                let nowUptime = ProcessInfo.processInfo.systemUptime
+                if lastPrunedAt == nil || nowUptime - (lastPrunedAt ?? 0) >= Self.pruneThrottleSeconds {
+                    lastPrunedAt = nowUptime
+                    shouldAutoPrune = true
+                }
+            }
             changed(immediate: true)
+        }
+        if shouldAutoPrune {
+            disk.async { [weak self] in
+                guard let self else { return }
+                let removed = (try? self.inbox.pruneExpired(retentionDays: self.retentionDays)) ?? 0
+                if removed > 0 {
+                    self.locked { self.contentRevision = UUID() }
+                    self.changed(immediate: true)
+                }
+            }
         }
     }
 
@@ -545,6 +597,27 @@ public final class HealthPhoneSync: @unchecked Sendable {
     }
     public func saveSettingsProposal(_ proposal: HealthSettingsProposal) {
         if let bytes = try? JSONEncoder().encode(proposal) { defaults.set(bytes, forKey: Self.settingsKey) }
+    }
+    public var retentionDays: Int {
+        get {
+            guard defaults.object(forKey: Self.retentionKey) != nil else { return 30 }
+            let stored = defaults.integer(forKey: Self.retentionKey)
+            return Self.retentionOptions.contains(stored) ? stored : 30
+        }
+        set {
+            let valid = Self.retentionOptions.contains(newValue) ? newValue : 30
+            defaults.set(valid, forKey: Self.retentionKey)
+        }
+    }
+    @discardableResult
+    public func pruneExpired(now: Date = Date()) -> Int {
+        let days = retentionDays
+        let removed = disk.sync { (try? inbox.pruneExpired(retentionDays: days, now: now)) ?? 0 }
+        if removed > 0 {
+            locked { contentRevision = UUID() }
+            changed(immediate: true)
+        }
+        return removed
     }
     public func deleteRecord(id: String) throws {
         try disk.sync {

@@ -1284,8 +1284,13 @@ struct HealthVitalDetailSheet: View {
                 HStack {
                     sectionHeader("Latest reading")
                     Spacer()
-                    Button("Delete", role: .destructive) { pendingDeletion = record }
-                        .font(.subheadline).frame(minHeight: 44)
+                    if record.source == "sleep" {
+                        Text("From sleep tracking")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Button("Delete", role: .destructive) { pendingDeletion = record }
+                            .font(.subheadline).frame(minHeight: 44)
+                    }
                 }
                 if rows.isEmpty {
                     Text("No values recorded.").font(.footnote).foregroundStyle(.secondary)
@@ -1370,7 +1375,10 @@ struct HealthVitalDetailSheet: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(HealthVitalSnapshot.valueText(for: kind, in: record) ?? "—")
                                         .font(.body.weight(.medium)).monospacedDigit()
-                                    if kind == "stress", let rmssd = record.values["rmssdMs"] {
+                                    if record.source == "sleep" {
+                                        Text("From sleep tracking")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    } else if kind == "stress", let rmssd = record.values["rmssdMs"] {
                                         Text("RMSSD \(HealthVitalFormat.joined(rmssd, "ms"))")
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
@@ -1378,11 +1386,13 @@ struct HealthVitalDetailSheet: View {
                                 Spacer(minLength: 12)
                                 Text(record.vitalDate.formatted(date: .abbreviated, time: .shortened))
                                     .font(.caption).foregroundStyle(.secondary)
-                                Button(role: .destructive) { pendingDeletion = record } label: {
-                                    Image(systemName: "trash").frame(minWidth: 44, minHeight: 44)
+                                if record.source != "sleep" {
+                                    Button(role: .destructive) { pendingDeletion = record } label: {
+                                        Image(systemName: "trash").frame(minWidth: 44, minHeight: 44)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityLabel("Delete this reading")
                                 }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("Delete this reading")
                             }
                             .padding(.vertical, 8)
                         }

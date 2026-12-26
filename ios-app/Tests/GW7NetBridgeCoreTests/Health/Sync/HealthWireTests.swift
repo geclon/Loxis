@@ -581,4 +581,71 @@ extension HealthWireTests {
         XCTAssertNil(try gated.record(id: fresh[0].id))
         XCTAssertNil(try gated.record(id: fresh[1].id))
     }
+
+    func testRetentionPrunesExpiredRecordsWithoutTombstonesAndRespectsFloorAndZero() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let recordsDir = root.appendingPathComponent("records", isDirectory: true)
+        let consentDir = root.appendingPathComponent("consent", isDirectory: true)
+        let inbox = HealthInbox(recordsDir, consentDirectory: consentDir)
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let dayMs: Int64 = 86_400_000
+        let aligned = { (ms: Int64) -> Int64 in (ms / 30_000) * 30_000 }
+
+        func vital(_ daysAgo: Double, kind: String = "heartRate", values: [String: Double] = ["bpm": 68]) -> HealthRecord {
+            let end = nowMs - Int64(daysAgo * Double(dayMs))
+            return HealthRecord(id: UUID().uuidString.lowercased(), kind: kind,
+                                startMs: end - 60_000, endMs: end,
+                                values: values, source: "wear", quality: "measured")
+        }
+        func rawEpoch(_ daysAgo: Double) -> HealthRecord {
+            let start = aligned(nowMs - Int64(daysAgo * Double(dayMs)))
+            return sleepEpoch(start, session: Double(start), payload: beatPairs([(0, 800)]))
+        }
+
+        let recentVital = vital(10)
+        let floorEdgeVital = vital(14.01) // < 14d + 1h floor: MUST NOT delete even at retentionDays=14
+        let midVital = vital(20)          // kept at 30d, pruned at 14d
+        let oldVital = vital(35)          // pruned at 30d
+        let raw15d = rawEpoch(15)         // kept at 16d raw cap
+        let raw17d = rawEpoch(17)         // pruned at min(retentionDays, 16) = 16d even when retentionDays=30 or 90
+        let all = [recentVital, floorEdgeVital, midVital, oldVital, raw15d, raw17d]
+        try inbox.commitBatch(all)
+        XCTAssertEqual(try inbox.summaries().count, all.count)
+
+        // retentionDays == 0 (Never) deletes nothing.
+        XCTAssertEqual(try inbox.pruneExpired(retentionDays: 0, now: now), 0)
+        XCTAssertEqual(try inbox.summaries().count, all.count)
+
+        // retentionDays == 30 deletes oldVital (35d) and raw17d (17d > 16d raw cap), keeps everything else.
+        XCTAssertEqual(try inbox.pruneExpired(retentionDays: 30, now: now), 2)
+        let remaining30 = Set(try inbox.summaries().map(\.id))
+        XCTAssertEqual(remaining30, Set([recentVital.id, floorEdgeVital.id, midVital.id, raw15d.id]))
+
+        // Pruning must NOT create or bloat deleted-ids.json tombstones.
+        let tombstonesURL = consentDir.appendingPathComponent("deleted-ids.json")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tombstonesURL.path))
+
+        // retentionDays == 14 deletes midVital (20d) and raw15d (15d > 14d+1h floor), keeps recent + floor edge.
+        XCTAssertEqual(try inbox.pruneExpired(retentionDays: 14, now: now), 2)
+        let remaining14 = Set(try inbox.summaries().map(\.id))
+        XCTAssertEqual(remaining14, Set([recentVital.id, floorEdgeVital.id]))
+
+        // Re-commit after pruning works cleanly (usage cache stayed consistent).
+        let replacement = vital(1)
+        try inbox.commit(replacement)
+        XCTAssertEqual(try inbox.summaries().count, 3)
+
+        // HealthPhoneSync retentionDays persists valid options (default 30) and falls back on invalid values.
+        let name = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let sync = HealthPhoneSync(defaults: defaults, root: root)
+        XCTAssertEqual(sync.retentionDays, 30)
+        sync.retentionDays = 90
+        XCTAssertEqual(sync.retentionDays, 90)
+        sync.retentionDays = 7 // invalid option falls back to 30
+        XCTAssertEqual(sync.retentionDays, 30)
+    }
 }
