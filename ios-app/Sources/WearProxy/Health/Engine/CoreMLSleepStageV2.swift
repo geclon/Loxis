@@ -28,6 +28,13 @@ enum CoreMLSleepStageV2 {
         let sessions = Dictionary(grouping: records.filter { $0.kind == "sleepEpoch" && $0.source == "wear" }) {
             $0.values["sessionMs"].flatMap { Int64(exactly: $0) }
         }
+        // Track all session spans (including short or not-yet-settled sessions) so an
+        // overlapping sibling prevents synthesizing a marker for an ambiguous interval.
+        let allSessionSpans: [(session: Int64, start: Int64, end: Int64)] = sessions.compactMap { session, group in
+            guard let sessionMs = session, let minStart = group.map(\.startMs).min(),
+                  let maxEnd = group.map(\.endMs).max() else { return nil }
+            return (sessionMs, minStart, maxEnd)
+        }
         var candidates = [(start: Int64, end: Int64, count: Int)]()
         for (session, group) in sessions {
             guard let sessionMs = session, sessionMs >= 0, sessionMs % epoch == 0,
@@ -45,7 +52,8 @@ enum CoreMLSleepStageV2 {
             let endMs = sessionMs + Int64(ordered.count) * epoch
             guard nowMs - endMs >= settledGapMs else { continue }
             let overlapsExplicit = explicitSpans.contains { sessionMs < $0.1 && $0.0 < endMs }
-            guard !overlapsExplicit else { continue }
+            let overlapsOtherSession = allSessionSpans.contains { $0.session != sessionMs && sessionMs < $0.end && $0.start < endMs }
+            guard !overlapsExplicit, !overlapsOtherSession else { continue }
             candidates.append((sessionMs, endMs, ordered.count))
         }
         candidates.sort { ($0.start, $0.end) < ($1.start, $1.end) }
