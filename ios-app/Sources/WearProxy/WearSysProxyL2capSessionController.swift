@@ -285,6 +285,9 @@ internal final class WearSysProxyL2capSessionController {
             }
             manager.adaptive.applyDesiredConnectionLatency(for: central)
         }
+        #if os(iOS)
+        manager.feature.validatePeer()
+        #endif
 
         v1Session?.stop()
         v1Session = nil

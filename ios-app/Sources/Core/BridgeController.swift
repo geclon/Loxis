@@ -1015,6 +1015,12 @@ public final class BridgeController: ObservableObject {
 
     public func handleIncomingSharedURL(_ url: URL) {
         if quietModeBridge.handleShortcutURL(url) { return }
+        if url.scheme?.lowercased() == "loxisdrop", url.host?.lowercased() == "health-export" {
+            Task { @MainActor in
+                _ = try? await ExportLoxisHealthIntent.performExport()
+            }
+            return
+        }
         guard let source = sharedFileURL(from: url) else {
             if url.scheme?.lowercased() == "loxisdrop" { incomingShareStatus = LoxisL10n.tr("share.error.open_shared") }
             return

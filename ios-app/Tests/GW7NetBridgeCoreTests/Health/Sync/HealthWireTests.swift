@@ -10,6 +10,26 @@ final class HealthWireTests:XCTestCase {
         XCTAssertEqual(HealthDiscovery.next(service:true, characteristic:true, completed:false), .ready)
         XCTAssertEqual(HealthDiscovery.next(service:false, characteristic:false, completed:true), .unavailable)
     }
+
+    func testHealthConnectedRevalidationRestoresPeerAfterTransientDrop() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let sync = HealthPhoneSync(defaults: defaults, root: root)
+        let watch = UUID()
+        sync.connected(watch)
+        XCTAssertTrue(sync.setEnabled(true, expectedPeerId: watch.uuidString))
+        XCTAssertTrue(sync.canSync)
+        // Transient drop clears live peer while preserving consent pin.
+        sync.connected(nil)
+        XCTAssertFalse(sync.canSync)
+        XCTAssertTrue(sync.isEnabled)
+        // Revalidation once central CBPeripheral reattaches restores canSync without Stop/Start.
+        sync.connected(watch)
+        XCTAssertTrue(sync.canSync)
+    }
     func testPullOnEnableManualRefreshAndStaleCompletion() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -3,7 +3,7 @@ import Foundation
 // Only these explicit unit-bearing, observed quantities can leave Loxis for Apple Health.
 // Overnight summaries, motion states, wrist temperature, raw waveforms, and all scores stay local.
 enum HealthExportMetric: String, Hashable {
-    case steps, walkingRunningMeters, floors, heartRateBPM, oxygenFraction, sdnnMs
+    case steps, walkingRunningMeters, floors, activeEnergyKcal, heartRateBPM, oxygenFraction, sdnnMs
     case bodyFatFraction, leanMassKg, mindfulSession
 }
 
@@ -41,6 +41,10 @@ enum HealthExportPlan {
             guard record.values["walkingRunning"] == 1 else { return [] }
             return quantity(.walkingRunningMeters, "meters", 0.01...200_000)
         case "floors" where duration > 0: return quantity(.floors, "floors", 1...20_000, whole: true)
+        case "calories" where duration > 0:
+            // Only export active energy when explicitly distinguished from resting/BMR totals.
+            guard record.values["includesBmr"] == 0 || record.values["active"] == 1 else { return [] }
+            return quantity(.activeEnergyKcal, "kcal", 0.1...20_000)
         case "heartRate": return quantity(.heartRateBPM, "bpm", 1...400)
         case "spo2": return quantity(.oxygenFraction, "percent", 1...100, scale: 0.01)
         case "hrv": return quantity(.sdnnMs, "sdnnMs", 0...2_000)
@@ -224,6 +228,7 @@ actor HealthKitManager {
         case .steps: id = .stepCount
         case .walkingRunningMeters: id = .distanceWalkingRunning
         case .floors: id = .flightsClimbed
+        case .activeEnergyKcal: id = .activeEnergyBurned
         case .heartRateBPM: id = .heartRate
         case .oxygenFraction: id = .oxygenSaturation
         case .sdnnMs: id = .heartRateVariabilitySDNN
@@ -238,6 +243,7 @@ actor HealthKitManager {
         switch metric {
         case .steps, .floors: return .count()
         case .walkingRunningMeters: return .meter()
+        case .activeEnergyKcal: return .kilocalorie()
         case .heartRateBPM: return HKUnit.count().unitDivided(by: .minute())
         case .oxygenFraction, .bodyFatFraction: return .percent()
         case .sdnnMs: return .secondUnit(with: .milli)

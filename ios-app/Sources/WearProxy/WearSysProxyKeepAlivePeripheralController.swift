@@ -512,6 +512,9 @@ internal final class WearSysProxyKeepAlivePeripheralController {
             return
         }
         guard manager.connector.selectKeepAliveSubscriber(central) else { return }
+        #if os(iOS)
+        manager.feature.validatePeer()
+        #endif
         cancelLocalDiscoveryRenewal()
         manager.adaptive.applyDesiredConnectionLatency(for: central)
         requestBleIntervalProbeIfNeeded()

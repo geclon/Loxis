@@ -22,10 +22,25 @@ final class HealthMailboxClient {
     private weak var watch:CBPeripheral?
     // After a lost callback, don't mistake an old ATT completion for a newer request.
     private weak var stalled:CBPeripheral?
+    private var stalledAt: TimeInterval?
+    private static let stalledCooldownSeconds: TimeInterval = 10.0
     private enum Callback { case services, characteristics, read, write }
     private var outstanding: Callback?
     private var late: Callback?
     private var timeout: DispatchWorkItem?
+    private func clearStalled() {
+        stalled = nil
+        stalledAt = nil
+        late = nil
+    }
+    private func isBlockedByStall(_ p: CBPeripheral) -> Bool {
+        guard p === stalled else { return false }
+        guard let stalledAt, ProcessInfo.processInfo.systemUptime - stalledAt >= Self.stalledCooldownSeconds else {
+            return true
+        }
+        clearStalled()
+        return false
+    }
     private func arm(_ callback: Callback?, timeoutSeconds: TimeInterval = 30) {
         outstanding = callback
         timeout?.cancel()
@@ -41,14 +56,14 @@ final class HealthMailboxClient {
     private func quarantineOutstanding() {
         guard let outstanding else { return }
         stalled = watch
+        stalledAt = ProcessInfo.processInfo.systemUptime
         late = outstanding
     }
     // A late response from a prior Feature session drains its own operation.
     // Disk work has no ATT callback and cannot stall a new session.
     private func consume(_ callback: Callback, _ p: CBPeripheral, _ characteristic: CBCharacteristic? = nil) -> Bool {
         if p === stalled, late == callback {
-            stalled = nil
-            late = nil
+            clearStalled()
             return false
         }
         // A service invalidation can be followed by a late completion for an
@@ -72,9 +87,19 @@ final class HealthMailboxClient {
     }
 
     private func verifiedMailbox(for p: CBPeripheral) -> CBCharacteristic? {
+        // If `isStalled` timed out a prior ATT callback, quarantine only that late
+        // callback for a bounded window instead of permanently blacklisting the peripheral.
+        if let stalled {
+            if p === stalled {
+                guard let stalledAt, ProcessInfo.processInfo.systemUptime - stalledAt >= Self.stalledCooldownSeconds else {
+                    return nil
+                }
+                clearStalled()
+            }
+        }
         guard let verifiedSession, verifiedWatch === p, verifiedSession.peer == p.identifier,
               verifiedSession.auth == HealthPhoneSync.shared.authorizationToken(p.identifier),
-              let c = verifiedCharacteristic, p !== stalled, valid(p),
+              let c = verifiedCharacteristic, valid(p),
               p.services?.contains(where: { service in
                   service.uuid == Self.service && service.characteristics?.contains(where: { $0 === c }) == true
               }) == true else { return nil }
@@ -127,7 +152,7 @@ final class HealthMailboxClient {
         if phase == .paused, let p = watch, let c = ch, pulling, valid(p) {
             perform(resume, p, c)
         } else if phase == .idle, pulling, pullDeferred,
-                  let p = manager?.connector.watchPeripheral, p !== stalled, valid(p) {
+                  let p = manager?.connector.watchPeripheral, !isBlockedByStall(p), valid(p) {
             pullDeferred = false
             begin(p)
         }
@@ -214,7 +239,7 @@ final class HealthMailboxClient {
         writeProof(Data([4])+Data(SHA256.hash(data:data).prefix(16)),for:id,done:done)
     }
     private func writeProof(_ proof:Data,for id:UUID,done:@escaping(Bool)->Void){
-        guard let p = manager?.connector.watchPeripheral, p !== stalled, p.identifier == id, valid(p) else {
+        guard let p = manager?.connector.watchPeripheral, !isBlockedByStall(p), p.identifier == id, valid(p) else {
             HealthPhoneSync.shared.report("Watch disconnected or session expired. Reconnect the paired watch.")
             done(false)
             return
@@ -325,13 +350,13 @@ final class HealthMailboxClient {
     func disconnect(_ p: CBPeripheral) {
         if p === verifiedWatch { forgetVerification() }
         if p === watch { clear() }
-        if p === stalled { stalled = nil; late = nil }
+        if p === stalled { clearStalled() }
     }
     func sessionEnded() { clear() }
     // Only called on bleQueue. Join an active pull, or wait for the current
     // command proof to finish before touching its characteristic.
     func start(_ id: UUID, completion: ((Bool) -> Void)? = nil) -> Bool {
-        guard let p = manager?.connector.watchPeripheral, p !== stalled, p.identifier == id,
+        guard let p = manager?.connector.watchPeripheral, !isBlockedByStall(p), p.identifier == id,
               valid(p), let consent = HealthPhoneSync.shared.authorizationToken(id),
               phase == .idle || watch === p else { return false }
         if let completion { completions.append(completion) }

@@ -108,7 +108,50 @@ internal final class WearSysProxyCentralConnector {
                 prepareForWatchConnection()
             }
         }
+        // If L2CAP is already live, a missing central CBPeripheral must never permanently
+        // hide Watch Health / controls. Safely reattach to an already-connected matching peer.
+        if watchPeripheral == nil || watchPeripheral?.state != .connected {
+            if let candidate, candidate.state == .connected {
+                reattachConnectedPeripheralDuringLiveSession(candidate)
+            }
+        }
         return true
+    }
+
+    /// Reattaches the central `CBPeripheral` handle when an encrypted L2CAP / KeepAlive ACL
+    /// is already live so `isHealthWatch` and `HealthMailboxClient` stay healthy without Stop/Start.
+    /// Does not disrupt the running L2CAP session or bypass peer pinning/encryption.
+    func reattachConnectedPeripheralDuringLiveSession(_ peripheral: CBPeripheral) {
+        guard manager.shouldRun,
+              !manager.isStoppedByUser,
+              !manager.acl.isAclResetTeardownInProgress,
+              canReuse(peripheral),
+              peripheral.state == .connected else { return }
+        if let selected = subscribedWatchID, selected != peripheral.identifier { return }
+        if let current = watchPeripheral, current !== peripheral, current.state == .connected { return }
+        if watchPeripheral !== peripheral {
+            watchPeripheral = peripheral
+            peripheral.delegate = manager
+            manager.logMessage("♻️ Reattached connected Watch peripheral during live session (\(peripheral.identifier))")
+        }
+        #if os(iOS)
+        manager.feature.validatePeer()
+        #endif
+    }
+
+    func ensureConnectedPeripheralForLivePeer(_ peerID: UUID) {
+        guard manager.shouldRun,
+              !manager.isStoppedByUser,
+              !manager.acl.isAclResetTeardownInProgress,
+              let central = manager.centralManager,
+              central.state == .poweredOn else { return }
+        if let current = watchPeripheral, current.identifier == peerID, current.state == .connected {
+            return
+        }
+        guard let candidate = central.retrievePeripherals(withIdentifiers: [peerID]).first,
+              candidate.state == .connected,
+              canReuse(candidate) else { return }
+        reattachConnectedPeripheralDuringLiveSession(candidate)
     }
 
     func reattachWatchOnActiveAclIfNeeded(for watchCentral: CBCentral, reason: String) {
@@ -617,6 +660,9 @@ internal final class WearSysProxyCentralConnector {
             }
         case .ignoreWhileL2capActive:
             manager.keepAlive.ensureKeepAliveServiceAndAdvertising()
+            if let peer = manager.connector.subscribedWatchID {
+                ensureConnectedPeripheralForLivePeer(peer)
+            }
         case .scheduleCentralReconnect:
             manager.keepAlive.ensureKeepAliveServiceAndAdvertising()
             scheduleReconnect(reason: wasWaitingForService ? "Waiting for 3675C0FF" : "BLE disconnected")

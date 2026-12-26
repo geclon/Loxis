@@ -15,6 +15,7 @@ enum HealthRoute: Hashable {
 enum HealthAppleSyncPrefs {
     static let autoExportKey = "loxis_health_apple_auto_export_v1"
     static let lastExportKey = "loxis_health_apple_last_export_v1"
+    static let lastExportStatusKey = "loxis_health_apple_last_export_status_v1"
 }
 
 extension View {
@@ -544,8 +545,18 @@ struct HealthDashboardView: View {
                 if result.submitted > 0 {
                     UserDefaults.standard.set(Date(), forKey: HealthAppleSyncPrefs.lastExportKey)
                 }
+                let summary = "Auto-synced \(result.submitted) samples (\(result.skipped) skipped)."
+                UserDefaults.standard.set(summary, forKey: HealthAppleSyncPrefs.lastExportStatusKey)
+            } catch HealthKitManager.Failure.unavailable {
+                UserDefaults.standard.set(
+                    "Apple Health unavailable on this build. Use Shortcuts 'Get Latest Loxis Health Data' for sideloaded installs.",
+                    forKey: HealthAppleSyncPrefs.lastExportStatusKey
+                )
             } catch {
-                // Silent background export; user can manually retry in Settings.
+                UserDefaults.standard.set(
+                    "Auto-sync failed: \(error.localizedDescription)",
+                    forKey: HealthAppleSyncPrefs.lastExportStatusKey
+                )
             }
         }
     }
@@ -671,11 +682,13 @@ private enum HealthHistoryFilter: String, CaseIterable, Identifiable {
 private enum HealthHistoryEntry: Identifiable {
     case record(HealthRecord)
     case dailyTotal(id: String, kind: String, value: Double, date: Date, intervals: Int)
+    case dailyHeartRate(id: String, minBpm: Double, maxBpm: Double, date: Date, records: [HealthRecord])
 
     var id: String {
         switch self {
         case .record(let record): return record.id
         case .dailyTotal(let id, _, _, _, _): return id
+        case .dailyHeartRate(let id, _, _, _, _): return id
         }
     }
 
@@ -683,8 +696,16 @@ private enum HealthHistoryEntry: Identifiable {
         switch self {
         case .record(let record): return record.date
         case .dailyTotal(_, _, _, let date, _): return date
+        case .dailyHeartRate(_, _, _, let date, _): return date
         }
     }
+}
+
+private struct HealthHistoryGroupSelection: Identifiable {
+    let id: String
+    let title: String
+    let kind: String
+    let records: [HealthRecord]
 }
 
 private struct HealthHistoryDaySection: Identifiable {
@@ -721,7 +742,19 @@ private enum HealthHistoryBuilder {
                                            date: total.lastDate, intervals: matching.count))
             }
             for record in dayRecords where !HealthVitalCatalog.dailyTotalKinds.contains(record.kind) {
+                if filter == .all && record.kind == "heartRate" { continue }
                 entries.append(.record(record))
+            }
+            if filter == .all {
+                let hrRecords = dayRecords.filter { $0.kind == "heartRate" }.sorted { $0.endMs > $1.endMs }
+                let bpms = hrRecords.compactMap { $0.values["bpm"] }.filter(\.isFinite)
+                if let latest = hrRecords.first, let minBpm = bpms.min(), let maxBpm = bpms.max() {
+                    let dayMs = Int64(day.timeIntervalSince1970 * 1000)
+                    entries.append(.dailyHeartRate(id: "daily-hr-\(dayMs)", minBpm: minBpm, maxBpm: maxBpm,
+                                                   date: latest.date, records: hrRecords))
+                } else {
+                    for record in hrRecords { entries.append(.record(record)) }
+                }
             }
             entries.sort { $0.date > $1.date }
             guard !entries.isEmpty else { return nil }
@@ -746,6 +779,12 @@ private enum HealthHistoryBuilder {
         case "floors": return "\(Int(value.rounded()).formatted()) floors"
         default: return value.formatted(.number.precision(.fractionLength(0...1)))
         }
+    }
+
+    static func heartRateRangeText(minBpm: Double, maxBpm: Double) -> String {
+        let lo = Int(minBpm.rounded())
+        let hi = Int(maxBpm.rounded())
+        return lo == hi ? "\(lo) bpm" : "\(lo)–\(hi) bpm"
     }
 
     static func primaryValueText(for record: HealthRecord) -> String? {
@@ -817,6 +856,51 @@ private struct HealthHistoryCompactRow: View {
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
+    }
+}
+
+private struct HealthHistoryGroupSheet: View {
+    let group: HealthHistoryGroupSelection
+    let onSelectRecord: (HealthRecord) -> Void
+    let onDeleteRecord: (HealthRecord) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(group.records) { record in
+                    Button {
+                        dismiss()
+                        onSelectRecord(record)
+                    } label: {
+                        HealthHistoryCompactRow(
+                            kind: record.kind,
+                            subtitle: record.quality == "estimated" ? "Estimated" : nil,
+                            value: HealthHistoryBuilder.primaryValueText(for: record),
+                            time: record.date,
+                            showsChevron: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            dismiss()
+                            onDeleteRecord(record)
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle(group.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
     }
 }
 
@@ -937,6 +1021,7 @@ private struct HealthHistory: View {
     let onDelete: (String) -> Void
     @State private var filter: HealthHistoryFilter = .all
     @State private var selectedRecord: HealthRecord?
+    @State private var selectedGroup: HealthHistoryGroupSelection?
     @State private var pendingDeletion: HealthRecord?
 
     var body: some View {
@@ -950,6 +1035,13 @@ private struct HealthHistory: View {
         }
         .softTopScrollEdge()
         .confirmHealthDeletion($pendingDeletion, onDelete: onDelete)
+        .sheet(item: $selectedGroup) { group in
+            HealthHistoryGroupSheet(
+                group: group,
+                onSelectRecord: { record in selectedRecord = record },
+                onDeleteRecord: { record in pendingDeletion = record }
+            )
+        }
         .sheet(item: $selectedRecord) { record in
             HealthHistoryRecordSheet(record: record, onDelete: { pendingDeletion = record })
         }
@@ -991,6 +1083,22 @@ private struct HealthHistory: View {
                 time: date,
                 showsChevron: false
             )
+        case .dailyHeartRate(let id, let minBpm, let maxBpm, let date, let hrRecords):
+            let count = hrRecords.count
+            let subtitle = count == 1 ? "1 reading" : "Daily range · \(count) readings"
+            Button {
+                let title = "Heart rate · \(HealthHistoryBuilder.dayTitle(date, calendar: .current))"
+                selectedGroup = HealthHistoryGroupSelection(id: id, title: title, kind: "heartRate", records: hrRecords)
+            } label: {
+                HealthHistoryCompactRow(
+                    kind: "heartRate",
+                    subtitle: subtitle,
+                    value: HealthHistoryBuilder.heartRateRangeText(minBpm: minBpm, maxBpm: maxBpm),
+                    time: date,
+                    showsChevron: true
+                )
+            }
+            .buttonStyle(.plain)
         case .record(let record):
             let value = HealthHistoryBuilder.primaryValueText(for: record)
             let subtitle = record.quality == "estimated" ? "Estimated" : nil
@@ -1038,6 +1146,7 @@ private struct HealthSharingSettings: View {
     @State private var currentStoredCount = 0
     @State private var confirmSleepExport = false
     @AppStorage(HealthAppleSyncPrefs.autoExportKey) private var autoExportEnabled = false
+    @AppStorage(HealthAppleSyncPrefs.lastExportStatusKey) private var lastAppleExportStatus = ""
     @State private var lastAppleExport: Date? = UserDefaults.standard.object(forKey: HealthAppleSyncPrefs.lastExportKey) as? Date
     @State private var candidatePeerID: String?
     @State private var busy = false
@@ -1363,6 +1472,11 @@ private struct HealthSharingSettings: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            if !lastAppleExportStatus.isEmpty {
+                Text(lastAppleExportStatus)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             Toggle("Include standard sleep stage estimates", isOn: $includeSleepStages)
                 .disabled(!hasStandardSleep)
             Button("Export to Apple Health") {
@@ -1372,10 +1486,15 @@ private struct HealthSharingSettings: View {
             .confirmationDialog("Export estimated sleep stages?", isPresented: $confirmSleepExport) {
                 Button("Confirm export") { export() }
             }
+            LabeledContent("Shortcuts automation") {
+                Text("Available")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         } header: {
             Text("Apple Health")
         } footer: {
-            Text("Auto-sync quietly exports eligible vitals whenever new watch data arrives (never duplicated). Standard sleep stage export stays disabled on SleepStageNet V2 nights; V2 estimates, beat intervals, and readiness stay in Loxis.")
+            Text("Auto-sync exports eligible vitals whenever new watch data arrives (never duplicated). In Apple Shortcuts, use “Sync Health to Apple Health” for direct export, or “Get Latest Loxis Health Data” with “Log Health Sample” on sideloaded builds without HealthKit access. V2 sleep estimates, beat intervals, and readiness stay in Loxis.")
         }
     }
 
@@ -1491,11 +1610,17 @@ private struct HealthSharingSettings: View {
                 }
                 let result = try await health.export(records: snapshot, sleepWindows: [], includeSleepStages: false)
                 let now = Date()
-                UserDefaults.standard.set(now, forKey: HealthAppleSyncPrefs.lastExportKey)
-                lastAppleExport = now
-                message = "Auto-sync enabled · \(result.submitted) submitted to Apple Health; \(result.skipped) skipped."
+                if result.submitted > 0 {
+                    UserDefaults.standard.set(now, forKey: HealthAppleSyncPrefs.lastExportKey)
+                    lastAppleExport = now
+                }
+                let summary = "Auto-sync enabled · \(result.submitted) submitted to Apple Health; \(result.skipped) skipped."
+                lastAppleExportStatus = summary
+                message = summary
             } catch {
-                message = "Check Apple Health permissions to finish enabling auto-sync."
+                let err = "Check Apple Health permissions to finish enabling auto-sync."
+                lastAppleExportStatus = err
+                message = err
             }
         }
     }
@@ -1512,11 +1637,17 @@ private struct HealthSharingSettings: View {
                 try await health.requestExportAuthorization(for: snapshot, sleepWindows: stages, includeSleepStages: sleepConsent)
                 let result = try await health.export(records: snapshot, sleepWindows: stages, includeSleepStages: sleepConsent)
                 let now = Date()
-                UserDefaults.standard.set(now, forKey: HealthAppleSyncPrefs.lastExportKey)
-                lastAppleExport = now
-                message = "\(result.submitted) submitted to Apple Health; \(result.skipped) skipped. Previously exported records are not duplicated."
+                if result.submitted > 0 {
+                    UserDefaults.standard.set(now, forKey: HealthAppleSyncPrefs.lastExportKey)
+                    lastAppleExport = now
+                }
+                let summary = "\(result.submitted) submitted to Apple Health; \(result.skipped) skipped. Previously exported records are not duplicated."
+                lastAppleExportStatus = summary
+                message = summary
             } catch {
-                message = "Apple Health export was not completed. Check Health permissions and whether this signed app has HealthKit access."
+                let err = "Apple Health export was not completed. Check Health permissions and whether this signed app has HealthKit access."
+                lastAppleExportStatus = err
+                message = err
             }
         }
     }

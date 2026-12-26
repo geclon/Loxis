@@ -14,6 +14,7 @@ internal final class WearSysProxyFeatureBridge {
         didSet { proxyFileControlEpoch = UUID() }
     }
     private(set) var proxyFileControlEpoch = UUID()
+    private var isReattachingHealthWatch = false
     var featureServiceAddTimeoutWorkItem: DispatchWorkItem?
     func prepareFeatureServiceForAdvertising(on pm: CBPeripheralManager) -> Bool {
         manager.featureChannel.installIfNeeded(on: pm)
@@ -38,8 +39,18 @@ internal final class WearSysProxyFeatureBridge {
 
     func configure() {
         manager.featureChannel.isHealthWatch = { [weak manager] id in
-            guard let w=manager?.connector.watchPeripheral else {return false}
-            return w.identifier==id && w.state == .connected
+            guard let manager else { return false }
+            if let w = manager.connector.watchPeripheral, w.identifier == id, w.state == .connected {
+                return true
+            }
+            // Auto-heal central handle when L2CAP/KeepAlive already holds a live connection to `id`.
+            // Guard against re-entrancy because `reattachConnectedPeripheralDuringLiveSession` calls `validatePeer()`.
+            guard !manager.feature.isReattachingHealthWatch else { return false }
+            manager.feature.isReattachingHealthWatch = true
+            defer { manager.feature.isReattachingHealthWatch = false }
+            manager.connector.ensureConnectedPeripheralForLivePeer(id)
+            guard let w = manager.connector.watchPeripheral else { return false }
+            return w.identifier == id && w.state == .connected
         }
         manager.featureChannel.healthSessionEnded = { [weak manager] in manager?.healthMailbox.sessionEnded() }
         manager.featureChannel.beginHealthCommand = { [weak manager] in manager?.healthMailbox.beginCommand() }
@@ -86,10 +97,19 @@ internal final class WearSysProxyFeatureBridge {
 
     func setPeer(_ peer: UUID?) {
         featureL2CAPPeer = peer
+        if let peer {
+            manager.connector.ensureConnectedPeripheralForLivePeer(peer)
+        }
         validatePeer()
     }
 
-    func validatePeer() { manager.featureChannel.validatePeer();manager.featureChannel.healthConnected() }
+    func validatePeer() {
+        if let peer = featureL2CAPPeer ?? manager.connector.subscribedWatchID {
+            manager.connector.ensureConnectedPeripheralForLivePeer(peer)
+        }
+        manager.featureChannel.validatePeer()
+        manager.featureChannel.healthConnected()
+    }
     func platformReady() { manager.featureChannel.platformReady() }
 
     func endSession() {

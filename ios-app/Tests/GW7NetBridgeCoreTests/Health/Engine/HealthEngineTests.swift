@@ -60,6 +60,11 @@ final class HealthEngineTests: XCTestCase {
         XCTAssertTrue(HealthExportPlan.samples(record("distance", ["meters": 140])).isEmpty)
         XCTAssertEqual(HealthExportPlan.samples(record("distance", ["meters": 140, "walkingRunning": 1])).first?.metric,
                        .walkingRunningMeters)
+        XCTAssertTrue(HealthExportPlan.samples(record("calories", ["kcal": 120, "includesBmr": 1])).isEmpty)
+        XCTAssertEqual(HealthExportPlan.samples(record("calories", ["kcal": 120, "includesBmr": 0])).first?.metric,
+                       .activeEnergyKcal)
+        XCTAssertEqual(HealthExportPlan.samples(record("calories", ["kcal": 80, "active": 1])).first?.metric,
+                       .activeEnergyKcal)
         XCTAssertTrue(HealthExportPlan.samples(record("steps", ["steps": 23], end: 100_000)).isEmpty)
         XCTAssertEqual(HealthExportPlan.samples(record("breathing", ["durationSec": 60], source: "manual")).first?.metric,
                        .mindfulSession)
