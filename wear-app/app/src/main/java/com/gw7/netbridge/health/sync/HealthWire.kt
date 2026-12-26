@@ -15,6 +15,8 @@ data class HealthRemoteRequest(val id: String, val measurement: String? = null, 
 
 object HealthWire {
     const val MAX_BYTES = 40 * 1024
+    internal const val MAX_BATCH_RECORDS = 16
+    internal const val MAX_BATCH_BYTES = 12_000
     val measures = setOf("heartRate","spo2","skinTemp","hrv","stress","bia","mfbia","ecg","breathing","sweatLoss")
     internal val sleepKinds = setOf("sleepEpoch", "sleepSession")
     private val kinds = measures + setOf("steps","distance","floors","calories","overnightWindow","ppg","sleepState") + sleepKinds
@@ -98,7 +100,12 @@ object HealthWire {
             o.str("source"),o.str("quality"),if(o.has("payloadBase64")) o.str("payloadBase64") else null).also(::validate)
     }
 
-    fun records(r: HealthRecord): ByteArray = ("{\"records\":["+encodeRecord(r)+"],\"type\":\"records\",\"v\":1}").toByteArray()
+    fun records(r: HealthRecord): ByteArray = records(listOf(r))
+    fun records(list: List<HealthRecord>): ByteArray {
+        require(list.size in 1..MAX_BATCH_RECORDS)
+        val body = list.joinToString(",", "{\"records\":[", "],\"type\":\"records\",\"v\":1}") { encodeRecord(it) }
+        return body.toByteArray().also { require(it.size <= MAX_BYTES) }
+    }
     fun ack(id: String): ByteArray {
         require(uuid.matches(id))
         return ("{\"ids\":[\""+id+"\"],\"type\":\"ack\",\"v\":1}").toByteArray()

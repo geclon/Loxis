@@ -15,7 +15,7 @@ import java.time.Instant
 import java.time.ZoneId
 
 /** Private, credential-protected, no-backup append queue. Consent, dedup, counters and ACKs are
- * committed using SQLite rollback journals (FULL sync), not separate JSON/pointer writes. */
+ * committed using SQLite WAL (NORMAL sync), not separate JSON/pointer writes. */
 class HealthRecordStore(context: Context) {
     private val app = context.applicationContext
     private val helper = db(app)
@@ -30,7 +30,8 @@ class HealthRecordStore(context: Context) {
             val name = File(app.noBackupFilesDir, "loxis-health-v1.db").absolutePath
             return pool.getOrPut(name) { object : SQLiteOpenHelper(app, name, null, 1) {
                 override fun onConfigure(db: SQLiteDatabase) {
-                    db.execSQL("PRAGMA synchronous=FULL")
+                    db.enableWriteAheadLogging()
+                    db.execSQL("PRAGMA synchronous=NORMAL")
                     db.rawQuery("PRAGMA secure_delete=ON",null).use { check(it.moveToFirst()) }
                 }
                 override fun onCreate(db: SQLiteDatabase) {
@@ -161,22 +162,20 @@ class HealthRecordStore(context: Context) {
         return true
     }
 
-    suspend fun append(record: HealthRecord, monitoring: HealthSettings? = null): Boolean = tx { d ->
+    private fun appendInTx(d: SQLiteDatabase, record: HealthRecord, monitoring: HealthSettings?, now: Long): Boolean {
         val s = d.settings()
-        if (monitoring != null && (s != monitoring || record.startMs < (d.key("monitorSince")?.toLongOrNull() ?: 0L))) return@tx false
+        if (monitoring != null && (s != monitoring || record.startMs < (d.key("monitorSince")?.toLongOrNull() ?: 0L))) return false
         val mode = when (record.kind) { "overnightWindow" -> "overnight"; "sleepEpoch", "sleepSession" -> "sleepV2"; "ppg" -> "raw"; else -> "manual" }
         if (!s.enabled || (mode == "overnight" && (!s.overnight || s.sleepV2)) ||
-            (mode == "sleepV2" && (!s.overnight || !s.sleepV2)) || (mode == "raw" && (!s.rawPpg || s.sleepV2))) return@tx false
-        val since = d.key(when(mode) { "manual" -> "masterSince"; "raw" -> "rawSince"; "sleepV2" -> "v2Since"; else -> "nightSince" })?.toLongOrNull() ?: return@tx false
-        val now = System.currentTimeMillis()
+            (mode == "sleepV2" && (!s.overnight || !s.sleepV2)) || (mode == "raw" && (!s.rawPpg || s.sleepV2))) return false
+        val since = d.key(when(mode) { "manual" -> "masterSince"; "raw" -> "rawSince"; "sleepV2" -> "v2Since"; else -> "nightSince" })?.toLongOrNull() ?: return false
         if (mode == "sleepV2") {
             // Check the session origin too: after clear or opt-out/in, a late callback can have a
             // new epoch timestamp but still belong to an old, now-revoked collection session.
-            val origin = if (record.kind == "sleepEpoch") record.values["sessionMs"]?.toLong() ?: return@tx false else record.startMs
-            if (origin < since || now < (d.key("pauseUntil")?.toLongOrNull() ?: 0L)) return@tx false
+            val origin = if (record.kind == "sleepEpoch") record.values["sessionMs"]?.toLong() ?: return false else record.startMs
+            if (origin < since || now < (d.key("pauseUntil")?.toLongOrNull() ?: 0L)) return false
         }
-        if (record.startMs < since || record.endMs !in (now-14*DAY)..(now+1000)) return@tx false
-        purge(d,now)
+        if (record.startMs < since || record.endMs !in (now-14*DAY)..(now+1000)) return false
         val inserted = insert(d,record,mode,now)
         if (inserted && record.kind in setOf("hrv", "stress")) {
             val rmssd = record.values["rmssdMs"]
@@ -189,8 +188,24 @@ class HealthRecordStore(context: Context) {
                 d.put("hrv.baseline.v1",updated)
             }
         }
-        inserted
-    }.also { if(it) notifySync() }
+        return inserted
+    }
+    suspend fun append(record: HealthRecord, monitoring: HealthSettings? = null): Boolean =
+        appendBatch(listOf(record), monitoring, notify = true)
+    suspend fun appendBatch(records: List<HealthRecord>, monitoring: HealthSettings? = null, notify: Boolean = true): Boolean {
+        if (records.isEmpty()) return true
+        val ok = tx { d ->
+            val now = System.currentTimeMillis()
+            purge(d, now)
+            var allInserted = true
+            for (record in records) {
+                if (!appendInTx(d, record, monitoring, now)) { allInserted = false; break }
+            }
+            allInserted
+        }
+        if (ok && notify) notifySync()
+        return ok
+    }
     suspend fun pending(limit: Int, includeRaw: Boolean = true, skip: Set<String> = emptySet(), includeSleepV2: Boolean = true): List<HealthRecord> = tx { d ->
         if (!d.settings().enabled || limit <= 0) return@tx emptyList()
         purge(d,System.currentTimeMillis())
@@ -232,6 +247,9 @@ class HealthRecordStore(context: Context) {
     internal suspend fun lastAcknowledged(peer:String):String? = tx { d ->
         if(d.settings().enabled && d.key("ackPeer")==peer) d.key("ackId") else null
     }
+    internal suspend fun lastAcknowledgedBatch(peer: String): String? = tx { d ->
+        if (d.settings().enabled && d.key("ackPeer") == peer) d.key("ackBatchDigest") else null
+    }
     internal suspend fun acknowledgePeer(peer:String,id:String) {
         tx { d ->
             if(!d.settings().enabled) return@tx
@@ -241,13 +259,27 @@ class HealthRecordStore(context: Context) {
             }
         }
     }
+    internal suspend fun acknowledgePeerBatch(peer: String, ids: List<String>, batchDigestHex: String) {
+        if (ids.isEmpty()) return
+        tx { d ->
+            if (!d.settings().enabled) return@tx
+            var deleted = 0
+            ids.distinct().chunked(200).forEach { part ->
+                deleted += d.delete("queue", "id IN (" + part.joinToString(",") { "?" } + ")", part.toTypedArray())
+            }
+            if (deleted > 0) {
+                d.put("ackPeer", peer)
+                d.put("ackBatchDigest", batchDigestHex)
+            }
+        }
+    }
 
     /** Wipe all queued and derived local data. Disabling collection also revokes the master flag. */
     suspend fun clear() {
         HealthWatchSync.invalidateLocalData(app)
         tx { d ->
         d.delete("queue",null,null); d.delete("seen",null,null)
-        d.execSQL("DELETE FROM kv WHERE k LIKE 'day:%' OR k LIKE 'rawEnd:%' OR k LIKE 'dayEnd:%' OR k IN ('hrLast','asleep','sleepAt','pauseUntil','ackPeer','ackId','profile.v1','hrv.baseline.v1')")
+        d.execSQL("DELETE FROM kv WHERE k LIKE 'day:%' OR k LIKE 'rawEnd:%' OR k LIKE 'dayEnd:%' OR k IN ('hrLast','asleep','sleepAt','pauseUntil','ackPeer','ackId','ackBatchDigest','profile.v1','hrv.baseline.v1')")
         // Reject buffered observations from before the wipe.
         val now=System.currentTimeMillis(); listOf("masterSince","passiveSince","nightSince","rawSince","v2Since").forEach { d.put(it,now) }
         }

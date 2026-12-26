@@ -151,7 +151,13 @@ class BleCentralKeepAliveService : Service() {
     internal val featureClients: KeepAliveFeatureClientsBridge = createFeatureClients()
 
     internal val hfpCalls: HfpCallCoordinator = createHfpCalls(::takePendingWatchDial)
-    internal val batteryServer by lazy { WatchBatteryServer(applicationContext) }
+    internal val batteryServer by lazy {
+        WatchBatteryServer(applicationContext) {
+            runOnMain {
+                if (!destroyed) powerLink.powerGovernor.notifyHealthSyncActivity()
+            }
+        }
+    }
     private var batteryPercent: Int? = null
 
     internal val screenPowerReceiver = object : BroadcastReceiver() {

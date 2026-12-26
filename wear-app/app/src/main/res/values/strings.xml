@@ -4,6 +4,7 @@
     <string name="volume_mute_desc">Mute media volume</string>
     <string name="volume_unmute_desc">Unmute media volume</string>
     <string name="wifi_drop_title">L Drop</string>
+    <string name="health_app_label">Loxis Health</string>
     <string name="drive_update_confirm">Tap to review the Loxis update.</string>
     <string name="l_drop_bluetooth_mode">Bluetooth &#183; Power-Saving</string>
     <string name="l_drop_wifi_mode">Wi-Fi &#183; Fast</string>

@@ -25,9 +25,18 @@ class HealthPlatformClient(context: Context) {
         return null
     }
     suspend fun supportsSleepV2(): Boolean = sleepV2BeatRoute() != null
+    companion object {
+        internal const val SLEEP_V2_ACCEL_PERIOD_US = 38_000
+        internal const val SLEEP_V2_ACCEL_BATCH_US = 8_000_000
+    }
     internal fun sleepV2Samples(tracker: String, epochClock: (Long) -> Long): Flow<SensorSample> {
         require(tracker == HealthTrackers.ACCELEROMETER_CONTINUOUS || tracker == HealthTrackers.HEART_BEAT_CONTINUOUS)
-        return public.samples(tracker, accelerometerPeriodUs = 20_000, epochClock = epochClock)
+        return public.samples(
+            tracker,
+            batchUs = if (tracker == HealthTrackers.ACCELEROMETER_CONTINUOUS) SLEEP_V2_ACCEL_BATCH_US else 0,
+            accelerometerPeriodUs = SLEEP_V2_ACCEL_PERIOD_US,
+            epochClock = epochClock
+        )
     }
     suspend fun getSupportedHealthTrackerTypes(): Set<String> = capabilities().all
     fun policyBlocked() = samsung.blocked()

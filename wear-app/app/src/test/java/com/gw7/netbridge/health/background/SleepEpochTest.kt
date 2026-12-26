@@ -328,7 +328,7 @@ class SleepEpochTest {
         }
     }
 
-    @Test fun autoAwakeMotionExitStopsAfterFourConsecutiveActiveEpochs() = runBlocking {
+    @Test fun autoAwakeMotionExitStopsAfterThreeConsecutiveActiveEpochs() = runBlocking {
         var time = start
         val records = mutableListOf<HealthRecord>()
         captureSleepEpochs(
@@ -337,12 +337,12 @@ class SleepEpochTest {
             state = { SleepV2State.ACTIVE },
             samples = { tracker -> flow {
                 if (tracker == HealthTrackers.ACCELEROMETER_CONTINUOUS) {
-                    // Emit 5 active epochs as time advances so SleepEpochGrid's 3-epoch buffer drains cleanly
+                    // Emit 5 active epochs as time advances; default threshold 0.25 x 3 epochs exits at 3.
                     for (epoch in 0 until 5) {
                         for (bin in 0 until 675) {
                             val t = start + epoch * 30_000L + bin * 40L
                             if (t > time) time = t
-                            emit(motion(t, if (bin % 2 == 0) 7f else 12f))
+                            emit(motion(t, if (bin % 2 == 0) 9.2f else 10.4f))
                         }
                         time = start + (epoch + 1) * 30_000L + 2_500L
                         yield()
@@ -354,8 +354,70 @@ class SleepEpochTest {
             waitMs = { dt -> time += dt; yield() },
             autoAwakeMotionExit = true,
         )
-        assertEquals(4, records.count { it.kind == "sleepEpoch" })
+        assertEquals(3, records.count { it.kind == "sleepEpoch" })
         assertEquals("sleepSession", records.last().kind)
-        assertEquals(4.0, records.last().values.getValue("epochs"), 0.0)
+        assertEquals(3.0, records.last().values.getValue("epochs"), 0.0)
+    }
+
+    @Test fun gracefulEndEmitsSessionOnlyWithAtLeastSixtyEpochsAndFlushesSilentlyDuringNight() = runBlocking {
+        suspend fun runGraceful(targetEpochs: Int): Triple<List<HealthRecord>, List<Boolean>, Boolean> {
+            var time = start
+            val committed = mutableListOf<HealthRecord>()
+            val notifyFlags = mutableListOf<Boolean>()
+            var finalized = false
+            val endAt = start + targetEpochs * 30_000L
+            captureSleepEpochs(
+                grid = SleepEpochGrid(start),
+                now = { time },
+                state = { if (time >= endAt + 1_000L) SleepV2State.GRACEFUL_END else SleepV2State.ACTIVE },
+                samples = { tracker -> flow {
+                    if (tracker == HealthTrackers.HEART_BEAT_CONTINUOUS) {
+                        for (ep in 0 until targetEpochs) {
+                            for (b in 0 until 10) {
+                                val t = start + ep * 30_000L + (b + 1) * 1_000L
+                                if (t > time) time = t
+                                emit(beat(t, if (ep % 2 == 0) 1000 else 800))
+                            }
+                        }
+                    }
+                    awaitCancellation()
+                } },
+                append = { false },
+                waitMs = { dt -> time += dt; yield() },
+                appendBatch = { batch, notify ->
+                    notifyFlags.add(notify)
+                    committed.addAll(batch)
+                    true
+                },
+                batchFlushEpochs = 10,
+                onFinalized = { finalized = true },
+            )
+            return Triple(committed, notifyFlags, finalized)
+        }
+
+        val (shortRows, shortNotifies, shortFinalized) = runGraceful(59)
+        assertEquals(59, shortRows.count { it.kind == "sleepEpoch" })
+        assertTrue(shortRows.none { it.kind == "sleepSession" })
+        assertEquals(1, shortRows.count { it.kind == "heartRate" })
+        assertFalse(shortFinalized)
+        assertTrue(shortNotifies.dropLast(1).all { !it })
+        assertTrue(shortNotifies.last())
+
+        val (fullRows, fullNotifies, fullFinalized) = runGraceful(60)
+        assertEquals(60, fullRows.count { it.kind == "sleepEpoch" })
+        assertEquals("sleepSession", fullRows.last().kind)
+        assertEquals(60.0, fullRows.last().values.getValue("epochs"), 0.0)
+        val hr = fullRows.single { it.kind == "heartRate" }
+        assertEquals(67.5, hr.values.getValue("bpm"), 0.01) // median of 60 bpm & 75 bpm
+        assertEquals("wear", hr.source)
+        assertEquals("measured", hr.quality)
+        assertTrue(fullFinalized)
+        assertTrue(fullNotifies.dropLast(1).all { !it })
+        assertTrue(fullNotifies.last())
+    }
+
+    @Test fun sleepV2AccelerometerUsesBatchedLowRateParameters() {
+        assertEquals(38_000, com.gw7.netbridge.health.ipc.HealthPlatformClient.SLEEP_V2_ACCEL_PERIOD_US)
+        assertEquals(8_000_000, com.gw7.netbridge.health.ipc.HealthPlatformClient.SLEEP_V2_ACCEL_BATCH_US)
     }
 }

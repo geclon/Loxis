@@ -6,7 +6,9 @@ import android.os.SystemClock
 import com.gw7.netbridge.health.ipc.*
 import com.gw7.netbridge.health.measure.SamsungBeatSequencer
 import com.gw7.netbridge.health.sync.HealthRecord
+import com.gw7.netbridge.health.sync.HealthWatchSync
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -92,8 +94,8 @@ internal class SleepEpochGrid(val session: Long, val limit: Int = MAX_EPOCHS) {
     @Synchronized fun add(sample: SensorSample, now: Long) {
         val time = sample.timestampMs
         // No historical replay or future timestamps. If storage stalls, retain at most
-        // three pending epochs rather than accumulating a whole night of raw axes.
-        if (time < next || time >= minOf(end, next + 3 * EPOCH_MS) || time > now) return
+        // five pending epochs rather than accumulating a whole night of raw axes.
+        if (time < next || time >= minOf(end, next + 5 * EPOCH_MS) || time > now) return
         val slot = session + (time - session) / EPOCH_MS * EPOCH_MS
         val epoch = windows.getOrPut(slot) { SleepEpoch(slot) }
         when (sample.trackerType) {
@@ -104,7 +106,7 @@ internal class SleepEpochGrid(val session: Long, val limit: Int = MAX_EPOCHS) {
 
     @Synchronized fun addBeat(timeMs: Long, intervalMs: Int, now: Long) {
         // Allow small forward clock skew between Samsung hubUtc and monotonic wallAt.
-        if (timeMs < next || timeMs >= minOf(end, next + 3 * EPOCH_MS) || timeMs > now + 2_000L) return
+        if (timeMs < next || timeMs >= minOf(end, next + 5 * EPOCH_MS) || timeMs > now + 2_000L) return
         val slot = session + (timeMs - session) / EPOCH_MS * EPOCH_MS
         windows.getOrPut(slot) { SleepEpoch(slot) }.addBeat(timeMs, intervalMs)
     }
@@ -118,11 +120,12 @@ internal class SleepEpochGrid(val session: Long, val limit: Int = MAX_EPOCHS) {
     }
 }
 
-internal enum class SleepV2State { ACTIVE, NATURAL_END, INTERRUPTED }
+internal enum class SleepV2State { ACTIVE, NATURAL_END, GRACEFUL_END, INTERRUPTED }
 
 /** Two long-lived listeners; no registration churn/constructed samples between epochs.
  * The end marker makes a complete session eligible for retrospective iPhone inference.
- * Manual preemption, power/consent loss, queue errors and process interruption are not ends. */
+ * Manual preemption, power/consent loss, queue errors and process interruption are not ends,
+ * except GRACEFUL_END (low battery / explicit wake) which emits sleepSession once >= 60 epochs exist. */
 internal suspend fun captureSleepEpochs(
     grid: SleepEpochGrid,
     now: () -> Long,
@@ -134,12 +137,84 @@ internal suspend fun captureSleepEpochs(
     beatSource: SensorSource = SensorSource.WEAR,
     onBeatFlush: (suspend () -> Unit)? = null,
     autoAwakeMotionExit: Boolean = false,
+    appendBatch: (suspend (List<HealthRecord>, Boolean) -> Boolean)? = null,
+    batchFlushEpochs: Int = 10,
+    wakeChannel: Channel<Unit>? = null,
+    awakeMotionThreshold: Double = 0.25,
+    awakeMotionEpochs: Int = 3,
+    onEpochEmitted: (suspend (Int, HealthRecord) -> Unit)? = null,
+    onFinalized: (() -> Unit)? = null,
 ) {
     if (state() != SleepV2State.ACTIVE) return
     var committedEnd = grid.session
+    var emittedEpochs = 0
     var interrupted = false
     var awakeByMotion = false
     var highMotionEpochs = 0
+    val pendingBatch = mutableListOf<HealthRecord>()
+    var pendingEpochCount = 0
+    var hrBucketStart = -1L
+    var hrBucketEnd = -1L
+    val hrSamples = mutableListOf<Double>()
+
+    fun buildHrWindowRecord(): HealthRecord? {
+        if (hrBucketStart < 0L || hrSamples.isEmpty() || hrBucketEnd <= hrBucketStart) return null
+        val sorted = hrSamples.sorted()
+        val mid = sorted.size / 2
+        val medianBpm = if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2.0
+        val winStart = hrBucketStart
+        val winEnd = hrBucketEnd
+        hrSamples.clear()
+        hrBucketStart = -1L
+        hrBucketEnd = -1L
+        return HealthRecord(
+            stableId("sleepV2/${grid.session}/hr/$winStart"),
+            "heartRate",
+            winStart,
+            winEnd,
+            mapOf("bpm" to medianBpm),
+            "wear",
+            "measured"
+        )
+    }
+
+    suspend fun flushBatch(notify: Boolean): Boolean {
+        if (pendingBatch.isEmpty()) return true
+        val copy = pendingBatch.toList()
+        pendingBatch.clear()
+        pendingEpochCount = 0
+        val ok = appendBatch?.invoke(copy, notify) ?: run {
+            var allOk = true
+            for (r in copy) { if (!append(r)) { allOk = false; break } }
+            allOk
+        }
+        if (!ok) interrupted = true
+        return ok
+    }
+
+    suspend fun enqueueRecord(record: HealthRecord) {
+        if (appendBatch != null) {
+            pendingBatch.add(record)
+            if (record.kind == "sleepEpoch") pendingEpochCount++
+        } else {
+            if (!append(record)) interrupted = true
+        }
+    }
+
+    suspend fun recordEpochHr(record: HealthRecord) {
+        val bucketStart = grid.session + ((record.startMs - grid.session) / (60L * EPOCH_MS)) * (60L * EPOCH_MS)
+        if (hrBucketStart != -1L && bucketStart != hrBucketStart) {
+            buildHrWindowRecord()?.let { hrRecord ->
+                withContext(NonCancellable) { enqueueRecord(hrRecord) }
+            }
+        }
+        hrBucketStart = bucketStart
+        record.values["hrMedianBpm"]?.let {
+            hrSamples.add(it)
+            hrBucketEnd = record.endMs
+        }
+    }
+
     suspend fun writeThrough(through: Long) {
         while (!interrupted) {
             currentCoroutineContext().ensureActive()
@@ -147,14 +222,25 @@ internal suspend fun captureSleepEpochs(
             // Once the DB transaction starts, record its outcome before cancellation.
             // append revalidates local consent, session generation and pause in that transaction.
             withContext(NonCancellable) {
-                if (append(record)) committedEnd = record.endMs else interrupted = true
+                enqueueRecord(record)
+                if (!interrupted) {
+                    committedEnd = record.endMs
+                    emittedEpochs++
+                    if (record.kind == "sleepEpoch") recordEpochHr(record)
+                    if (appendBatch != null && pendingEpochCount >= batchFlushEpochs) {
+                        flushBatch(notify = false)
+                    }
+                }
             }
-            if (autoAwakeMotionExit && record.kind == "sleepEpoch") {
-                val variance = record.values["motionVariance"]
-                if (variance != null && variance >= 0.35) {
-                    if (++highMotionEpochs >= 4) { awakeByMotion = true; break }
-                } else if (variance != null) {
-                    highMotionEpochs = 0
+            if (!interrupted && record.kind == "sleepEpoch") {
+                onEpochEmitted?.invoke(emittedEpochs, record)
+                if (autoAwakeMotionExit) {
+                    val variance = record.values["motionVariance"]
+                    if (variance != null && variance >= awakeMotionThreshold) {
+                        if (++highMotionEpochs >= awakeMotionEpochs) { awakeByMotion = true; break }
+                    } else if (variance != null) {
+                        highMotionEpochs = 0
+                    }
                 }
             }
         }
@@ -180,8 +266,8 @@ internal suspend fun captureSleepEpochs(
                 }
                 throw HealthClientException(HealthFailure.SENSOR_UNAVAILABLE, "Sleep sensor stopped")
             })
-            val flushIntervalMs = if (beatSource == SensorSource.SAMSUNG) 12_000L else 25_000L
-            val graceMs = if (beatSource == SensorSource.SAMSUNG) 35_000L else 2_000L
+            val flushIntervalMs = if (beatSource == SensorSource.SAMSUNG) 60_000L else 25_000L
+            val graceMs = if (beatSource == SensorSource.SAMSUNG) 65_000L else 2_000L
             if (onBeatFlush != null) {
                 jobs.add(launch {
                     while (true) {
@@ -192,13 +278,19 @@ internal suspend fun captureSleepEpochs(
             }
             try {
                 while (grid.next < grid.end && !interrupted) {
-                    // Permission/power/consent checks run even if neither sensor emits.
-                    val wait = (grid.next + EPOCH_MS + graceMs - now()).coerceIn(0, 5_000)
-                    if (wait > 0) waitMs(wait)
+                    // Event-driven wakeup with bounded max wait (15 s) instead of 5 s polling.
+                    val wait = (grid.next + EPOCH_MS + graceMs - now()).coerceIn(0, 15_000)
+                    if (wait > 0) {
+                        if (wakeChannel != null) {
+                            withTimeoutOrNull(wait) { wakeChannel.receive() }
+                        } else {
+                            waitMs(wait)
+                        }
+                    }
                     currentCoroutineContext().ensureActive()
                     when (state()) {
                         SleepV2State.INTERRUPTED -> { interrupted = true; break }
-                        SleepV2State.NATURAL_END -> {
+                        SleepV2State.NATURAL_END, SleepV2State.GRACEFUL_END -> {
                             if (onBeatFlush != null) withTimeoutOrNull(2_000) { onBeatFlush() }
                             break
                         }
@@ -226,15 +318,28 @@ internal suspend fun captureSleepEpochs(
         if (!interrupted) withContext(NonCancellable) {
             withTimeoutOrNull(3_000) {
                 val ending = state()
-                if (ending == SleepV2State.NATURAL_END || (ending == SleepV2State.ACTIVE && (committedEnd == grid.end || awakeByMotion))) {
+                if (ending == SleepV2State.NATURAL_END ||
+                    ending == SleepV2State.GRACEFUL_END ||
+                    (ending == SleepV2State.ACTIVE && (committedEnd == grid.end || awakeByMotion))
+                ) {
                     // Sensors are unregistered. Preserve a fully elapsed final epoch inside the
                     // short delivery grace period, never invent the remaining partial epoch.
                     writeThrough(now())
+                    buildHrWindowRecord()?.let { enqueueRecord(it) }
                     val count = (committedEnd - grid.session) / EPOCH_MS
-                    if (!interrupted && count > 0 && state() == ending) {
-                        append(HealthRecord(stableId("sleepV2/${grid.session}/end"), "sleepSession",
+                    val finalState = state()
+                    val emitSession = !interrupted && count > 0 && finalState == ending &&
+                        (ending != SleepV2State.GRACEFUL_END || count >= 60)
+                    var finalized = false
+                    if (emitSession) {
+                        enqueueRecord(HealthRecord(stableId("sleepV2/${grid.session}/end"), "sleepSession",
                             grid.session, committedEnd, mapOf("epochs" to count.toDouble()), "wear", "measured"))
+                        finalized = !interrupted
                     }
+                    if (appendBatch != null && !interrupted && finalState == ending) {
+                        flushBatch(notify = true)
+                    }
+                    if (finalized && !interrupted) onFinalized?.invoke()
                 }
             }
         }
@@ -248,6 +353,11 @@ internal class SleepV2Capture(
     private val client: HealthPlatformClient,
     private val config: HealthSettings,
     private val stopRequested: () -> Boolean = { false },
+    private val gracefulStopRequested: () -> Boolean = { false },
+    private val wakeChannel: Channel<Unit>? = null,
+    private val onEpochCaptured: ((Int) -> Unit)? = null,
+    private val onCheckStepWake: (suspend (Int) -> Unit)? = null,
+    private val onFinalized: (() -> Unit)? = null,
 ) {
     suspend fun run() {
         if (!config.enabled || !config.overnight || !config.sleepV2) return
@@ -264,11 +374,12 @@ internal class SleepV2Capture(
         fun clock() = wallAt(SystemClock.elapsedRealtimeNanos())
         suspend fun state(): SleepV2State {
             val now = System.currentTimeMillis()
-            if (stopRequested() || HealthBackground.manual.value || client.policyBlocked() || powerPaused(context) ||
+            if (stopRequested() || HealthBackground.manual.value || client.policyBlocked() ||
                 kotlin.math.abs(clock() - now) > 2_000 ||
                 !HealthPermissions.backgroundAllowedFor(context, beatRoute.first, beatRoute.second) ||
                 (config.scheduleStartHour == null && !HealthBackground.activityGranted(context)) ||
                 store.settings() != config || store.paused(now)) return SleepV2State.INTERRUPTED
+            if (powerPaused(context) || gracefulStopRequested()) return SleepV2State.GRACEFUL_END
             return when {
                 HealthBackground.inNightWindow(config, store, now) -> SleepV2State.ACTIVE
                 config.scheduleStartHour != null || store.observedWakeSince(session) -> SleepV2State.NATURAL_END
@@ -285,6 +396,8 @@ internal class SleepV2Capture(
                 catch (_: Exception) { }
             }
         } else null
+        val spotScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        var spotJob: Job? = null
         try {
             lock.acquire(MAX_EPOCHS * EPOCH_MS + 60_000)
             captureSleepEpochs(
@@ -307,7 +420,41 @@ internal class SleepV2Capture(
                 beatSource = beatRoute.second,
                 onBeatFlush = flush,
                 autoAwakeMotionExit = config.scheduleStartHour == null,
+                appendBatch = { records, notify -> store.appendBatch(records, config, notify = notify) },
+                batchFlushEpochs = 10,
+                wakeChannel = wakeChannel,
+                onEpochEmitted = { count, record ->
+                    onEpochCaptured?.invoke(count)
+                    val variance = record.values["motionVariance"]
+                    if (count >= 60 && variance != null && variance >= 0.15) {
+                        onCheckStepWake?.invoke(count)
+                    }
+                    if (count >= 180 && variance != null && variance < 0.04 &&
+                        !powerPaused(context) && spotJob?.isActive != true
+                    ) {
+                        val now = System.currentTimeMillis()
+                        val spo2Due = config.sleepSpo2 && HealthBackground.isPeriodicSpotDue(context, true, now)
+                        val tempDue = config.sleepSkinTemp && HealthBackground.isPeriodicSpotDue(context, false, now)
+                        if (spo2Due || tempDue) {
+                            spotJob = spotScope.launch {
+                                try {
+                                    withTimeoutOrNull(75_000L) {
+                                        HeartMonitor(context, store, config).capturePeriodicSpots(checkStillForSpo2 = false)
+                                    }
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { }
+                            }
+                        }
+                    }
+                },
+                onFinalized = {
+                    HealthWatchSync.syncNow(context)
+                    onFinalized?.invoke()
+                },
             )
-        } finally { if (lock.isHeld) lock.release() }
+        } finally {
+            spotScope.cancel()
+            if (lock.isHeld) lock.release()
+        }
     }
 }

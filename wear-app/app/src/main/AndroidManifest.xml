@@ -80,8 +80,27 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".health.HealthWorkspaceActivity" android:exported="false" />
-        <activity android:name=".health.measure.MeasurementActivity" android:exported="false" android:launchMode="singleTop" android:turnScreenOn="true" android:showWhenLocked="true" />
+        <activity
+            android:name=".health.HealthWorkspaceActivity"
+            android:label="@string/health_app_label"
+            android:icon="@mipmap/ic_launcher_health"
+            android:roundIcon="@mipmap/ic_launcher_health_round"
+            android:taskAffinity="com.loxis.wear.health"
+            android:launchMode="singleTask"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".health.measure.MeasurementActivity"
+            android:label="@string/health_app_label"
+            android:taskAffinity="com.loxis.wear.health"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:turnScreenOn="true"
+            android:showWhenLocked="true" />
         <service android:name=".health.background.HealthPassiveService" android:exported="true"
             android:permission="com.google.android.wearable.healthservices.permission.PASSIVE_DATA_BINDING" />
         <service android:name=".health.measure.SweatLossService" android:exported="false" android:foregroundServiceType="health" />

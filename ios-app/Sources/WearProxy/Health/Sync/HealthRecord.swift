@@ -107,9 +107,10 @@ struct HealthReadCursor {
     private var total=0
     // Extended rewind also negotiates sequential reads. The no-response
     // capacity excludes three ATT bytes. A with-response write can be long.
-    static func rewind(raw: Bool, writeCapacity: Int?, sleepV2: Bool = false, largeFrames: Bool = false) -> Data {
+    static func rewind(raw: Bool, writeCapacity: Int?, sleepV2: Bool = false, largeFrames: Bool = false, batchRecords: Bool = false) -> Data {
         let large = largeFrames && writeCapacity != nil
-        var request = Data([3, (raw ? 1 : 0) | (sleepV2 ? 2 : 0) | (large ? 4 : 0)])
+        let batch = batchRecords && writeCapacity != nil
+        var request = Data([3, (raw ? 1 : 0) | (sleepV2 ? 2 : 0) | (large ? 4 : 0) | (batch ? 8 : 0)])
         if let writeCapacity {
             let mtu = min(514,max(20,writeCapacity)) + 3
             request.append(UInt8(truncatingIfNeeded: mtu))
@@ -172,7 +173,8 @@ public enum HealthWire {
         guard (1...maxBytes).contains(d.count) else {throw Error.invalid}
         try unambiguous(d)
         guard (1...maxBytes).contains(d.count), let obj=try JSONSerialization.jsonObject(with:d) as? [String:Any],
-              Set(obj.keys)==["records","type","v"], let rows=obj["records"] as? [[String:Any]],rows.count==1 else { throw Error.invalid }
+              Set(obj.keys)==["records","type","v"], let rows=obj["records"] as? [[String:Any]],
+              (1...16).contains(rows.count) else { throw Error.invalid }
         let required:Set<String>=["id","kind","startMs","endMs","values","source","quality"]
         for row in rows {
             guard Set(row.keys) == required || (Set(row.keys) == required.union(["payloadBase64"]) && row["payloadBase64"] is String)

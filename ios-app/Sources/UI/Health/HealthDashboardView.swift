@@ -43,6 +43,7 @@ struct HealthDashboardView: View {
     @State private var loadedAuthorization: UUID?
     @State private var loadedContentRevision: UUID?
     @State private var loadedDay: Date?
+    @State private var loadedAt: Date?
     @State private var snapshotGeneration = UUID()
     @State private var dashboard: HealthDashboardSummary?
     @State private var peer: String?
@@ -431,7 +432,7 @@ struct HealthDashboardView: View {
         snapshotGeneration = UUID()
         records = []; measurements = []; dashboard = nil
         stageCache = HealthV2NightCache()
-        loadedAuthorization = nil; loadedContentRevision = nil; loadedDay = nil
+        loadedAuthorization = nil; loadedContentRevision = nil; loadedDay = nil; loadedAt = nil
     }
 
     private func loadSnapshot() async {
@@ -441,19 +442,26 @@ struct HealthDashboardView: View {
         if !sync.isEnabled { clearSnapshot() }
         let now = Date(), calendar = Calendar.current
         let day = calendar.startOfDay(for: now)
+        let settledSinceLoad = dashboard?.latestNight.map { night in
+            guard night.hasV2Capture, night.stageWindows.isEmpty, let loadedAt else { return false }
+            let threshold = night.end.addingTimeInterval(600)
+            return loadedAt < threshold && now >= threshold
+        } ?? false
         // Connection-status notifications need a light link update, not another disk read and inference.
-        if loadedAuthorization == authorization, loadedContentRevision == sync.dashboardContentRevision, loadedDay == day { return }
+        if loadedAuthorization == authorization, loadedContentRevision == sync.dashboardContentRevision,
+           loadedDay == day, !settledSinceLoad { return }
         let generation = snapshotGeneration
         let previousCache = stageCache
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         do {
             // Storage, sorting, feature extraction, inference and chart coalescing all run off-main.
             let loaded = try await Task.detached(priority: .utility) {
-                let snapshot = try HealthPhoneSync.shared.dashboardSnapshot()
+                let snapshot = try HealthPhoneSync.shared.dashboardSnapshot(now: now)
                 let headers = snapshot.summaries.sorted { $0.endMs > $1.endMs }
                 let ordinary = headers.filter { $0.kind != "sleepEpoch" && $0.kind != "sleepSession" }
                 var nextCache = HealthV2NightCache()
                 let result = HealthAnalytics.dashboard(records: snapshot.analyticsRecords, now: now, calendar: calendar) { epochs, markers in
-                    nextCache.stages(records: epochs, markers: markers, reusing: previousCache)
+                    nextCache.stages(records: epochs, markers: markers, nowMs: nowMs, reusing: previousCache)
                 }
                 return (headers, ordinary, result, nextCache, snapshot.contentRevision)
             }.value
@@ -464,7 +472,7 @@ struct HealthDashboardView: View {
             }
             let staleRevision = loaded.4 != sync.dashboardContentRevision
             records = loaded.0; measurements = loaded.1; dashboard = loaded.2; stageCache = loaded.3
-            loadedAuthorization = authorization; loadedContentRevision = loaded.4; loadedDay = day
+            loadedAuthorization = authorization; loadedContentRevision = loaded.4; loadedDay = day; loadedAt = now
             maybeAutoExportToAppleHealth(records: loaded.1, revision: loaded.4)
             if staleRevision { needsRead = true }
         } catch {

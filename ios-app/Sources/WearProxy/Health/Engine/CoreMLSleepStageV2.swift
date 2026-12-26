@@ -7,12 +7,74 @@ enum CoreMLSleepStageV2 {
     typealias Predictor = CoreMLSleepStageClassifier.Predictor
     private static let classes: [HealthSleepStage] = [.awake, .light, .deep, .rem]
     static let epoch: Int64 = 30_000
+    static let settledGapMs: Int64 = 10 * 60_000
 
-    static func stages(records: [HealthRecord], markers: [HealthRecord], predict: Predictor = bundledPrediction)
-        -> [HealthSleepStageWindow] {
+    private static func syntheticMarkerID(sessionMs: Int64, count: Int) -> String {
+        let s = UInt64(bitPattern: sessionMs)
+        let c = UInt64(count)
+        return String(format: "51ee0000-%04x-4%03x-8%03x-%012llx",
+                      UInt32((c >> 12) & 0xffff), UInt32(c & 0xfff), UInt32((s >> 48) & 0xfff), s & 0xffffffffffff)
+    }
+
+    /// Preserves all explicit `sleepSession` markers (analyzed immediately with zero delay).
+    /// When `nowMs` is supplied, also synthesizes in-memory markers for settled (`>= 10 min`),
+    /// strictly contiguous, non-overlapping markerless `sleepEpoch` sessions (`60...1440` epochs)
+    /// so nights cut short by low-battery shutdown still recover and classify cleanly.
+    static func resolvedMarkers(records: [HealthRecord], markers: [HealthRecord], nowMs: Int64?) -> [HealthRecord] {
+        let explicit = markers.filter { $0.kind == "sleepSession" }
+        guard let nowMs else { return explicit }
+        let explicitStarts = Set(explicit.map(\.startMs))
+        let explicitSpans = explicit.map { ($0.startMs, $0.endMs) }
+        let sessions = Dictionary(grouping: records.filter { $0.kind == "sleepEpoch" && $0.source == "wear" }) {
+            $0.values["sessionMs"].flatMap { Int64(exactly: $0) }
+        }
+        var candidates = [(start: Int64, end: Int64, count: Int)]()
+        for (session, group) in sessions {
+            guard let sessionMs = session, sessionMs >= 0, sessionMs % epoch == 0,
+                  !explicitStarts.contains(sessionMs),
+                  (60...1440).contains(group.count) else { continue }
+            let ordered = group.sorted { $0.startMs < $1.startMs }
+            let contiguous = ordered.enumerated().allSatisfy { index, record in
+                record.startMs == sessionMs + Int64(index) * epoch &&
+                record.endMs == sessionMs + Int64(index + 1) * epoch &&
+                (record.quality == "measured" ||
+                    (record.quality == "unknown" && record.values["accSamples"] == 0 &&
+                     record.payloadBase64 == nil && record.values.count == 2))
+            }
+            guard contiguous else { continue }
+            let endMs = sessionMs + Int64(ordered.count) * epoch
+            guard nowMs - endMs >= settledGapMs else { continue }
+            let overlapsExplicit = explicitSpans.contains { sessionMs < $0.1 && $0.0 < endMs }
+            guard !overlapsExplicit else { continue }
+            candidates.append((sessionMs, endMs, ordered.count))
+        }
+        candidates.sort { ($0.start, $0.end) < ($1.start, $1.end) }
+        var synthesized = [HealthRecord]()
+        var latestEnd: Int64 = -1
+        for (offset, candidate) in candidates.enumerated() {
+            let overlaps = candidate.start < latestEnd ||
+                (offset + 1 < candidates.count && candidates[offset + 1].start < candidate.end)
+            latestEnd = max(latestEnd, candidate.end)
+            guard !overlaps else { continue }
+            synthesized.append(HealthRecord(
+                id: syntheticMarkerID(sessionMs: candidate.start, count: candidate.count),
+                kind: "sleepSession",
+                startMs: candidate.start,
+                endMs: candidate.end,
+                values: ["epochs": Double(candidate.count)],
+                source: "wear",
+                quality: "measured"
+            ))
+        }
+        return explicit + synthesized
+    }
+
+    static func stages(records: [HealthRecord], markers: [HealthRecord], nowMs: Int64? = nil,
+                       predict: Predictor = bundledPrediction) -> [HealthSleepStageWindow] {
         // A finished marker describes one exact UTC grid. Conflicting markers (including
         // identical starts) make the affected time interval ambiguous, not two nights.
-        let valid = markers.filter { marker in
+        let effective = resolvedMarkers(records: records, markers: markers, nowMs: nowMs)
+        let valid = effective.filter { marker in
             guard marker.kind == "sleepSession", marker.source == "wear", marker.quality == "measured",
                   marker.startMs >= 0, marker.startMs % epoch == 0, marker.endMs > marker.startMs else { return false }
             let span = marker.endMs - marker.startMs

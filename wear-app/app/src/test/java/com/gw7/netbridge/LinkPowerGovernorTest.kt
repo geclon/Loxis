@@ -1472,6 +1472,27 @@ class LinkPowerGovernorTest {
         assertTrue(unconfirmed.handlerDeadlines.contains(unconfirmed.now + LinkPowerGovernor.SCREEN_OFF_BURST_CAP_MS))
     }
 
+    @Test
+    fun healthSyncActivityWakesFromDozeSleepEvenWhenDeepIdleAndNotInteractive() = with(Link()) {
+        start(deepIdle = true, interactive = false)
+        activate()
+        advance(LinkPowerGovernor.HOLD_BURST_MS)
+        val sleep = lastIntent(DOZE_SLEEP)
+        ack(sleep)
+        assertEquals(DOZE_SLEEP, governor.gear)
+        priorities.clear()
+
+        // Regular V1 traffic is suppressed while deepIdle && !interactive.
+        governor.notifyActivity(LinkPowerReason.V1_TRAFFIC)
+        assertEquals(DOZE_SLEEP, governor.gear)
+        assertTrue(priorities.isEmpty())
+
+        // Explicit Health mailbox activity must force ACTIVE_BURST even in deepIdle.
+        governor.notifyHealthSyncActivity()
+        assertEquals(ACTIVE_BURST, governor.gear)
+        assertEquals(listOf(ACTIVE_BURST.androidPriority), priorities)
+    }
+
     private class Link(waitForWriteAttempt: Boolean = false) : PowerTimerScheduler {
         var now = 0L
         private var epoch = 100L

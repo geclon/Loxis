@@ -377,4 +377,23 @@ class HealthRecordStoreTest {
         assertEquals(1480.0, rows.filter { it.kind == "calories" }.sumOf { it.values.getValue("kcal") }, 0.001)
         assertEquals(1200.0, rows.filter { it.kind == "distance" }.sumOf { it.values.getValue("meters") }, 0.001)
     }
+
+    @Test fun walModeAppendBatchAndAcknowledgePeerBatch() = runBlocking {
+        store.configure(HealthSettings(enabled = true), t)
+        val batch = (1..5).map { record(it) }
+        assertTrue(store.appendBatch(batch, notify = false))
+        assertEquals(5, store.pending(10).size)
+        val mode = SQLiteDatabase.openDatabase(
+            File(ctx.noBackupFilesDir, "loxis-health-v1.db").absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY
+        ).use { db ->
+            db.rawQuery("PRAGMA journal_mode", null).use { c -> check(c.moveToFirst()); c.getString(0) }
+        }
+        assertEquals("wal", mode.lowercase())
+        store.acknowledgePeerBatch("phone", batch.take(3).map { it.id }, "0123456789abcdef0123456789abcdef")
+        assertEquals("0123456789abcdef0123456789abcdef", store.lastAcknowledgedBatch("phone"))
+        assertNull(store.lastAcknowledgedBatch("other"))
+        assertEquals(batch.drop(3).map { it.id }, store.pending(10).map { it.id })
+    }
 }

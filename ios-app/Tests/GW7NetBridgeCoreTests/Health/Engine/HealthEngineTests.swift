@@ -257,6 +257,54 @@ final class HealthEngineTests: XCTestCase {
         XCTAssertTrue(HealthExportPlan.samples(fixture.marker, now: now).isEmpty)
     }
 
+    func testSettledMarkerless5h13mNightComputesStagesSleepScoreAndReadiness() throws {
+        // 626 epochs = 5h 13m, matching Watch7 overnight shutdown before sleepSession emission.
+        let count = 626
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let start = (nowMs / 30_000 - Int64(count + 25)) * 30_000 // ended 12.5 min ago (>= 10 min settled)
+        var bytes = Data(), time = 0
+        for i in 0..<32 {
+            let ibi = i.isMultiple(of: 2) ? 780 : 820
+            time += ibi
+            bytes.append(contentsOf: [UInt8(truncatingIfNeeded: time), UInt8(time >> 8),
+                                      UInt8(truncatingIfNeeded: ibi), UInt8(ibi >> 8)])
+        }
+        let payload = bytes.base64EncodedString()
+        let rows = (0..<count).map { i -> HealthRecord in
+            let slot = start + Int64(i) * 30_000
+            return record("sleepEpoch", ["sessionMs": Double(start), "accSamples": 750, "motionVariance": 0.01,
+                                         "hrMedianBpm": 62, "hrMinBpm": 58, "sdnnMs": 42],
+                          start: slot, end: slot + 30_000, payload: payload)
+        }
+        let summary = HealthAnalytics.dashboard(records: rows, now: now, calendar: utc) { epochs, markers in
+            XCTAssertEqual(markers.count, 1)
+            XCTAssertEqual(markers[0].startMs, start)
+            XCTAssertEqual(markers[0].values["epochs"], Double(count))
+            return epochs.enumerated().map { index, epoch in
+                let stage: HealthSleepStage = index < 20 ? .awake : (index % 5 == 0 ? .deep : (index % 5 == 1 ? .rem : .light))
+                return .init(recordID: epoch.id, start: Date(timeIntervalSince1970: Double(epoch.startMs) / 1000),
+                             end: Date(timeIntervalSince1970: Double(epoch.endMs) / 1000), stage: stage, isV2: true)
+            }
+        }
+        let night = try XCTUnwrap(summary.latestNight)
+        XCTAssertTrue(night.hasV2Capture)
+        XCTAssertEqual(night.stageWindows.count, count)
+        XCTAssertNotNil(night.sleepScore)
+        XCTAssertEqual(summary.readiness, 50)
+        XCTAssertTrue(summary.readinessIsProvisional)
+
+        // Removing a single epoch keeps the markerless night incomplete (no stages, no score, no readiness).
+        var gapped = rows
+        gapped.remove(at: 300)
+        let incomplete = HealthAnalytics.dashboard(records: gapped, now: now, calendar: utc) { _, _ in
+            XCTFail("Gapped markerless night must not predict")
+            return []
+        }
+        XCTAssertTrue(try XCTUnwrap(incomplete.latestNight).stageWindows.isEmpty)
+        XCTAssertNil(incomplete.latestNight?.sleepScore)
+        XCTAssertNil(incomplete.readiness)
+    }
+
     func testMarkerOnlyNeverStagesLegacyData() throws {
         let fixture = v2Fixture(count: 61)
         let blank = try XCTUnwrap(HealthAnalytics.dashboard(records: [fixture.marker], now: now, calendar: utc).latestNight)

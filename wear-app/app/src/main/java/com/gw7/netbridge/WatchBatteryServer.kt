@@ -17,6 +17,8 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import java.util.UUID
 
@@ -27,13 +29,41 @@ internal fun watchBatteryPercent(level: Int, scale: Int): Int? {
 
 /** Bluetooth SIG Battery Service on the existing watch GATT link. No advertising or new connection. */
 @SuppressLint("MissingPermission")
-internal class WatchBatteryServer(private val context: Context) {
+internal class WatchBatteryServer(
+    private val context: Context,
+    private val onHealthMailboxActivity: () -> Unit = {}
+) {
     // openGattServer can block. Keep registration, callbacks and closing off the KeepAlive thread.
     private val thread = HandlerThread("Watch battery GATT").apply { start() }
     private val handler = Handler(thread.looper)
     private val subscriptions by lazy { context.getSharedPreferences("battery_cccd", Context.MODE_PRIVATE) }
+    private val healthSyncWakeLock by lazy {
+        context.getSystemService(PowerManager::class.java)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Loxis:HealthSync")
+            ?.apply { setReferenceCounted(false) }
+    }
+    private val releaseHealthLock = Runnable { runCatching { if (healthSyncWakeLock?.isHeld == true) healthSyncWakeLock?.release() } }
+    private var lastHealthActivityElapsed = 0L
     private var current: Session? = null
     private var percent: Int? = null
+
+    private fun markHealthActivity(notifyBurst: Boolean = true) {
+        handler.removeCallbacks(releaseHealthLock)
+        runCatching { healthSyncWakeLock?.acquire(15_000L) }
+        handler.postDelayed(releaseHealthLock, 2_000L)
+        if (notifyBurst) {
+            val now = SystemClock.elapsedRealtime()
+            if (lastHealthActivityElapsed == 0L || now - lastHealthActivityElapsed !in 0L until 2_000L) {
+                lastHealthActivityElapsed = now
+                onHealthMailboxActivity()
+            }
+        }
+    }
+
+    private fun releaseHealthActivity() {
+        handler.removeCallbacks(releaseHealthLock)
+        runCatching { if (healthSyncWakeLock?.isHeld == true) healthSyncWakeLock?.release() }
+    }
 
     fun start(manager: BluetoothManager) {
         handler.post {
@@ -63,6 +93,7 @@ internal class WatchBatteryServer(private val context: Context) {
     }
 
     private fun close() {
+        releaseHealthActivity()
         val old = current
         current = null
         runCatching { old?.server?.close() }
@@ -140,7 +171,7 @@ internal class WatchBatteryServer(private val context: Context) {
         }
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) = dispatch {
-            if (newState == BluetoothProfile.STATE_DISCONNECTED) { healthMtus.remove(device);remove(device) }
+            if (newState == BluetoothProfile.STATE_DISCONNECTED) { releaseHealthActivity(); healthMtus.remove(device); remove(device) }
         }
 
         fun remove(device: BluetoothDevice) {
@@ -157,8 +188,11 @@ internal class WatchBatteryServer(private val context: Context) {
             device: BluetoothDevice, requestId: Int, offset: Int, characteristic: BluetoothGattCharacteristic
         ) = dispatch {
             if (characteristic.uuid == HealthGatt.mailbox) {
-                val data = if (bonded(device) && characteristic.service?.uuid == HealthGatt.serviceId)
+                val isBonded = bonded(device)
+                val data = if (isBonded && characteristic.service?.uuid == HealthGatt.serviceId)
                     runCatching { HealthWatchSync.read(context,device.address,healthMtus[device],offset) }.getOrNull() else null
+                if (data != null && data.contentEquals(byteArrayOf(0))) releaseHealthActivity()
+                else if (isBonded && data != null) markHealthActivity()
                 respondRead(device,requestId,offset,data)
                 return@dispatch
             }
@@ -169,7 +203,11 @@ internal class WatchBatteryServer(private val context: Context) {
 
         override fun onCharacteristicWriteRequest(device: BluetoothDevice, requestId:Int, characteristic:BluetoothGattCharacteristic,
             preparedWrite:Boolean, responseNeeded:Boolean, offset:Int, value:ByteArray) = dispatch {
-            val ok = responseNeeded && !preparedWrite && offset==0 && bonded(device) && characteristic.uuid==HealthGatt.mailbox &&
+            val isBonded = bonded(device)
+            if (isBonded && characteristic.uuid == HealthGatt.mailbox && characteristic.service?.uuid == HealthGatt.serviceId) {
+                markHealthActivity()
+            }
+            val ok = responseNeeded && !preparedWrite && offset==0 && isBonded && characteristic.uuid==HealthGatt.mailbox &&
                 characteristic.service?.uuid==HealthGatt.serviceId && runCatching { HealthWatchSync.control(context,device.address,value) }.getOrDefault(false)
             // ATT insufficient authorization distinguishes disabled watch consent from a link failure.
             val status = when {

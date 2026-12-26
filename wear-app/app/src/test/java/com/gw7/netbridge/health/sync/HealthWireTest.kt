@@ -89,7 +89,7 @@ class HealthWireTest {
             fun rewind(flags: Int) = HealthWatchSync.control(c, "phone", byteArrayOf(3, flags.toByte(), 23, 0))
             assertFalse(HealthWatchSync.control(c, "other", byteArrayOf(3, 2)))
             assertFalse(HealthWatchSync.control(c, "phone", byteArrayOf(3, 4)))
-            assertFalse(rewind(8))
+            assertFalse(rewind(16))
             for (legacy in 0..1) {
                 assertTrue(rewind(legacy))
                 assertArrayEquals(byteArrayOf(0), HealthWatchSync.read(c, "phone", 23))
@@ -414,6 +414,92 @@ class HealthWireTest {
         assertFalse(HealthWatchSync.matches("old","new","new","new"))
         assertFalse(HealthWatchSync.matches("bond","bond","other",null))
         assertFalse(HealthWatchSync.matches(null,"bond","bond","bond"))
+    }
+    @Test fun batchRewindPacksUpTo16NonWaveformRecordsAndHandlesSha256BatchAck() {
+        val c: Context = RuntimeEnvironment.getApplication()
+        val store = HealthRecordStore(c)
+        val owner = Any()
+        val start = (System.currentTimeMillis() / 30_000 - 20) * 30_000
+        val cfg = HealthSettings(enabled = true, overnight = true, sleepV2 = true)
+        val epochs = (0 until 18).map { i ->
+            row.copy(
+                id = java.util.UUID.randomUUID().toString(),
+                kind = "sleepEpoch",
+                startMs = start + i * 30_000L,
+                endMs = start + (i + 1) * 30_000L,
+                values = mapOf("sessionMs" to start.toDouble(), "accSamples" to 0.0),
+                quality = "unknown"
+            )
+        }
+        val ecg = row.copy(
+            id = java.util.UUID.randomUUID().toString(),
+            kind = "ecg",
+            startMs = start,
+            endMs = start,
+            values = mapOf("bpm" to 70.0),
+            payloadBase64 = java.util.Base64.getEncoder().encodeToString(ByteArray(8))
+        )
+        runBlocking {
+            store.configure(HealthSettings(), start - 30_000)
+            store.configure(cfg, start - 30_000)
+            assertTrue(store.appendBatch(epochs + ecg, cfg, notify = false))
+        }
+        HealthWatchSync.connected(c, owner, "phone") {}
+        fun readEnvelope(mtu: Int): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            var total = Int.MAX_VALUE
+            while (out.size() < total) {
+                val frame = HealthWatchSync.read(c, "phone", mtu)!!
+                assertEquals(1, frame[0].toInt())
+                total = (frame[3].toInt() and 255) or ((frame[4].toInt() and 255) shl 8)
+                out.write(frame, 5, frame.size - 5)
+            }
+            return out.toByteArray()
+        }
+        try {
+            assertTrue(HealthWatchSync.setEnabled(c, true, "phone"))
+            // flags = 2 (sleepV2) | 4 (largeFrames) | 8 (batchRecords) = 14, mtu = 517
+            assertTrue(HealthWatchSync.control(c, "phone", byteArrayOf(3, 14, 5.toByte(), 2)))
+            // ECG has higher priority than sleepV2 and must stay in its own 1-record envelope.
+            val ecgBytes = readEnvelope(517)
+            assertArrayEquals(HealthWire.records(ecg), ecgBytes)
+            val ecgUuid = java.util.UUID.fromString(ecg.id)
+            assertTrue(HealthWatchSync.control(c, "phone",
+                java.nio.ByteBuffer.allocate(17).put(2).putLong(ecgUuid.mostSignificantBits).putLong(ecgUuid.leastSignificantBits).array()))
+            // Next envelope packs first 16 sleepEpochs (<= 12_000 bytes).
+            val batchBytes = readEnvelope(517)
+            assertTrue(batchBytes.size <= HealthWire.MAX_BATCH_BYTES)
+            assertArrayEquals(HealthWire.records(epochs.take(16)), batchBytes)
+            val digest = MessageDigest.getInstance("SHA-256").digest(batchBytes).copyOf(16)
+            // 0x06 defer must be rejected for multi-record envelopes.
+            assertFalse(HealthWatchSync.control(c, "phone", byteArrayOf(6) + digest))
+            // Wrong 0x07 digest rejected.
+            assertFalse(HealthWatchSync.control(c, "phone", ByteArray(17) { 7 }))
+            // Valid 0x07 ACKs all 16 in one SQLite tx.
+            val batchAck = byteArrayOf(7) + digest
+            assertTrue(HealthWatchSync.control(c, "phone", batchAck))
+            assertEquals(2, runBlocking { store.pending(32).size })
+            // Remaining 2 epochs come in the next batched envelope.
+            val tailBytes = readEnvelope(517)
+            assertArrayEquals(HealthWire.records(epochs.drop(16)), tailBytes)
+            val tailAck = byteArrayOf(7) + MessageDigest.getInstance("SHA-256").digest(tailBytes).copyOf(16)
+            assertTrue(HealthWatchSync.control(c, "phone", tailAck))
+            assertArrayEquals(byteArrayOf(0), HealthWatchSync.read(c, "phone", 517))
+            assertTrue(runBlocking { store.pending(32).isEmpty() })
+            // Idempotent replay of last batch ACK after reconnect succeeds.
+            HealthWatchSync.disconnected(owner)
+            HealthWatchSync.connected(c, owner, "phone") {}
+            assertTrue(HealthWatchSync.control(c, "phone", tailAck))
+            assertFalse(HealthWatchSync.control(c, "other", tailAck))
+            // Legacy rewind without bit 3 (flags = 2) still sends 1 record at a time.
+            runBlocking { assertTrue(store.appendBatch(epochs.take(2), cfg, notify = false)) }
+            assertTrue(HealthWatchSync.control(c, "phone", byteArrayOf(3, 2, 5.toByte(), 2)))
+            assertArrayEquals(HealthWire.records(epochs[0]), readEnvelope(517))
+        } finally {
+            HealthWatchSync.setEnabled(c, false)
+            HealthWatchSync.disconnected(owner)
+            HealthRecordStore.closeForTest(c)
+        }
     }
     @Test fun secureAttributeAndExplicitPeerConsent(){
         val ch=HealthGatt.service().getCharacteristic(HealthGatt.mailbox)

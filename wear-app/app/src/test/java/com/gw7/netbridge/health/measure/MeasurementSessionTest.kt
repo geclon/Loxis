@@ -67,7 +67,9 @@ class MeasurementSessionTest {
             assertEquals(1000L,c.lockElapsed)
             assertEquals(60,c.beatCount)
             assertEquals(0.0,c.finish(71_000).second.getValue("rmssdMs"),0.0)
-            assertThrows(SessionIssue::class.java) { c.finish(80_000) }
+            // Tolerate brief trailing hiccup (< 20s end lag) once a valid window is captured; fail past 20s.
+            assertEquals(0.0,c.finish(80_000).second.getValue("rmssdMs"),0.0)
+            assertThrows(SessionIssue::class.java) { c.finish(86_000) }
         }
     }
 

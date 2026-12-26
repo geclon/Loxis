@@ -11,7 +11,9 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import com.gw7.netbridge.health.ipc.HealthPlatformClient
+import com.gw7.netbridge.health.sync.HealthWatchSync
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import com.gw7.netbridge.health.ipc.*
 import android.content.BroadcastReceiver
@@ -25,37 +27,158 @@ class OvernightService : Service() {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var runner:Job?=null
     private var stopping=false
+    private var gracefulStopJob: Job? = null
     @Volatile private var userOrPowerStop=false
+    @Volatile private var lowBatteryStop=false
+    @Volatile private var manualWake=false
+    @Volatile private var autoWakeTriggered=false
+    @Volatile private var capturedEpochs=0
+    @Volatile private var sleepV2Active=false
+    @Volatile private var wakeBaselineSteps: Int? = null
+    private val wakeChannel = Channel<Unit>(Channel.CONFLATED)
+    private var screenOnAtElapsed: Long? = null
+    private var screenOnJob: Job? = null
+    private val screenOnHistory = ArrayDeque<Long>()
     private val night = MutableStateFlow(false)
-    private val power = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (powerPaused(context)) { userOrPowerStop=true; runner?.cancel(); stopSelf() }
+
+    private fun requestGracefulExit(timeoutMs: Long = 3_500L) {
+        wakeChannel.trySend(Unit)
+        if (runner?.isActive != true) { stopSelf(); return }
+        if (gracefulStopJob?.isActive == true) return
+        gracefulStopJob = scope.launch {
+            delay(timeoutMs)
+            runner?.cancel()
+            stopSelf()
         }
     }
+
+    private fun triggerAutoWake() {
+        if (autoWakeTriggered || manualWake || userOrPowerStop) return
+        autoWakeTriggered = true
+        wakeChannel.trySend(Unit)
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val now = System.currentTimeMillis()
+                HealthRecordStore(this@OvernightService).activity(now, false, now)
+            }
+        }
+        requestGracefulExit()
+    }
+
+    private val power = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED, Intent.ACTION_BATTERY_CHANGED -> {
+                    if (powerPaused(context)) {
+                        if (sleepV2Active) {
+                            lowBatteryStop = true
+                            requestGracefulExit()
+                        } else {
+                            userOrPowerStop = true
+                            runner?.cancel()
+                            stopSelf()
+                        }
+                    }
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    if (!sleepV2Active) return
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    val duplicateUserPresent = intent.action == Intent.ACTION_USER_PRESENT &&
+                        screenOnAtElapsed != null && nowElapsed - (screenOnAtElapsed ?: 0L) < 2_000L
+                    if (!duplicateUserPresent) {
+                        screenOnHistory.addLast(nowElapsed)
+                        while (screenOnHistory.isNotEmpty() && nowElapsed - screenOnHistory.first() > 180_000L) {
+                            screenOnHistory.removeFirst()
+                        }
+                    }
+                    if (capturedEpochs >= 60 && screenOnHistory.size >= 2) {
+                        triggerAutoWake()
+                        return
+                    }
+                    if (screenOnAtElapsed == null) {
+                        screenOnAtElapsed = nowElapsed
+                        screenOnJob?.cancel()
+                        screenOnJob = scope.launch {
+                            delay(20_000L)
+                            if (screenOnAtElapsed == nowElapsed && sleepV2Active && capturedEpochs >= 60) {
+                                triggerAutoWake()
+                            }
+                        }
+                    }
+                    if (capturedEpochs >= 60 && wakeBaselineSteps != null) {
+                        scope.launch(Dispatchers.IO) {
+                            checkStepWake(capturedEpochs)
+                        }
+                    }
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOnAtElapsed = null
+                    screenOnJob?.cancel()
+                    screenOnJob = null
+                }
+            }
+        }
+    }
+
+    private suspend fun checkStepWake(epochs: Int) {
+        if (epochs < 60 || autoWakeTriggered || manualWake || userOrPowerStop) return
+        val base = wakeBaselineSteps ?: return
+        runCatching {
+            val app = applicationContext
+            if (HealthBackground.activityGranted(app)) {
+                HealthBackground.flushPassive(app)
+                val current = HealthRecordStore(app).observedStepsToday()
+                if (current != null && current - base >= 15) triggerAutoWake()
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         registerReceiver(power, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED).apply {
             addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
         })
     }
     override fun onBind(intent:Intent?):IBinder?=null
 
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
-        if (intent?.action == STOP) userOrPowerStop=true
+        val action = intent?.action
+        if (action == STOP) userOrPowerStop=true
+        if (action == ACTION_WAKE_NOW) {
+            manualWake = true
+            wakeChannel.trySend(Unit)
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val now = System.currentTimeMillis()
+                    HealthRecordStore(this@OvernightService).activity(now, false, now)
+                }
+            }
+            requestGracefulExit()
+            return START_NOT_STICKY
+        }
         night.value = intent?.getBooleanExtra("night",false) == true
         val notifications=getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel(CHANNEL,"Loxis Health",NotificationManager.IMPORTANCE_LOW))
+        val wakeIntent = PendingIntent.getService(this, 411, Intent(this, OvernightService::class.java).setAction(ACTION_WAKE_NOW),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop=PendingIntent.getService(this,410,Intent(this,OvernightService::class.java).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification=Notification.Builder(this,CHANNEL).setContentTitle("Loxis Health")
+        val builder = Notification.Builder(this,CHANNEL).setContentTitle("Loxis Health")
             .setContentText(if (night.value) "Sleep tracking is on" else "Continuous heart rate is on").setOngoing(true).setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setSmallIcon(android.R.drawable.ic_menu_recent_history)
-            .addAction(Notification.Action.Builder(null,"Pause for 12 hours",stop).build()).build()
+        if (night.value) {
+            builder.addAction(Notification.Action.Builder(null, "I'm awake", wakeIntent).build())
+        }
+        val notification = builder.addAction(Notification.Action.Builder(null,"Pause for 12 hours",stop).build()).build()
         try { startForeground(NOTIFICATION,notification) } catch(_:RuntimeException) {
             stopSelf(); return START_NOT_STICKY
         }
         running=true
-        if(intent?.action==STOP && !stopping) {
+        sleeping=night.value
+        if(action==STOP && !stopping) {
             stopping=true
             val prev=runner; runner=null; prev?.cancel()
             scope.launch {
@@ -94,8 +217,26 @@ class OvernightService : Service() {
         val settings = store.settings()
         if (settings.sleepV2) {
             // V2 never falls through to raw/legacy routes; after natural wake run throttled SpO2/temp spots if due.
-            SleepV2Capture(this, store, client, settings) { userOrPowerStop }.run()
-            if (!userOrPowerStop && !HealthBackground.manual.value && !powerPaused(this) &&
+            sleepV2Active = true
+            sleeping = true
+            capturedEpochs = 0
+            wakeBaselineSteps = runCatching { store.observedStepsToday() }.getOrNull()
+            try {
+                SleepV2Capture(
+                    context = this,
+                    store = store,
+                    client = client,
+                    config = settings,
+                    stopRequested = { userOrPowerStop },
+                    gracefulStopRequested = { lowBatteryStop || manualWake || autoWakeTriggered },
+                    wakeChannel = wakeChannel,
+                    onEpochCaptured = { count -> capturedEpochs = count },
+                    onCheckStepWake = ::checkStepWake,
+                ).run()
+            } finally {
+                sleepV2Active = false
+            }
+            if (!userOrPowerStop && !lowBatteryStop && !HealthBackground.manual.value && !powerPaused(this) &&
                 !store.paused(System.currentTimeMillis()) && store.settings() == settings) {
                 HeartMonitor(this, store, settings).capturePeriodicSpots(checkStillForSpo2 = true)
             }
@@ -197,7 +338,24 @@ class OvernightService : Service() {
             if(spent<duration) delay(duration-spent)
         }
     }
-    override fun onDestroy() { unregisterReceiver(power); running=false; stopping=true; scope.cancel(); stopForeground(STOP_FOREGROUND_REMOVE); super.onDestroy() }
-    companion object { @Volatile internal var running:Boolean=false; private set
-        private const val CHANNEL="loxis_health_overnight"; private const val STOP="loxis.health.PAUSE_NIGHT"; private const val NOTIFICATION=0x4c4800 }
+    override fun onDestroy() {
+        unregisterReceiver(power)
+        screenOnJob?.cancel()
+        gracefulStopJob?.cancel()
+        sleepV2Active = false
+        sleeping = false
+        running = false
+        stopping = true
+        scope.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+    companion object {
+        @Volatile internal var running:Boolean=false; private set
+        @Volatile var sleeping:Boolean=false; private set
+        const val ACTION_WAKE_NOW = "loxis.health.WAKE_NOW"
+        private const val CHANNEL="loxis_health_overnight"
+        private const val STOP="loxis.health.PAUSE_NIGHT"
+        private const val NOTIFICATION=0x4c4800
+    }
 }

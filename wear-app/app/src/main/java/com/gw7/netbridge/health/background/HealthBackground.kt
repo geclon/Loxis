@@ -87,6 +87,8 @@ object HealthBackground {
     private const val KEY_LAST_SPO2_ATTEMPT_MS = "lastPeriodicSpo2AttemptMs"
     private const val KEY_LAST_TEMP_SUCCESS_MS = "lastPeriodicTempSuccessMs"
     private const val KEY_LAST_TEMP_ATTEMPT_MS = "lastPeriodicTempAttemptMs"
+    private const val KEY_LAST_PASSIVE_FLUSH_MS = "lastPassiveFlushMs"
+    internal const val PASSIVE_FLUSH_INTERVAL_MS = 15L * 60_000L
     internal const val PERIODIC_SPOT_INTERVAL_MS = 4L * 60 * 60_000L
     internal const val PERIODIC_SPOT_RETRY_MS = 20L * 60_000L
     internal fun isPeriodicSpotDue(lastSuccessMs: Long, lastAttemptMs: Long, nowMs: Long): Boolean {
@@ -198,6 +200,17 @@ object HealthBackground {
             } == true
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { false }
+    }
+
+    internal suspend fun flushPassiveIfDue(c: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val app = c.applicationContext
+        val due = synchronized(scheduleLock) {
+            val p = schedPrefs(app)
+            val last = p.getLong(KEY_LAST_PASSIVE_FLUSH_MS, 0L)
+            if (last > 0L && nowMs - last in 0L until PASSIVE_FLUSH_INTERVAL_MS) false
+            else { p.edit().putLong(KEY_LAST_PASSIVE_FLUSH_MS, nowMs).apply(); true }
+        }
+        return if (due) flushPassive(app) else false
     }
 
     /** Only register supported delta types; daily cumulative values use a persistent delta baseline.
@@ -351,7 +364,13 @@ object HealthBackground {
         }
         if (!claimed) return@withLock
         val stop = blocked(app, s, store, now)
-        if (stop != null) { reportStill(app, now, stop); return@withLock }
+        if (stop != null) {
+            reportStill(app, now, stop)
+            if ((stop == StillResult.POWER || stop == StillResult.NIGHT) && s.passive && activityGranted(app)) {
+                flushPassiveIfDue(app, now)
+            }
+            return@withLock
+        }
         try {
             if (app.startForegroundService(Intent(app, StillHeartService::class.java).putExtra("attempt", now)) == null)
                 reportStill(app, now, StillResult.SYSTEM)
@@ -420,7 +439,7 @@ class HealthBootReceiver : BroadcastReceiver() {
                 val pending = goAsync()
                 val app = context.applicationContext
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    try { withTimeoutOrNull(4_000L) { HealthBackground.runStillCheck(app) } }
+                    try { withTimeoutOrNull(8_000L) { HealthBackground.runStillCheck(app) } }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { /* The scheduled fallback job is independent. */ }
                     finally { pending.finish() }

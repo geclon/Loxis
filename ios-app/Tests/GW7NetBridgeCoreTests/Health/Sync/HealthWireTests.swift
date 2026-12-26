@@ -488,4 +488,87 @@ extension HealthWireTests {
         wait(for:[done],timeout:5)
         XCTAssertNil(try sync.record(id:r.id))
     }
+
+    func testBatchRewindFlagMultiRecordDecodeCommitAndSettledMarkerlessUnseal() throws {
+        // Bit 3 (0x08) is batchRecords: flags = sleepV2(2) | largeFrames(4) | batchRecords(8) = 14.
+        XCTAssertEqual(HealthReadCursor.rewind(raw: false, writeCapacity: 514, sleepV2: true, largeFrames: true, batchRecords: true), Data([3, 14, 5, 2]))
+        XCTAssertEqual(HealthReadCursor.rewind(raw: true, writeCapacity: 514, sleepV2: true, largeFrames: true, batchRecords: true), Data([3, 15, 5, 2]))
+        XCTAssertEqual(HealthReadCursor.rewind(raw: false, writeCapacity: nil, sleepV2: true, largeFrames: true, batchRecords: true), Data([3, 2]))
+
+        // Decode 16 records in one envelope; reject 0 and 17.
+        struct Envelope: Encodable { let records: [HealthRecord]; let type = "records"; let v = 1 }
+        let start: Int64 = 1_800_000
+        let epochs = (0..<60).map { i in
+            sleepEpoch(start + Int64(i) * 30_000, session: Double(start), payload: beatPairs([(0, 800), (800, 800)]))
+        }
+        let batch16 = Array(epochs.prefix(16))
+        let encoded16 = try HealthWire.encode(Envelope(records: batch16))
+        XCTAssertEqual(try HealthWire.decodeRecords(encoded16), batch16)
+        XCTAssertThrowsError(try HealthWire.decodeRecords(try HealthWire.encode(Envelope(records: []))))
+        XCTAssertThrowsError(try HealthWire.decodeRecords(try HealthWire.encode(Envelope(records: Array(epochs.prefix(17))))))
+
+        // receiveBatch enforces consent, commits atomically, and handles single vs multi outcomes.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let sync = HealthPhoneSync(defaults: defaults, root: root)
+        let peer = UUID()
+        sync.connected(peer)
+        XCTAssertTrue(sync.setEnabled(true, expectedPeerId: peer.uuidString))
+        func deliverBatch(_ data: Data, sleep: Bool, expecting want: HealthPhoneSync.BatchDelivery) {
+            let done = expectation(description: "batch delivery")
+            sync.receiveBatch(data, from: peer, expectedAuthorization: sync.dashboardAuthorization, negotiatedSleep: sleep) {
+                XCTAssertEqual($0, want); done.fulfill()
+            }
+            wait(for: [done], timeout: 5)
+        }
+        // Without sleepFeaturesEnabled, multi-record sleep batch is rejected with full count (no partial writes).
+        deliverBatch(encoded16, sleep: true, expecting: .rejected(recordCount: 16))
+        XCTAssertTrue(try sync.summaries().isEmpty)
+
+        // With sleepFeaturesEnabled, all 60 epochs save in 16-row chunks + 12-row tail.
+        XCTAssertTrue(sync.setSleepFeaturesEnabled(true, expectedPeerId: peer.uuidString))
+        let token = sync.dashboardAuthorization
+        sync.pullStarted(token)
+        for chunkStart in stride(from: 0, to: epochs.count, by: 16) {
+            let slice = Array(epochs[chunkStart..<min(chunkStart + 16, epochs.count)])
+            deliverBatch(try HealthWire.encode(Envelope(records: slice)), sleep: true, expecting: .savedBatch)
+        }
+        // Single-record envelope returns savedSingle(id) for legacy 0x02 receipt.
+        deliverBatch(try HealthWire.records(row), sleep: true, expecting: .savedSingle(row.id))
+        sync.pullFinished(token, success: true)
+
+        // dashboardSnapshot unseals payloads for a settled markerless 60-epoch night, but NOT while in progress.
+        let lastEnd: Int64 = start + Int64(epochs.count) * 30_000
+        let inProgress = Date(timeIntervalSince1970: Double(lastEnd + CoreMLSleepStageV2.settledGapMs - 1_000) / 1000)
+        let settled = Date(timeIntervalSince1970: Double(lastEnd + CoreMLSleepStageV2.settledGapMs + 1_000) / 1000)
+        XCTAssertTrue(try sync.dashboardSnapshot(now: inProgress).analyticsRecords.allSatisfy { $0.payloadBase64 == nil })
+        let unsealed = try sync.dashboardSnapshot(now: settled)
+        XCTAssertEqual(unsealed.analyticsRecords.filter { $0.kind == "sleepEpoch" && $0.payloadBase64 != nil }.count, 60)
+
+        // Revocation between staged batch rows rejects without acknowledging.
+        let staged = expectation(description: "staged batch")
+        let unblock = DispatchSemaphore(value: 0)
+        var calls = 0
+        let gated = HealthPhoneSync(defaults: defaults, root: root) {
+            calls += 1
+            if calls == 1 { staged.fulfill(); XCTAssertEqual(unblock.wait(timeout: .now() + 5), .success) }
+        }
+        gated.connected(peer)
+        XCTAssertTrue(gated.setEnabled(true, expectedPeerId: peer.uuidString))
+        XCTAssertTrue(gated.setSleepFeaturesEnabled(true, expectedPeerId: peer.uuidString))
+        let fresh = [sleepEpoch(start + 60 * 30_000, session: Double(start), payload: beatPairs([(0, 800)])),
+                     sleepEpoch(start + 61 * 30_000, session: Double(start), payload: beatPairs([(0, 800)]))]
+        let blockedDone = expectation(description: "revoked batch")
+        gated.receiveBatch(try HealthWire.encode(Envelope(records: fresh)), from: peer, expectedAuthorization: gated.dashboardAuthorization, negotiatedSleep: true) {
+            XCTAssertEqual($0, .unavailable); blockedDone.fulfill()
+        }
+        wait(for: [staged], timeout: 5)
+        XCTAssertTrue(gated.setSleepFeaturesEnabled(false, expectedPeerId: nil))
+        unblock.signal()
+        wait(for: [blockedDone], timeout: 5)
+        XCTAssertNil(try gated.record(id: fresh[0].id))
+        XCTAssertNil(try gated.record(id: fresh[1].id))
+    }
 }

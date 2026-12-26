@@ -431,13 +431,22 @@ class LinkPowerGovernor(
         holdActivity(reason, forceBurst = reason == LinkPowerReason.SCREEN_ON, hadBurstDemand = hadBurstDemand)
     }
 
+    /** Health mailbox pull must wake from DOZE_SLEEP even when deepIdle && !interactive. */
+    fun notifyHealthSyncActivity() {
+        if (!connected) return
+        val hadBurstDemand = hasBurstDemand()
+        cancelSleepBounce()
+        holdActivity(LinkPowerReason.V1_TRAFFIC, forceBurst = true, hadBurstDemand = hadBurstDemand, ignoreDeepIdle = true)
+    }
+
     private fun holdActivity(
         reason: LinkPowerReason,
         forceBurst: Boolean,
-        hadBurstDemand: Boolean = hasBurstDemand()
+        hadBurstDemand: Boolean = hasBurstDemand(),
+        ignoreDeepIdle: Boolean = false
     ) {
         if (!connected) return
-        if (deepIdle && !interactive && reason == LinkPowerReason.V1_TRAFFIC) return
+        if (!ignoreDeepIdle && deepIdle && !interactive && reason == LinkPowerReason.V1_TRAFFIC) return
         if (!interactive && (reason == LinkPowerReason.ANCS || reason == LinkPowerReason.AMS_MEDIA)) return
         val now = clock.elapsedRealtime()
         if (!hadBurstDemand) expireBurstDemand()

@@ -42,6 +42,10 @@ object HealthWatchSync {
     private var streamMtu: Int? = null
     // Opt-in flag (bit 2 of rewind flags): allows up to 500-byte payload chunks (505-byte ATT reads).
     private var largeFrames = false
+    // Opt-in flag (bit 3 of rewind flags): packs up to 16 non-waveform records (<= 12 KB) per envelope.
+    private var batchRecords = false
+    private var currentEnvelopeIds = listOf<String>()
+    private var currentEnvelopeCount = 0
     private val rejected = mutableSetOf<String>()
     private var lastLength = 0
     private var pos = 0
@@ -121,8 +125,8 @@ object HealthWatchSync {
         if(link !== owner) return
         reset();link=null;peer=null;announce=null
     }
-    private fun reset() { generation++;rejected.clear();streamMtu=null;largeFrames=false;includeSleepV2=null;timer?.cancel();timer=null;clearBatch();applying=null;requests.value=null;partial=ByteArray(0);staged=null }
-    private fun clearBatch(){batch=emptyList();bytes=null;pos=0;lastLength=0;started=false}
+    private fun reset() { generation++;rejected.clear();streamMtu=null;largeFrames=false;batchRecords=false;includeSleepV2=null;timer?.cancel();timer=null;clearBatch();applying=null;requests.value=null;partial=ByteArray(0);staged=null }
+    private fun clearBatch(){batch=emptyList();bytes=null;currentEnvelopeIds=emptyList();currentEnvelopeCount=0;pos=0;lastLength=0;started=false}
     private fun allowed(c:Context,p:String?):Boolean {
         val pin = prefs(c).getString("peer", null) ?: return false
         if (pin == peer && peer == p) return true
@@ -193,9 +197,35 @@ object HealthWatchSync {
     /** Called only by our encrypted health GATT read callback, never by the Feature channel. */
     @Synchronized internal fun read(c:Context,p:String,mtu:Int?,offset:Int=0):ByteArray? {
         if(!allowed(c,p) || !started) return null
-        val r=batch.firstOrNull() ?: return byteArrayOf(0)
-        if ((r.kind == "ppg" && !isRawExportEnabled(c)) || (r.kind in HealthWire.sleepKinds && includeSleepV2 != true)) return null
-        val b=bytes ?: HealthWire.records(r).also { require(it.size<=HealthWire.MAX_BYTES);bytes=it }
+        val first=batch.firstOrNull() ?: return byteArrayOf(0)
+        val rawAllowed = isRawExportEnabled(c)
+        val sleepAllowed = includeSleepV2 == true
+        fun recordAllowed(r: HealthRecord) =
+            (r.kind != "ppg" || rawAllowed) && (r.kind !in HealthWire.sleepKinds || sleepAllowed)
+        if (!recordAllowed(first)) return null
+        val b = bytes ?: run {
+            val isWaveform = first.kind == "ecg" || first.kind == "ppg"
+            val slice = if (!batchRecords || isWaveform) {
+                listOf(first)
+            } else {
+                val packed = mutableListOf<HealthRecord>()
+                var estimatedBytes = "{\"records\":[],\"type\":\"records\",\"v\":1}".length
+                for (candidate in batch) {
+                    if (packed.size >= HealthWire.MAX_BATCH_RECORDS) break
+                    if (candidate.kind == "ecg" || candidate.kind == "ppg") break
+                    if (!recordAllowed(candidate)) break
+                    val encodedSize = HealthWire.encodeRecord(candidate).toByteArray().size
+                    val overhead = if (packed.isEmpty()) 0 else 1
+                    if (packed.isNotEmpty() && estimatedBytes + overhead + encodedSize > HealthWire.MAX_BATCH_BYTES) break
+                    packed.add(candidate)
+                    estimatedBytes += overhead + encodedSize
+                }
+                packed
+            }
+            currentEnvelopeIds = slice.map { it.id }
+            currentEnvelopeCount = slice.size
+            HealthWire.records(slice).also { require(it.size <= HealthWire.MAX_BYTES); bytes = it }
+        }
         // Only a fresh ATT read advances. A Read Blob continuation must see
         // the same frame. Stay below MTU-1 so iOS need not probe for more.
         val reported = streamMtu
@@ -209,23 +239,58 @@ object HealthWatchSync {
     }
     /** Protected ATT writes are <=17 bytes even on the default MTU. Runs on the dedicated GATT worker. */
     internal fun control(c:Context,p:String,b:ByteArray):Boolean {
-        if ((b.size == 2 || b.size == 4) && b[0] == 3.toByte() && b[1].toInt() in 0..(if (b.size == 4) 7 else 3)) {
+        if ((b.size == 2 || b.size == 4) && b[0] == 3.toByte() && b[1].toInt() in 0..(if (b.size == 4) 15 else 3)) {
             val hint = if (b.size == 4) (b[2].toInt() and 255) or ((b[3].toInt() and 255) shl 8) else null
             if (hint != null && hint !in 23..517) return false
             val epoch = synchronized(this) {
                 if (!allowed(c,p)) return false
                 includeSleepV2 = b[1].toInt() and 2 != 0
                 largeFrames = b.size == 4 && (b[1].toInt() and 4 != 0)
+                batchRecords = b.size == 4 && (b[1].toInt() and 8 != 0)
                 streamMtu = hint
                 generation
             }
             return rewind(c, p, b[1].toInt() and 1 != 0, epoch)
         }
+        // Batch ACK (opcode 0x07 + first 16 bytes of SHA-256 of envelope bytes) for multi-record envelopes.
+        if (b.size == 17 && b[0] == 7.toByte()) {
+            val proof = b.copyOfRange(1, 17)
+            val proofHex = proof.joinToString("") { "%02x".format(it) }
+            val batchCommit = synchronized(this) {
+                if (!allowed(c, p) || !batchRecords) return false
+                val data = bytes
+                val expectedIds = currentEnvelopeIds
+                val count = currentEnvelopeCount
+                val completed = data != null && count > 1 && pos + lastLength == data.size &&
+                    batch.size >= count && batch.take(count).map { it.id } == expectedIds &&
+                    java.security.MessageDigest.isEqual(
+                        java.security.MessageDigest.getInstance("SHA-256").digest(data).copyOf(16),
+                        proof
+                    )
+                Triple(expectedIds, generation, completed)
+            }
+            val store = HealthRecordStore(c)
+            if (!batchCommit.third) return runBlocking { store.lastAcknowledgedBatch(p) == proofHex }
+            runBlocking { store.acknowledgePeerBatch(p, batchCommit.first, proofHex) }
+            val raw = synchronized(this) {
+                if (generation != batchCommit.second || currentEnvelopeIds != batchCommit.first) return false
+                synced(c)
+                batch = batch.drop(batchCommit.first.size)
+                currentEnvelopeIds = emptyList()
+                currentEnvelopeCount = 0
+                lastLength = 0
+                pos = 0
+                bytes = null
+                if (batch.isNotEmpty()) return true
+                includeRaw
+            }
+            return rewind(c, p, raw, batchCommit.second)
+        }
         // Declining a fully delivered malformed/conflicting envelope never
         // deletes or ACKs it. Defer it until the next authenticated session.
         if (b.size == 17 && b[0] == 6.toByte()) {
             val (raw, epoch) = synchronized(this) {
-                if (!allowed(c,p) || streamMtu == null) return false
+                if (!allowed(c,p) || streamMtu == null || currentEnvelopeCount != 1) return false
                 val data = bytes ?: return false
                 if (pos + lastLength != data.size) return false
                 val digest = java.security.MessageDigest.getInstance("SHA-256").digest(data).copyOf(16)
@@ -248,7 +313,7 @@ object HealthWatchSync {
             if(b.size!=17 || b[0]!=2.toByte()) return false
             val u=ByteBuffer.wrap(b,1,16)
             val id=UUID(u.long,u.long).toString()
-            val completed=batch.firstOrNull()?.id==id && bytes!=null && pos+lastLength==bytes!!.size
+            val completed=currentEnvelopeCount==1 && batch.firstOrNull()?.id==id && bytes!=null && pos+lastLength==bytes!!.size
             Triple(id,generation,completed)
         }
         val store=HealthRecordStore(c)
@@ -258,6 +323,8 @@ object HealthWatchSync {
             if (generation != commit.second || batch.firstOrNull()?.id != commit.first) return false
             synced(c)
             batch = batch.drop(1)
+            currentEnvelopeIds = emptyList()
+            currentEnvelopeCount = 0
             lastLength = 0
             pos = 0
             bytes = null

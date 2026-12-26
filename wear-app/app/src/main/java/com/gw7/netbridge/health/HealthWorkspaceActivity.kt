@@ -179,10 +179,12 @@ class HealthWorkspaceActivity : ComponentActivity() {
         }
         BackHandler(page != "Health") { open(if (page == "iPhone sync" || page == "Settings") "Health" else "Settings") }
         var paused by remember { mutableStateOf(powerPaused(this@HealthWorkspaceActivity)) }
+        var sleeping by remember { mutableStateOf(OvernightService.sleeping) }
         var lastSync by remember { mutableLongStateOf(HealthWatchSync.lastSync(this@HealthWorkspaceActivity)) }
         LaunchedEffect(page, revision) {
             while (true) {
                 paused = powerPaused(this@HealthWorkspaceActivity)
+                sleeping = OvernightService.sleeping
                 lastCheck = HealthBackground.lastStillCheck(this@HealthWorkspaceActivity)
                 candidate = HealthWatchSync.candidatePeerId
                 lastSync = HealthWatchSync.lastSync(this@HealthWorkspaceActivity)
@@ -238,6 +240,16 @@ class HealthWorkspaceActivity : ComponentActivity() {
                 configure(settings.copy(passive = true))
             } }
             if (paused && settings.background) item { WatchDetail("Paused by Power saving mode") }
+            if (sleeping && page in listOf("Health", "Sleep")) {
+                item { WatchAction("I'm Awake · Analyze Sleep", "Finish sleep tracking and sync to iPhone", primary = true) {
+                    runCatching {
+                        startService(Intent(this@HealthWorkspaceActivity, OvernightService::class.java)
+                            .setAction(OvernightService.ACTION_WAKE_NOW))
+                    }
+                    sleeping = false
+                    message = "Finalizing sleep and syncing…"
+                } }
+            }
             when (page) {
                 "Health" -> {
                     val proposal = pending?.takeIf { it.settings != null }

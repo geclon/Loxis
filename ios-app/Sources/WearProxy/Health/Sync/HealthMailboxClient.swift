@@ -95,7 +95,17 @@ final class HealthMailboxClient {
     private var resume: Next = .rewind
     private var pullMode: HealthPullMode = .legacyStreaming
     private var largeFrames = true
+    private var batchRecords = true
+    private var lastBurstWakeAt: TimeInterval = 0
     private var skipped = false
+    var isPullActive: Bool { pulling && phase != .idle }
+
+    private func wakeLinkForPull(force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard force || now - lastBurstWakeAt >= 8.0 else { return }
+        lastBurstWakeAt = now
+        manager?.adaptive.handleV1Activity(reason: .v1Traffic, onlyFromSleep: false, refreshActiveBurst: true)
+    }
 
     /// Briefly yield background record pulls while an interactive Health command
     /// (authorize → FeatureChannel chunks → confirm) uses the shared BLE link.
@@ -162,11 +172,12 @@ final class HealthMailboxClient {
         case .rewind:
             cursor = HealthReadCursor()
             let capacity = pullMode.streaming ? p.maximumWriteValueLength(for:.withoutResponse) : nil
-            let request = HealthReadCursor.rewind(raw: HealthPhoneSync.shared.rawExportEnabled, writeCapacity: capacity, sleepV2: pullMode.sleep, largeFrames: largeFrames && pullMode.streaming)
+            let request = HealthReadCursor.rewind(raw: HealthPhoneSync.shared.rawExportEnabled, writeCapacity: capacity, sleepV2: pullMode.sleep, largeFrames: largeFrames && pullMode.streaming, batchRecords: batchRecords && pullMode.streaming)
             phase = .rewinding
             arm(.write)
             p.writeValue(request, for:c, type:.withResponse)
         case .read:
+            if pulling { wakeLinkForPull() }
             phase = .reading
             arm(.read)
             p.readValue(for:c)
@@ -234,6 +245,7 @@ final class HealthMailboxClient {
         pullMode = HealthPhoneSync.shared.sleepFeaturesEnabled ? .sleepStreaming : .legacyStreaming
         authorization = HealthPhoneSync.shared.authorizationToken(p.identifier)
         guard authorization != nil else { fail("Health sync is off on the iPhone."); return }
+        if pulling { wakeLinkForPull(force: true) }
         if let c = verifiedMailbox(for: p) { start(p,c) }
         else { forgetVerification(); resolve(p, completed: false) }
     }
@@ -293,6 +305,8 @@ final class HealthMailboxClient {
         resume = .rewind
         pullMode = .legacyStreaming
         largeFrames = true
+        batchRecords = true
+        lastBurstWakeAt = 0
         skipped = false
         let done = confirmation?.1
         let queued = queuedProof?.1
@@ -385,6 +399,13 @@ final class HealthMailboxClient {
             return
         }
         guard valid(p) else { clear(); return }
+        if phase == .rewinding, batchRecords, pullMode.streaming, let error = e as NSError?,
+           error.domain == CBATTErrorDomain, error.code == CBATTError.Code.unlikelyError.rawValue {
+            // An older watch rejects flag bit 8 (batchRecords). Fall back cleanly to 1-record streaming.
+            batchRecords = false
+            perform(.rewind, p, c)
+            return
+        }
         if phase == .rewinding, largeFrames, pullMode.streaming, let error = e as NSError?,
            error.domain == CBATTErrorDomain, error.code == CBATTError.Code.unlikelyError.rawValue {
             // An older watch rejects flag bit 4. Fall back cleanly to 176-byte streaming.
@@ -424,22 +445,37 @@ final class HealthMailboxClient {
         let t = UUID()
         saveID = t
         guard let queue = manager?.bleQueue, let authorization else { clear(); return }
-        HealthPhoneSync.shared.receive(cursor.buffer,from:p.identifier,expectedAuthorization:authorization,negotiatedSleep:pullMode.sleep) { [weak self,weak p,weak c] result in
+        let envelope = cursor.buffer
+        let wasBatch = batchRecords && pullMode.streaming
+        HealthPhoneSync.shared.receiveBatch(envelope,from:p.identifier,expectedAuthorization:authorization,negotiatedSleep:pullMode.sleep) { [weak self,weak p,weak c] result in
             queue.async(execute: DispatchWorkItem { [weak self,weak p,weak c] in
                 guard let self, let p, let c, self.saveID == t, self.watch === p, self.ch === c else { return }
                 self.saveID = nil
                 guard self.valid(p) else { self.clear(); return }
                 let receipt: Data
                 switch result {
-                case .saved(let id):
+                case .savedSingle(let id):
                     guard let u = UUID(uuidString:id) else { self.clear(); return }
                     var bytes = u.uuid
                     receipt = Data([2]) + withUnsafeBytes(of:&bytes) { Data($0) }
-                case .rejected:
+                case .savedBatch:
+                    receipt = Data([7]) + Data(SHA256.hash(data:envelope).prefix(16))
+                case .rejected(let count):
+                    if wasBatch && count > 1 {
+                        // Isolate any bad record in single-record mode without skipping valid siblings.
+                        self.batchRecords = false
+                        self.cursor = HealthReadCursor()
+                        if self.phase == .confirming {
+                            self.resume = .rewind
+                        } else {
+                            self.perform(.rewind, p, c)
+                        }
+                        return
+                    }
                     HealthPhoneSync.shared.report("A rejected record was left on the watch.")
                     guard self.pullMode.streaming else { self.clear(); return }
                     self.skipped = true
-                    receipt = Data([6]) + Data(SHA256.hash(data:self.cursor.buffer).prefix(16))
+                    receipt = Data([6]) + Data(SHA256.hash(data:envelope).prefix(16))
                 case .unavailable:
                     self.fail("Could not save health data. Unlock iPhone and check available storage.")
                     return

@@ -378,7 +378,11 @@ internal final class WearSysProxyAdaptivePowerController {
     }
 
     func isV1DataTrafficIdleForAdaptiveDownshift() -> Bool {
-        simulatedV1DataTrafficIdleForTesting ?? (manager.l2cap.v1Session?.isDataTrafficIdle(minIdleSeconds: 3.0) ?? true)
+        if let simulatedV1DataTrafficIdleForTesting { return simulatedV1DataTrafficIdleForTesting }
+        #if os(iOS)
+        if manager.healthMailbox.isPullActive { return false }
+        #endif
+        return manager.l2cap.v1Session?.isDataTrafficIdle(minIdleSeconds: 3.0) ?? true
     }
 
     func handleV1Activity(reason: LinkPowerReason, onlyFromSleep: Bool, refreshActiveBurst: Bool) {

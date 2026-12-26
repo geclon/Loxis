@@ -170,6 +170,36 @@ final class SleepV2Tests: XCTestCase {
         }).isEmpty)
     }
 
+    func testSettledMarkerlessNightRecoversWhileInProgressGappedOrOverlappingStayBlocked() {
+        let (night, _) = wireFixture(first: 3_000_000)
+        let lastEnd: Int64 = 3_000_000 + Int64(night.count) * 30_000
+        let settledNow: Int64 = lastEnd + CoreMLSleepStageV2.settledGapMs
+        let inProgressNow: Int64 = lastEnd + CoreMLSleepStageV2.settledGapMs - 1
+        let blocked: CoreMLSleepStageV2.Predictor = { _ in XCTFail("Should not predict"); return nil }
+
+        // In-progress (< 10 min settled), gapped, and overlapping markerless sessions stay blocked.
+        XCTAssertTrue(CoreMLSleepStageV2.stages(records: night, markers: [], nowMs: inProgressNow, predict: blocked).isEmpty)
+        var gapped = night
+        gapped.remove(at: 10)
+        XCTAssertTrue(CoreMLSleepStageV2.stages(records: gapped, markers: [], nowMs: settledNow, predict: blocked).isEmpty)
+        let (overlap, _) = wireFixture(first: 3_030_000)
+        XCTAssertTrue(CoreMLSleepStageV2.stages(records: night + overlap, markers: [], nowMs: settledNow, predict: blocked).isEmpty)
+
+        // Settled (>= 10 min), strictly contiguous 60+ epoch markerless night recovers & classifies.
+        let resolved = CoreMLSleepStageV2.resolvedMarkers(records: night, markers: [], nowMs: settledNow)
+        XCTAssertEqual(resolved.count, 1)
+        XCTAssertEqual(resolved[0].startMs, 3_000_000)
+        XCTAssertEqual(resolved[0].endMs, lastEnd)
+        XCTAssertNoThrow(try resolved[0].validate())
+        let stages = CoreMLSleepStageV2.stages(records: night.reversed(), markers: [], nowMs: settledNow) { x in
+            XCTAssertEqual(x.count, night.count)
+            return x.map { _ in [0, 1, 0, 0] }
+        }
+        XCTAssertEqual(stages.count, night.count)
+        XCTAssertEqual(stages.filter { $0.stage == .light }.count, night.count - 4)
+        XCTAssertEqual(stages.filter { $0.stage == .unknown }.count, 4)
+    }
+
     #if canImport(CoreML)
     func testActualV2PackageCompilesAndMatchesReference() throws {
         let source = repository.appendingPathComponent("ios-app/Models/LoxisSleepStageNetV2.mlpackage")

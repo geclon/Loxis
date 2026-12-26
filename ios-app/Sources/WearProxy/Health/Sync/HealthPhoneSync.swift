@@ -37,13 +37,13 @@ final class HealthInbox {
         try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         #endif
     }
-    private func durableWrite(_ data: Data, to url: URL) throws {
+    private func durableWrite(_ data: Data, to url: URL, sync: Bool = true) throws {
         #if os(iOS)
         try data.write(to: url, options: [.atomic, .completeFileProtection])
         #else
         try data.write(to: url, options: .atomic)
         #endif
-        try syncFile(url)
+        if sync { try syncFile(url) }
     }
     private func syncFile(_ url: URL) throws {
         let handle = try FileHandle(forUpdating: url)
@@ -121,9 +121,10 @@ final class HealthInbox {
     // Reopen only complete contiguous nights for the model. Headers for an
     // incomplete night still prevent misleading legacy stage fallback. Never
     // load ECG / PPG payloads for this computation or put raw beats in UI state.
-    func dashboardRecords(_ rows: [HealthRecord], stillAllowed: () -> Bool) throws -> [HealthRecord] {
-        let markers = Dictionary(grouping:rows.filter { $0.kind == "sleepSession" }, by:{ $0.startMs })
-        let groups = Dictionary(grouping:rows.filter { $0.kind == "sleepEpoch" }, by:{ $0.values["sessionMs"] })
+    func dashboardRecords(_ rows: [HealthRecord], nowMs: Int64? = nil, stillAllowed: () -> Bool) throws -> [HealthRecord] {
+        let resolved = CoreMLSleepStageV2.resolvedMarkers(records: rows, markers: rows.filter { $0.kind == "sleepSession" }, nowMs: nowMs)
+        let markers = Dictionary(grouping: resolved, by: { $0.startMs })
+        let groups = Dictionary(grouping: rows.filter { $0.kind == "sleepEpoch" }, by: { $0.values["sessionMs"] })
         var full = [String:HealthRecord]()
         for (start, entries) in markers {
             guard stillAllowed() else { return rows.filter { !$0.isSleepFeature } }
@@ -152,43 +153,96 @@ final class HealthInbox {
     // When deferDirSync is true (bulk sleepEpoch streaming), coalesce directory fsyncs
     // to once per 32 records and flushDir() unconditionally at pull completion.
     @discardableResult func commit(_ row: HealthRecord, deferDirSync: Bool = false, publish: (() throws -> Void) throws -> Void = { try $0() }) throws -> Bool {
-        try row.validate()
-        if try deletedIDs().contains(row.id) { try syncFile(tombstones); try syncDirectory(consentDirectory); return false } // replay after local deletion: ACK, don't import
-        try prepare(dir)
-        let target = file(row.id)
-        var changed = summaryCache != nil && summaryCache?[row.id] == nil
-        if let existing = try record(row.id) {
-            guard existing == row else { throw HealthWire.Error.invalid }
-            if !deferDirSync { try syncFile(target) }
-        } else {
-            guard !fm.fileExists(atPath:target.path) else { throw HealthWire.Error.invalid }
+        try commitBatch([row], deferDirSync: deferDirSync) { _, body in
+            try publish(body)
+        }
+    }
+
+    // Stage and publish 1..16 records in one disk work item. All rows are validated and
+    // conflict-checked before writing any file. Atomic `.completeFileProtection` writes
+    // and the revocation gate remain intact; redundant per-epoch fsync is skipped while
+    // `deferDirSync` is active and flushed unconditionally at pull completion.
+    @discardableResult func commitBatch(_ rows: [HealthRecord], deferDirSync: Bool = false,
+                                        publish: (HealthRecord, () throws -> Void) throws -> Void = { _, body in try body() }) throws -> Bool {
+        guard !rows.isEmpty else { return false }
+        for row in rows { try row.validate() }
+        let deleted = try deletedIDs()
+        var toWrite = [HealthRecord]()
+        var seenInBatch = [String: HealthRecord]()
+        var existingNonEpoch = [URL]()
+        var needsTombstoneSync = false
+        for row in rows {
+            if let earlier = seenInBatch[row.id] {
+                guard earlier == row else { throw HealthWire.Error.invalid }
+                continue
+            }
+            seenInBatch[row.id] = row
+            if deleted.contains(row.id) {
+                needsTombstoneSync = true
+                continue
+            }
+            if let existing = try record(row.id) {
+                guard existing == row else { throw HealthWire.Error.invalid }
+                if !deferDirSync && row.kind != "sleepEpoch" { existingNonEpoch.append(file(row.id)) }
+            } else {
+                guard !fm.fileExists(atPath: file(row.id).path) else { throw HealthWire.Error.invalid }
+                toWrite.append(row)
+            }
+        }
+        if needsTombstoneSync {
+            try syncFile(tombstones)
+            try syncDirectory(consentDirectory)
+        }
+        for url in existingNonEpoch {
+            try syncFile(url)
+        }
+        var inserted = false
+        if !toWrite.isEmpty {
+            try prepare(dir)
             if usage == nil {
                 let files = try recordFiles()
                 usage = (files.count, try files.reduce(0) { try $0 + ($1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) })
             }
-            let data = try HealthWire.encode(row)
-            guard let used = usage, used.count < Self.limit, used.bytes + data.count <= 64 * 1024 * 1024 else { throw HealthWire.Error.full }
+            var stagedCount = 0
+            var stagedBytes = 0
+            var encoded = [(HealthRecord, Data)]()
+            encoded.reserveCapacity(toWrite.count)
+            for row in toWrite {
+                let data = try HealthWire.encode(row)
+                stagedCount += 1
+                stagedBytes += data.count
+                encoded.append((row, data))
+            }
+            guard let used = usage, used.count + stagedCount <= Self.limit,
+                  used.bytes + stagedBytes <= 64 * 1024 * 1024 else { throw HealthWire.Error.full }
             let staging = dir.appendingPathComponent(".incoming")
-            defer { try? fm.removeItem(at: staging) }
-            try durableWrite(data, to: staging)
-            beforePublish?()
-            try publish { try self.fm.moveItem(at: staging, to: target) }
-            changed = true
-            usage = (used.count + 1, used.bytes + data.count)
+            for (row, data) in encoded {
+                let target = file(row.id)
+                defer { try? fm.removeItem(at: staging) }
+                try durableWrite(data, to: staging, sync: !(deferDirSync && row.kind == "sleepEpoch"))
+                beforePublish?()
+                try publish(row) { try self.fm.moveItem(at: staging, to: target) }
+                inserted = true
+                if let current = usage { usage = (current.count + 1, current.bytes + data.count) }
+                summaryCache?[row.id] = row.withoutPayload
+            }
         }
-        if deferDirSync {
+        for row in rows where !deleted.contains(row.id) {
+            summaryCache?[row.id] = row.withoutPayload
+        }
+        let wroteNonEpoch = toWrite.contains { $0.kind != "sleepEpoch" }
+        if deferDirSync && !wroteNonEpoch {
             dirSyncPending = true
-            commitsSinceDirSync += 1
+            commitsSinceDirSync += rows.count
             if commitsSinceDirSync >= Self.deferredDirSyncBatch {
                 try flushDir()
             }
-        } else {
+        } else if !toWrite.isEmpty || !existingNonEpoch.isEmpty {
             try syncDirectory(dir)
             dirSyncPending = false
             commitsSinceDirSync = 0
         }
-        summaryCache?[row.id] = row.withoutPayload
-        return changed
+        return inserted
     }
     func flushDir() throws {
         guard dirSyncPending else { return }
@@ -471,12 +525,13 @@ public final class HealthPhoneSync: @unchecked Sendable {
     }
     public var dashboardAuthorization: UUID { locked { epoch } }
     public var dashboardContentRevision:UUID { locked { contentRevision } }
-    public func dashboardSnapshot() throws -> (summaries:[HealthRecord], analyticsRecords:[HealthRecord], contentRevision:UUID) {
+    public func dashboardSnapshot(now: Date = Date()) throws -> (summaries:[HealthRecord], analyticsRecords:[HealthRecord], contentRevision:UUID) {
         let revision = dashboardAuthorization
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         return try disk.sync {
             let rows = try inbox.summaries()
             func permitted() -> Bool { locked { revision == epoch && sleepFeaturesEnabled } }
-            let analytics = permitted() ? try inbox.dashboardRecords(rows,stillAllowed:permitted) : []
+            let analytics = permitted() ? try inbox.dashboardRecords(rows, nowMs: nowMs, stillAllowed: permitted) : []
             return (rows,permitted() ? analytics : rows.filter { !$0.isSleepFeature }, dashboardContentRevision)
         }
     }
@@ -554,6 +609,10 @@ public final class HealthPhoneSync: @unchecked Sendable {
         case saved(String), rejected, unavailable
     }
 
+    enum BatchDelivery: Equatable {
+        case savedSingle(String), savedBatch, rejected(recordCount: Int), unavailable
+    }
+
     func persist(_ data: Data, from peer: UUID, completion: @escaping (String?) -> Void) {
         receive(data, from: peer) { result in
             if case let .saved(id) = result { completion(id) } else { completion(nil) }
@@ -561,6 +620,16 @@ public final class HealthPhoneSync: @unchecked Sendable {
     }
 
     func receive(_ data: Data, from peer: UUID, expectedAuthorization:UUID? = nil, negotiatedSleep:Bool = false, completion: @escaping (Delivery) -> Void) {
+        receiveBatch(data, from: peer, expectedAuthorization: expectedAuthorization, negotiatedSleep: negotiatedSleep, allowBatch: false) { result in
+            switch result {
+            case .savedSingle(let id): completion(.saved(id))
+            case .savedBatch, .rejected: completion(.rejected)
+            case .unavailable: completion(.unavailable)
+            }
+        }
+    }
+
+    func receiveBatch(_ data: Data, from peer: UUID, expectedAuthorization:UUID? = nil, negotiatedSleep:Bool = false, allowBatch: Bool = true, completion: @escaping (BatchDelivery) -> Void) {
         guard let gen = authorizationToken(peer), expectedAuthorization == nil || gen == expectedAuthorization else { completion(.unavailable); return }
         // No decoded payload or file operation is performed under the state lock.
         disk.async(execute: DispatchWorkItem {
@@ -572,15 +641,18 @@ public final class HealthPhoneSync: @unchecked Sendable {
                 }
             }
             guard current(), self.persistedPin() == peer.uuidString else { completion(.unavailable); return }
-            guard let row = try? HealthWire.decodeRecords(data).first else { completion(.rejected); return }
+            guard let rows = try? HealthWire.decodeRecords(data), !rows.isEmpty,
+                  allowBatch || rows.count == 1 else { completion(.rejected(recordCount: 0)); return }
             guard current() else { completion(.unavailable); return }
             // No receipt for an unsolicited V2 record. A streaming peer may skip
-            // it (without deleting it) and continue with ordinary health rows.
-            if row.isSleepFeature && (!negotiatedSleep || !self.sleepFeaturesEnabled) { completion(.rejected); return }
-            guard current(row) else { completion(.unavailable); return }
+            // it (without deleting it) or fall back to single-record mode for a batch.
+            if rows.contains(where: { $0.isSleepFeature && (!negotiatedSleep || !self.sleepFeaturesEnabled) }) {
+                completion(.rejected(recordCount: rows.count)); return
+            }
+            guard rows.allSatisfy({ current($0) }) else { completion(.unavailable); return }
             do {
-                let deferDir = row.kind == "sleepEpoch" && self.isSyncing
-                let inserted = try self.inbox.commit(row, deferDirSync: deferDir) { publish in
+                let deferDir = self.isSyncing && rows.allSatisfy { $0.kind == "sleepEpoch" }
+                let inserted = try self.inbox.commitBatch(rows, deferDirSync: deferDir) { row, publish in
                     try self.gate {
                         guard current(row) else { throw HealthWire.Error.disabled }
                         try publish()
@@ -588,11 +660,14 @@ public final class HealthPhoneSync: @unchecked Sendable {
                 }
                 if inserted {
                     self.locked { self.contentRevision = UUID() }
-                    self.changed(immediate: !row.isSleepFeature)
+                    let hasNonEpoch = rows.contains { $0.kind != "sleepEpoch" }
+                    if hasNonEpoch || !self.isSyncing {
+                        self.changed(immediate: hasNonEpoch)
+                    }
                 }
-                guard current(row) else { completion(.unavailable); return }
-                completion(.saved(row.id))
-            } catch HealthWire.Error.invalid { completion(.rejected) }
+                guard rows.allSatisfy({ current($0) }) else { completion(.unavailable); return }
+                completion(rows.count == 1 ? .savedSingle(rows[0].id) : .savedBatch)
+            } catch HealthWire.Error.invalid { completion(.rejected(recordCount: rows.count)) }
             catch { completion(.unavailable) }
         })
     }
