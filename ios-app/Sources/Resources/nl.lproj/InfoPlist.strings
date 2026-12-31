@@ -1,0 +1,9 @@
+"NSBluetoothAlwaysUsageDescription" = "Loxis gebruikt Bluetooth voor een veilige verbinding met je Wear OS-horloge en voor proxy-netwerkroutering.";
+"NSBluetoothPeripheralUsageDescription" = "Loxis gebruikt Bluetooth om verbinding te maken met je Wear OS-horloge.";
+"NSRemindersFullAccessUsageDescription" = "Loxis leest herinneringen om ze te synchroniseren met je Wear OS-horloge.";
+"NSRemindersUsageDescription" = "Loxis leest herinneringen om ze te synchroniseren met je Wear OS-horloge.";
+"NSContactsUsageDescription" = "Loxis synchroniseert op jouw verzoek iPhone-contacten met je Wear OS-horloge.";
+"NSLocalNetworkUsageDescription" = "Loxis routeert TCP- en UDP-verzoeken van je horloge via het lokale of mobiele netwerk van je iPhone en zet bestanden via wifi over tussen iPhone en Wear OS-horloge.";
+"NSPhotoLibraryAddUsageDescription" = "Loxis slaat foto’s, schermafbeeldingen en video’s van je Wear OS-horloge op in je Fotobibliotheek.";
+"NSHealthShareUsageDescription" = "Loxis leest optioneel lengte, gewicht, leeftijd en biologisch geslacht om een profiel voor je horloge voor te bereiden.";
+"NSHealthUpdateUsageDescription" = "Loxis exporteert geselecteerde metingen naar Gezondheid. Geschatte slaapfases vereisen aparte toestemming.";

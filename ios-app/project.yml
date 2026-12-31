@@ -1,0 +1,152 @@
+name: Loxis
+options:
+  bundleIdPrefix: com.loxis
+  developmentLanguage: en
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.0"
+  objectVersion: "56"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    AD_HOC_CODE_SIGNING_ALLOWED: YES
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "46513"
+    DRIVE_APP_ID: com.loxis.app
+
+targetTemplates:
+  DriveExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - DriveExtensions/DriveExtensionSession.swift
+      - DriveExtensions/DriveAppGroup.swift
+      - Sources/WearProxy/WiFiDrop/WatchFileManagerClient.swift
+      - Sources/WearProxy/WiFiDrop/WatchDriveClient.swift
+      - Sources/WearProxy/WiFiDrop/WiFiDropProtocol.swift
+      - Sources/WearProxy/ReminderSync/ReminderSyncModels.swift
+      - Sources/WearProxy/LoxisL10n.swift
+      - Sources/WearProxy/Resources
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_ENTITLEMENTS: DriveExtensions/Extension.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+
+targets:
+  Loxis:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Sources
+        excludes:
+          - Info.plist
+          - Loxis.entitlements
+      # Scan existing model wrappers only. A file-type optional XcodeGen source
+      # still creates a build reference when the package is missing.
+      - path: Models
+        type: group
+        includes:
+          - LoxisSleepStageNetV4_Universal.mlpackage
+        buildPhase: sources
+      - path: Shared
+      - DriveExtensions/DriveExtensionSession.swift
+      - DriveExtensions/DriveBluetoothFiles.swift
+      - DriveExtensions/DriveBluetoothOutbox.swift
+      - DriveExtensions/DriveAppGroup.swift
+    dependencies:
+      - target: WatchBatteryWidgets
+        embed: true
+        link: false
+      - target: DriveFiles
+        embed: true
+        link: false
+      - target: DriveShare
+        embed: true
+        link: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(DRIVE_APP_ID)
+        INFOPLIST_FILE: Sources/Info.plist
+        # Set the exact reversed iOS OAuth client ID at build time; never a secret.
+        LOXIS_GOOGLE_REVERSED_CLIENT_ID: com.loxis.app.google-health-unconfigured
+        CODE_SIGN_ENTITLEMENTS: DriveExtensions/App.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) DRIVE_EXTENSIONS DRIVE_HOST
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        LOXIS_RELEASE_TAG: "v1.0.0-beta.3-test.51"
+        LOXIS_GIT_SHA: "unknown"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  WatchBatteryWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.2"
+    sources:
+      - path: Shared
+      - DriveExtensions/DriveAppGroup.swift
+      - path: Widgets
+        excludes:
+          - Info.plist
+          - Widgets.entitlements
+      - path: Sources/WearProxy/Resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(DRIVE_APP_ID).WatchBatteryWidgets
+        CODE_SIGN_ENTITLEMENTS: Widgets/Widgets.entitlements
+        INFOPLIST_FILE: Widgets/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+  DriveFiles:
+    templates: [DriveExtension]
+    sources:
+      - DriveExtensions/DriveBluetoothFiles.swift
+      - DriveExtensions/DriveProvider.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(DRIVE_APP_ID).DriveFiles
+        INFOPLIST_FILE: DriveExtensions/Files.plist
+  DriveShare:
+    templates: [DriveExtension]
+    sources:
+      - DriveExtensions/DriveShareController.swift
+      - Sources/WearProxy/WiFiDrop/DriveShareAttachment.swift
+      - DriveExtensions/DriveBluetoothOutbox.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(DRIVE_APP_ID).DriveShare
+        INFOPLIST_FILE: DriveExtensions/Share.plist
+
+  KeepAliveTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Sources/Background/KeepAlive.swift
+      - Sources/Core/BridgeLogSnapshotStorage.swift
+      - Sources/UI/NotificationConnectionRow.swift
+      - Tests/BackgroundTests
+      - Tests/DiagnosticsTests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.loxis.app.keepalive-tests
+
+schemes:
+  Loxis:
+    build:
+      targets:
+        Loxis: all
+  KeepAliveTests:
+    build:
+      targets:
+        KeepAliveTests: [test]
+    test:
+      targets:
+        - KeepAliveTests
