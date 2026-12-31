@@ -30,6 +30,22 @@ class DriveSourceContracts(unittest.TestCase):
         for kind in ("File", "Image", "Movie"):
             self.assertGreaterEqual(rule[f"NSExtensionActivationSupports{kind}WithMaxCount"], 1)
 
+    def test_share_sheet_strings_and_locale_resources(self):
+        expected = {"en", "uk", "de", "es", "fr", "nl", "pl"}
+        resources = EXT / "ShareResources"
+        self.assertEqual({d.stem for d in resources.glob("*.lproj")}, expected)
+        ui = read(EXT / "DriveShareController.swift")
+        used = set(re.findall(r'"(ldrop\.(?:file|photo|video|delivered|failed))"', ui))
+        self.assertEqual(len(used), 5)
+        for lang in expected:
+            folder = resources / (lang + ".lproj")
+            for name, keys in (("LDrop", used), ("InfoPlist", {"CFBundleDisplayName", "NSLocalNetworkUsageDescription"})):
+                entries = re.findall(r'^"([^"]+)" = "([^"]+)";$', read(folder / (name + ".strings")), re.M)
+                self.assertEqual(len(entries), len(keys), (lang, name))
+                self.assertEqual({key for key, value in entries if value.strip()}, keys, (lang, name))
+        self.assertIn("DriveExtensions/ShareResources", read(PROJECT / "project.yml"))
+        self.assertIn("rememberHostLanguage()", read(PROJECT / "Sources/UI/LoxisApp.swift"))
+
     def test_files_recovers_after_preexisting_auth_failure(self):
         # signalEnumerator alone doesn't clear a paused notAuthenticated domain.
         src = read(EXT / "DriveExtensionSession.swift")
@@ -113,6 +129,13 @@ class DrivePackagedContracts(unittest.TestCase):
                 self.assertTrue(info["CFBundleIdentifier"].startswith(host["CFBundleIdentifier"] + "."))
                 point = info["NSExtension"]["NSExtensionPointIdentifier"]
                 self.assertNotIn(point, found)
+                if point == "com.apple.share-services" and int(number) >= 46515:
+                    # The app's own catalogs do not localize an .appex.
+                    resources = name.rsplit("/", 1)[0]
+                    for lang in ("en", "uk", "de", "es", "fr", "nl", "pl"):
+                        for table in ("Localizable", "InfoPlist", "LDrop"):
+                            entry = f"{resources}/{lang}.lproj/{table}.strings"
+                            self.assertIn(entry, names, f"Missing packaged DriveShare resource: {entry}")
                 found[point] = info["CFBundleIdentifier"]
                 executable = name.rsplit("/", 1)[0] + "/" + info["CFBundleExecutable"]
                 self.assertGreater(z.getinfo(executable).file_size, 0)

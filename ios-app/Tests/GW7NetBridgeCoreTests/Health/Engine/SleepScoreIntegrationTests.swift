@@ -718,6 +718,42 @@ final class SleepScoreIntegrationTests: XCTestCase {
         XCTAssertNil(out.energyScore?.value)
     }
 
+    func testDashboardHydratedUnmarkedIntervalsSeparateProvisionalEnergyFromFullScore() throws {
+        var rows: [HealthRecord] = [], hydration: [Int64: SleepV2Hydration] = [:]
+        let first = utc.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 23))!
+        var last: Fixture?
+        for offset in 0..<3 {
+            let f = fixture(startDate: first.addingTimeInterval(Double(offset) * 86_400), count: 360)
+            last = f; rows += f.records
+            for (time, flag) in [(f.marker.startMs, 1.0), (f.marker.endMs, 0.0)] {
+                rows.append(.init(id: UUID().uuidString.lowercased(), kind: "sleepState", startMs: time, endMs: time,
+                    values: ["asleep": flag], source: "wear", quality: "unknown"))
+            }
+            hydration[f.marker.startMs] = .loaded
+        }
+        let lastNight = try XCTUnwrap(last)
+        let scoreIDs = Set(rows.filter { $0.kind == "sleepEpoch" }.map(\.id)), grant = Set(rows.map(\.id))
+        func dashboard(_ accepted: Set<String>, _ states: [Int64: SleepV2Hydration]) -> HealthDashboardSummary {
+            HealthAnalytics.dashboard(records: rows, now: lastNight.now, calendar: utc, profile: profile,
+                scoreEligibleIDs: scoreIDs, boundedObservationIDs: accepted, hydration: states,
+                v2Inference: .init(run: { validated in
+                    // Exercise production validation and stage postprocessing, but
+                    // provide deterministic V4 prediction probabilities without a model file.
+                    CoreMLSleepStageV2.inferPrimary(validated, predictV4: { features in
+                        features.map { _ in [Float(0.01), 0.95, 0.02, 0.02] }
+                    })
+                }))
+        }
+        let ready = dashboard(grant, hydration)
+        XCTAssertEqual(ready.latestNight?.scoreAssessment.reason, .missingCompletion)
+        XCTAssertNil(ready.latestNight?.sleepScore)
+        XCTAssertNil(ready.energyDays.last?.displayedScore)
+        XCTAssertNotNil(ready.energyDays.last?.overnightEstimate?.observedCoveragePercent)
+        XCTAssertNil(dashboard(grant.subtracting([rows.last!.id]), hydration).energyDays.last?.overnightEstimate)
+        hydration[lastNight.marker.startMs] = .notAttempted
+        XCTAssertNil(dashboard(grant, hydration).energyDays.last?.overnightEstimate)
+    }
+
     func testLocalProofNotReboundByPeerChangeReplayOrReenable() throws {
         let f = fixture()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

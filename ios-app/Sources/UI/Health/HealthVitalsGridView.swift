@@ -606,9 +606,13 @@ struct HealthVitalsGridView: View {
             (capabilities?.supportsMeasure(kind) == true)
     }
 
+    // A two-column phone grid stops being useful before the AX categories.
+    // Keep the user's stored tile sizes; only the presentation reflows.
+    private var singleColumn: Bool { typeSize >= .xxLarge }
+
     private var packedRows: [VitalGridRow] {
         HealthDashboardTileLayout.rows(visible: order.filter(isKindVisible),
-                                       expanded: wideKinds, singleColumn: typeSize.isAccessibilitySize)
+                                       expanded: wideKinds, singleColumn: singleColumn)
             .map { VitalGridRow(kinds: $0) }
     }
 
@@ -637,7 +641,7 @@ struct HealthVitalsGridView: View {
                 VStack(spacing: 12) {
                     ForEach(packedRows) { row in
                         let rowActive = activeResize.map { row.kinds.contains($0.kind) } ?? false
-                        HStack(spacing: 12) {
+                        HStack(alignment: .top, spacing: 12) {
                             ForEach(row.kinds, id: \.self) { kind in
                                 tile(for: kind)
                                     .id(kind)
@@ -645,7 +649,7 @@ struct HealthVitalsGridView: View {
                                     .transition(.scale(scale: 0.96).combined(with: .opacity))
                                     .zIndex(activeResize?.kind == kind ? 10 : 0)
                             }
-                            if row.kinds.count == 1 && !typeSize.isAccessibilitySize && !wideKinds.contains(row.kinds[0]) {
+                            if row.kinds.count == 1 && !singleColumn && !wideKinds.contains(row.kinds[0]) {
                                 Color.clear.frame(maxWidth: .infinity).allowsHitTesting(false)
                             }
                         }
@@ -911,30 +915,33 @@ struct HealthVitalsGridView: View {
         let title = HealthVitalCatalog.metricTitle(for: kind)
         let icon = HealthVitalCatalog.metricIcon(for: kind)
         let tint = HealthVitalCatalog.metricTint(for: kind)
-        let source = sourceSelection(for: kind)
-        let snapshot = HealthVitalSnapshot.snapshot(for: kind, in: source?.records ?? [])
-        return Group {
+        // Never borrow a sample, graph or qualifier from another source.
+        // Provenance is shown in details, not repeated on the overview face.
+        let selected = sourceSelection(for: kind)?.records ?? []
+        let snapshot = HealthVitalSnapshot.snapshot(for: kind, in: selected)
+        let workout = kind == "workouts" ? latestWorkout : nil
+        let date = kind == "sleep" ? latestNight?.end : (workout?.endDate ?? snapshot.date)
+        return VStack(alignment: .leading, spacing: isWide ? 10 : 6) {
+            VitalCardHeading(title: kind == "workouts" ? LoxisL10n.tr("health.google.activity") : title,
+                             icon: workout?.mode.sfSymbol ?? icon, tint: tint,
+                             date: isWide ? date : nil, expanded: isWide, editing: editing)
             if kind == "sleep" {
-                SleepVitalTileView(
-                    latestNight: latestNight,
-                    readiness: readiness,
-                    emptyKey: hasNaps ? "health.sleep.naps" : sleepEmptyKey,
-                    isWide: isWide,
-                    tint: tint,
-                    editing: editing
-                )
+                SleepVitalTileView(latestNight: latestNight, readiness: readiness,
+                                   emptyKey: hasNaps ? "health.sleep.naps" : sleepEmptyKey,
+                                   isWide: isWide)
             } else if kind == "energy" || kind == "workouts" {
-                summaryTile(kind: kind, expanded: isWide, editing: editing)
+                summaryTile(kind: kind, expanded: isWide, workout: workout)
             } else if isWide {
-                wideTileBody(kind: kind, title: title, icon: icon, tint: tint,
-                             snapshot: snapshot, editing: editing, source: source)
+                wideTileDetail(kind: kind, tint: tint, snapshot: snapshot, records: selected)
             } else {
-                compactTileBody(kind: kind, title: title, icon: icon, tint: tint,
-                                snapshot: snapshot, editing: editing, sourceLabel: source?.label)
+                compactTileReading(kind: kind, snapshot: snapshot)
+            }
+            if !isWide, let date {
+                Spacer(minLength: 0)
+                VitalElapsedLabel(date: date)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
+        .modifier(VitalCardSurfaceSize(expanded: isWide))
         .background(Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay {
@@ -948,132 +955,76 @@ struct HealthVitalsGridView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func summaryTile(kind: String, expanded: Bool, editing: Bool) -> some View {
-        let isEnergy = kind == "energy"
-        let tint = HealthVitalCatalog.metricTint(for: kind)
-        let workout = isEnergy ? nil : latestWorkout
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Image(systemName: workout?.mode.sfSymbol ?? HealthVitalCatalog.metricIcon(for: kind))
-                    .foregroundStyle(tint).font(.headline).frame(width: 30, height: 30)
-                    .background(tint.opacity(0.10), in: Circle())
-                Spacer()
-                if !editing { Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary) }
-            }
-            Text(HealthVitalCatalog.metricTitle(for: kind)).font(.subheadline.weight(.semibold))
-            if isEnergy {
-                if let score = energyDay?.displayedScore {
-                    Text(score.formatted()).font(.title2.bold()).monospacedDigit()
-                    if let tier = energyDay?.tier { Text(tier.label).font(.caption).foregroundStyle(.secondary) }
-                } else if let estimate = energyDay?.overnightEstimate {
-                    Text(estimate.value.formatted()).font(.title2.bold()).monospacedDigit()
-                    Text(LoxisL10n.tr("health.energy.overnight.title"))
-                        .font(.caption).foregroundStyle(.secondary)
-                } else if energyDay?.recordedSignals != nil {
-                    Text(LoxisL10n.tr("health.energy.observations")).font(.subheadline).foregroundStyle(.secondary)
-                } else {
-                    Text(energyDay?.availability.status ?? LoxisL10n.tr("health.score.unavailable"))
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
+    @ViewBuilder
+    private func summaryTile(kind: String, expanded: Bool, workout: WorkoutSessionSummary?) -> some View {
+        if kind == "energy" {
+            if let score = energyDay?.displayedScore {
+                VitalReading(score.formatted())
+                if let tier = energyDay?.tier { VitalTileCaption(tier.label) }
                 if expanded, let day = energyDay {
-                    if day.displayedScore != nil {
-                        if let delta = day.delta { EnergyDeltaBadge(delta: delta) }
-                        if let insight = day.insight { Text(insight.message).font(.caption).foregroundStyle(.secondary) }
-                    } else if let estimate = day.overnightEstimate {
-                        Text(LoxisL10n.tr("health.energy.overnight.coverage", Int64(estimate.factorCount), Int64(estimate.nights)))
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        if let bpm = day.recordedSignals?.medianWindowBPM {
-                            Label(HealthVitalFormat.joined(bpm, "bpm", fraction: 0...0), systemImage: "heart")
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        Text(day.availability.message).font(.caption).foregroundStyle(.secondary)
+                    if let delta = day.delta {
+                        EnergyDeltaBadge(delta: delta)
+                    } else if let insight = day.insight {
+                        VitalTileCaption(insight.message)
                     }
                 }
-            } else if let workout {
-                Text(LoxisL10n.tr(workout.mode.localizationKey)).font(.headline)
-                Text(workout.endDate, format: .dateTime.month(.abbreviated).day().hour().minute())
-                    .font(.caption).foregroundStyle(.secondary)
+            } else if let estimate = energyDay?.overnightEstimate {
+                VitalReading("≈" + estimate.value.formatted())
+                VitalTileCaption(LoxisL10n.tr("health.energy.overnight.title"))
                 if expanded {
+                    VitalTileCaption(estimate.coverageMessage)
+                }
+            } else {
+                VitalReading("—")
+                VitalTileCaption(energyDay?.availability.status ?? LoxisL10n.tr("health.score.unavailable"))
+                if expanded, let day = energyDay {
+                    if let bpm = day.recordedSignals?.medianWindowBPM {
+                        VitalTileCaption(LoxisL10n.tr("health.energy.median") + ": " +
+                                         HealthVitalFormat.joined(bpm, "bpm", fraction: 0...0))
+                    } else {
+                        VitalTileCaption(day.availability.message)
+                    }
+                }
+            }
+        } else if let workout {
+            Text(LoxisL10n.tr(workout.mode.localizationKey)).font(.headline)
+            if expanded {
+                AdaptiveTileRow {
                     if let secs = workout.presentedDurationSec, secs.isFinite, secs >= 0 {
                         Label(HealthVitalFormat.breath(seconds: secs), systemImage: "timer")
-                            .font(.subheadline.monospacedDigit())
                     }
                     if let m = workout.distanceMeters, m.isFinite, m > 0 {
                         Label(m >= 1000 ? HealthVitalFormat.joined(m / 1000, "km") : HealthVitalFormat.joined(m, "m", fraction: 0...0), systemImage: "map")
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                     if let hr = workout.avgHrBpm, hr.isFinite {
                         Label(HealthVitalFormat.joined(hr, "bpm", fraction: 0...0), systemImage: "heart")
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
-                }
-            } else {
-                Text(LoxisL10n.tr("health.workout.empty")).font(.caption).foregroundStyle(.secondary)
+                }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-        }.frame(minHeight: expanded ? 92 : 112, alignment: .topLeading)
+        } else {
+            VitalReading("—")
+            VitalTileCaption(LoxisL10n.tr(expanded ? "health.workout.empty" : "health.sleep.ui.status.no_data"))
+        }
     }
 
-    private func compactTileBody(kind: String, title: String, icon: String, tint: Color,
-                                 snapshot: HealthVitalSnapshot, editing: Bool, sourceLabel: String?) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top) {
-                ZStack {
-                    Circle().fill(tint.opacity(0.12))
-                    Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
-                }
-                .frame(width: 30, height: 30)
-                Spacer()
-                if !editing {
-                    Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
-                }
-            }
-            Text(title).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(snapshot.valueText).font(.title2.bold()).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.7)
-                if let unitText = snapshot.unitText {
-                    Text(unitText).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if let secondary = snapshot.secondaryText {
-                Text(secondary).font(.caption).foregroundStyle(.secondary).lineLimit(kind == "stress" || kind == "ecg" || kind == "heartRate" ? 3 : 1)
-            }
-            if let sourceLabel {
-                Text(sourceLabel).font(.caption2).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            if let date = snapshot.date {
-                VitalElapsedLabel(date: date)
-            } else {
-                Text(kind == "stress" ? LoxisL10n.tr("health.feature.measure_on_watch") : LoxisL10n.tr("health.feature.no_readings")).font(.caption2).foregroundStyle(.tertiary)
+    @ViewBuilder
+    private func compactTileReading(kind: String, snapshot: HealthVitalSnapshot) -> some View {
+        // Method, record source, long diagnostic sentences and the full baseline
+        // explanation belong in the detail sheet. Retain semantic qualifiers.
+        if kind == "stress", snapshot.valueText == LoxisL10n.tr("health.feature.no_manual_reading") ||
+            snapshot.valueText == LoxisL10n.tr("health.feature.stress_no_estimate") {
+            VitalReading("—")
+            VitalTileCaption(LoxisL10n.tr("health.feature.stress_no_estimate"))
+        } else {
+            VitalReading(snapshot.valueText, unit: snapshot.unitText)
+            if kind == "bia" && snapshot.valueText != "—" {
+                VitalTileCaption(LoxisL10n.tr("health.trend.fat"))
+            } else if kind == "calories", let caption = snapshot.secondaryText {
+                VitalTileCaption(caption)
+            } else if snapshot.date == nil {
+                VitalTileCaption(LoxisL10n.tr("health.feature.no_readings"))
             }
         }
-        .frame(minHeight: 112, alignment: .topLeading)
-    }
-
-    private func wideTileBody(kind: String, title: String, icon: String, tint: Color,
-                              snapshot: HealthVitalSnapshot, editing: Bool, source: HealthDashboardTileSources.Selection?) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                ZStack {
-                    Circle().fill(tint.opacity(0.12))
-                    Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
-                }
-                .frame(width: 28, height: 28)
-                Text(title).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 6)
-                if let date = snapshot.date {
-                    VitalElapsedLabel(date: date)
-                }
-                if !editing {
-                    Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
-                }
-            }
-            wideTileDetail(kind: kind, tint: tint, snapshot: snapshot, records: source?.records ?? [])
-            if let source { Text(source.label).font(.caption2).foregroundStyle(.secondary) }
-        }
-        .frame(minHeight: 92, alignment: .topLeading)
     }
 
     @ViewBuilder
@@ -1086,14 +1037,12 @@ struct HealthVitalsGridView: View {
             HeartRateWideTileDetail(
                 valueText: snapshot.valueText,
                 series: numericSeries(for: "heartRate", key: "bpm", records: records, limit: 16),
-                todayValues: todayNumericValues(for: "heartRate", key: "bpm", records: records),
                 tint: tint
             )
         case "bia":
             BiaWideTileDetail(
                 valueText: snapshot.valueText,
-                latest: HealthVitalCatalog.latestRecord(for: "bia", in: records),
-                tint: tint
+                latest: HealthVitalCatalog.latestRecord(for: "bia", in: records)
             )
         case "ecg":
             EcgWideTileDetail(snapshot: snapshot, latest: HealthVitalCatalog.latestRecord(for: kind, in: records))
@@ -1132,15 +1081,6 @@ struct HealthVitalsGridView: View {
             .sorted { ($0.endMs, $0.startMs) < ($1.endMs, $1.startMs) }
             .suffix(limit)
             .compactMap { $0.values[key] }
-    }
-
-    private func todayNumericValues(for kind: String, key: String, records: [HealthRecord]) -> [Double] {
-        let now = Date()
-        let cal = Calendar.current
-        return records
-            .filter { $0.kind == kind && cal.isDate($0.vitalDate, inSameDayAs: now) }
-            .compactMap { $0.values[key] }
-            .filter { $0.isFinite }
     }
 
     private func trendSeries(for kind: String, records: [HealthRecord]) -> [Double] {
@@ -1739,6 +1679,98 @@ private struct VitalMiniChip: View {
     }
 }
 
+private struct VitalCardHeading: View {
+    let title: String
+    let icon: String
+    let tint: Color
+    let date: Date?
+    let expanded: Bool
+    let editing: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var badge: some View {
+        Image(systemName: icon).font(.subheadline.weight(.semibold))
+            .foregroundStyle(tint).frame(width: 26, height: 26)
+            .background(tint.opacity(0.11), in: Circle())
+            .accessibilityHidden(true)
+    }
+
+    private var heading: some View {
+        Text(title).font(.subheadline.weight(.semibold))
+            .lineLimit(typeSize >= .xxLarge ? nil : 2)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var chevron: some View {
+        if !editing {
+            Image(systemName: "chevron.right").font(.caption2.bold())
+                .foregroundStyle(.tertiary).accessibilityHidden(true)
+        }
+    }
+
+    var body: some View {
+        if expanded || typeSize >= .xxLarge {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    badge
+                    heading.layoutPriority(1)
+                    Spacer(minLength: 1)
+                    if typeSize < .xxLarge, let date { VitalElapsedLabel(date: date) }
+                    chevron
+                }
+                if typeSize >= .xxLarge, let date { VitalElapsedLabel(date: date) }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack { badge; Spacer(minLength: 0); chevron }
+                heading
+            }
+        }
+    }
+}
+
+private struct VitalReading: View {
+    let value: String
+    let unit: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(_ value: String, unit: String? = nil) {
+        // Use the existing localized unit strings; only the visual weight changes.
+        // Do not split multi-component durations, localized prose or internal values.
+        if unit == nil, let last = value.lastIndex(of: " "),
+           let first = value.first, first.isNumber || first == "−" || first == "-",
+           !value[..<last].contains(" ") {
+            let suffix = String(value[value.index(after: last)...])
+            self.value = String(value[..<last])
+            self.unit = suffix
+        } else {
+            self.value = value
+            self.unit = unit
+        }
+    }
+
+    var body: some View {
+        (Text(value).font(.title2.weight(.bold))
+         + Text(unit.map { "\u{00A0}" + $0 } ?? "").font(.subheadline.weight(.medium))
+            .foregroundColor(.secondary))
+            .monospacedDigit()
+            .lineLimit(typeSize >= .xxLarge ? nil : 1)
+            .minimumScaleFactor(typeSize >= .xxLarge ? 1 : 0.78)
+            .accessibilityLabel([value, unit].compactMap { $0 }.joined(separator: " "))
+    }
+}
+
+private struct VitalTileCaption: View {
+    let text: String
+    @Environment(\.dynamicTypeSize) private var typeSize
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.caption).foregroundStyle(.secondary)
+            .lineLimit(typeSize >= .xxLarge ? nil : 2)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 private struct VitalElapsedLabel: View {
     let date: Date
 
@@ -1771,9 +1803,6 @@ private struct SleepVitalTileView: View {
     let readiness: Int?
     let emptyKey: String
     let isWide: Bool
-    let tint: Color
-    let editing: Bool
-
     private var durationText: String {
         guard let mins = latestNight?.coverageMinutes, mins > 0 else { return "—" }
         return HealthVitalFormat.duration(minutes: Int(mins.rounded()))
@@ -1798,57 +1827,21 @@ private struct SleepVitalTileView: View {
     }
 
     var body: some View {
-        if isWide { wideBody } else { compactBody }
-    }
-
-    private var wideBody: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                ZStack {
-                    Circle().fill(tint.opacity(0.12))
-                    Image(systemName: "moon.stars.fill").font(.subheadline.weight(.semibold)).foregroundStyle(tint)
+        VStack(alignment: .leading, spacing: 4) {
+            VitalReading(durationText)
+            VitalTileCaption(LoxisL10n.tr(latestNight == nil
+                ? (isWide ? emptyKey : "health.sleep.ui.status.no_data")
+                : "health.sleep.ui.recorded_coverage"))
+            if isWide, let night = latestNight {
+                if !night.stageWindows.isEmpty {
+                    SleepMiniStageBar(windows: night.stageWindows)
+                        .padding(.vertical, 2)
                 }
-                .frame(width: 28, height: 28)
-                Text(LoxisL10n.tr("health.feature.sleep")).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Spacer(minLength: 6)
-                if let end = latestNight?.end {
-                    VitalElapsedLabel(date: end)
-                }
-                if !editing {
-                    Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
-                }
-            }
-            AdaptiveTileRow {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(durationText).font(.title2.bold()).monospacedDigit()
-                    Text(LoxisL10n.tr(latestNight == nil ? emptyKey : "health.sleep.ui.recorded_coverage"))
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let badgeText {
-                        Text(badgeText)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(Color(uiColor: .tertiarySystemGroupedBackground), in: Capsule())
-                    }
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    if let night = latestNight, !night.stageWindows.isEmpty {
-                        SleepMiniStageBar(windows: night.stageWindows)
-                            .frame(maxWidth: 144)
-                        if let caption = Self.stageSummary(night.stageWindows) {
-                            Text(caption).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    if let rangeText {
-                        Text(rangeText)
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                if let summary = Self.stageSummary(night.stageWindows) { VitalTileCaption(summary) }
+                let line = [rangeText, badgeText].compactMap { $0 }.joined(separator: " · ")
+                if !line.isEmpty { VitalTileCaption(line) }
             }
         }
-        .frame(minHeight: 92, alignment: .topLeading)
     }
 
     /// Positive stage durations are summaries of observed intervals, not extra time
@@ -1863,36 +1856,7 @@ private struct SleepVitalTileView: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private var compactBody: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top) {
-                ZStack {
-                    Circle().fill(tint.opacity(0.12))
-                    Image(systemName: "moon.stars.fill").font(.subheadline.weight(.semibold)).foregroundStyle(tint)
-                }
-                .frame(width: 30, height: 30)
-                Spacer()
-                if !editing {
-                    Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
-                }
-            }
-            Text(LoxisL10n.tr("health.feature.sleep")).font(.subheadline.weight(.semibold)).lineLimit(1)
-            Text(durationText).font(.title2.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
-            if let latestNight {
-                Text(LoxisL10n.tr("health.sleep.ui.recorded_coverage")).font(.caption).foregroundStyle(.secondary)
-                if let score = latestNight.sleepScore {
-                    Text(LoxisL10n.tr("health.score.sleep_title") + ": " + score.formatted()).font(.caption)
-                }
-            }
-            Spacer(minLength: 0)
-            if let end = latestNight?.end {
-                VitalElapsedLabel(date: end)
-            } else {
-                Text(LoxisL10n.tr(emptyKey)).font(.caption2).foregroundStyle(.tertiary)
-            }
-        }
-        .frame(minHeight: 112, alignment: .topLeading)
-    }
+
 }
 
 private struct StepsWideTileDetail: View {
@@ -1939,25 +1903,15 @@ private struct StepsWideTileDetail: View {
 private struct HeartRateWideTileDetail: View {
     let valueText: String
     let series: [Double]
-    let todayValues: [Double]
     let tint: Color
 
     var body: some View {
-        AdaptiveTileRow {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(valueText).font(.title.bold()).monospacedDigit()
-                if let lo = todayValues.min(), let hi = todayValues.max() {
-                    Text(LoxisL10n.tr("health.vital.today_hr_range", "\(Int(lo.rounded()))–\(Int(hi.rounded())) \(HealthVitalFormat.unit("bpm"))"))
-                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                }
-            }
+        VStack(alignment: .leading, spacing: 6) {
+            VitalReading(valueText)
             if series.count >= 2 {
                 VitalMiniSparkline(values: series, tint: tint, unit: "bpm")
-                    .frame(width: 126, height: 48)
             } else {
-                if series.isEmpty {
-                    Text(LoxisL10n.tr("health.feature.no_readings")).font(.caption).foregroundStyle(.secondary)
-                }
+                VitalTileCaption(LoxisL10n.tr(series.isEmpty ? "health.feature.no_readings" : "health.tile.one_reading"))
             }
         }
     }
@@ -1966,24 +1920,60 @@ private struct HeartRateWideTileDetail: View {
 private struct BiaWideTileDetail: View {
     let valueText: String
     let latest: HealthRecord?
-    let tint: Color
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private struct Field: Identifiable {
+        let id: String
+        let label: String
+        let value: String
+    }
+
+    private var fields: [Field] {
+        let definitions = [("skeletalMuscleMassKg", "health.vital.muscle", "kg"),
+                           ("totalBodyWaterLiters", "health.vital.water", "L"),
+                           ("bmrKcal", "health.tile.basal_metabolism", "kcal")]
+        return definitions.compactMap { key, label, unit in
+            guard let value = latest?.values[key], value.isFinite else { return nil }
+            return Field(id: key, label: LoxisL10n.tr(label),
+                         value: HealthVitalFormat.joined(value, unit, fraction: unit == "kcal" ? 0...0 : 0...1))
+        }
+    }
+
+    @ViewBuilder private func column(_ item: Field) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(item.value).font(.subheadline.weight(.semibold)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(typeSize >= .xxLarge ? 1 : 0.83)
+            Text(item.label).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.label)
+        .accessibilityValue(item.value)
+    }
 
     var body: some View {
-        AdaptiveTileRow {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(valueText).font(.title.bold()).monospacedDigit()
-                Text(LoxisL10n.tr("health.trend.fat")).font(.caption).foregroundStyle(.secondary)
+        let metrics = fields
+        VStack(alignment: .leading, spacing: 9) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    VitalReading(valueText)
+                    VitalTileCaption(LoxisL10n.tr("health.trend.fat"))
+                }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 1) {
+                    VitalReading(valueText)
+                    VitalTileCaption(LoxisL10n.tr("health.trend.fat"))
+                }
             }
-            if let latest {
-                AdaptiveTileRow {
-                    if let muscle = latest.values["skeletalMuscleMassKg"] {
-                        VitalMiniChip(value: HealthVitalFormat.joined(muscle, "kg"), label: LoxisL10n.tr("health.vital.muscle"), tint: tint)
+            if !metrics.isEmpty {
+                Divider().accessibilityHidden(true)
+                if typeSize >= .xxLarge {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(metrics) { item in column(item) }
                     }
-                    if let water = latest.values["totalBodyWaterLiters"] {
-                        VitalMiniChip(value: HealthVitalFormat.joined(water, "L"), label: LoxisL10n.tr("health.vital.water"), tint: tint)
-                    }
-                    if let bmr = latest.values["bmrKcal"] {
-                        VitalMiniChip(value: "\(Int(bmr.rounded()))", label: LoxisL10n.tr("health.vital.bmr"), tint: tint)
+                } else {
+                    HStack(alignment: .top, spacing: 8) {
+                        ForEach(metrics) { item in column(item) }
                     }
                 }
             }
@@ -1997,14 +1987,14 @@ private struct EcgWideTileDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(snapshot.valueText).font(.title2.bold()).monospacedDigit()
-            if let detail = snapshot.secondaryText {
+            VitalReading(snapshot.valueText)
+            if latest?.source != "googleHealth", let detail = snapshot.secondaryText {
                 Text(detail).font(.caption).foregroundStyle(.secondary)
             }
             if let latest {
                 // A decorative heartbeat here looks like actual patient data.
                 // The preview only renders the stored trace for this exact recording.
-                HealthECGStripPreview(recordID: latest.id, height: 72)
+                HealthECGStripPreview(recordID: latest.id, height: 48)
                     .id(latest.id).allowsHitTesting(false)
             }
         }
@@ -2019,29 +2009,18 @@ private struct GenericWideTileDetail: View {
     let tint: Color
 
     var body: some View {
-        AdaptiveTileRow {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(snapshot.valueText).font(.title2.bold()).monospacedDigit()
-                    if let unitText = snapshot.unitText {
-                        Text(unitText).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                if let secondary = snapshot.secondaryText {
-                    Text(secondary).font(.caption).foregroundStyle(.secondary).lineLimit(kind == "stress" ? 3 : 1)
-                }
+        VStack(alignment: .leading, spacing: 6) {
+            VitalReading(snapshot.valueText, unit: snapshot.unitText)
+            if kind == "calories" || kind == "stress", let secondary = snapshot.secondaryText {
+                VitalTileCaption(secondary)
             }
             if series.count >= 2 {
                 VitalMiniSparkline(values: series, tint: tint, unit: unit)
-                    .frame(width: 120, height: 46)
             } else if let date = snapshot.date {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(LoxisL10n.tr("health.feature.latest_reading")).font(.caption2)
-                    Text(date.formatted(date: .abbreviated, time: .shortened))
-                        .font(.caption.monospacedDigit())
-                }.foregroundStyle(.secondary)
+                Text(date.formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             } else {
-                Text(LoxisL10n.tr("health.feature.no_readings")).font(.caption).foregroundStyle(.secondary)
+                VitalTileCaption(LoxisL10n.tr("health.feature.no_readings"))
             }
         }
     }
@@ -2284,7 +2263,7 @@ private struct VitalMiniSparkline: View {
                 let step = w / CGFloat(values.count - 1)
                 var line = Path()
                 for (idx, val) in values.enumerated() {
-                    let norm: CGFloat = CGFloat((val - lo) / span)
+                    let norm: CGFloat = hi == lo ? 0.5 : CGFloat((val - lo) / span)
                     let x: CGFloat = pad + CGFloat(idx) * step
                     let y: CGFloat = pad + h * (1 - norm)
                     if idx == 0 { line.move(to: CGPoint(x: x, y: y)) }
@@ -2305,17 +2284,19 @@ private struct VitalMiniSparkline: View {
                 context.stroke(line, with: .color(tint), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                 if let last = values.last {
                     let lx = pad + w
-                    let ly = pad + h * (1 - CGFloat((last - lo) / span))
+                    let ly = pad + h * (hi == lo ? 0.5 : 1 - CGFloat((last - lo) / span))
                     let dot = Path(ellipseIn: CGRect(x: lx - 3.5, y: ly - 3.5, width: 7, height: 7))
                     context.fill(dot, with: .color(tint))
                 }
             }
+            .frame(maxWidth: .infinity).frame(height: 32)
             Text(rangeCaption(lo: lo, hi: hi))
-                .font(.system(size: 10, weight: .medium)).monospacedDigit()
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
         }
-        .accessibilityHidden(true)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(LoxisL10n.tr("health.tile.recent_range"))
+        .accessibilityValue(rangeCaption(lo: lo, hi: hi))
     }
 
     private func rangeCaption(lo: Double, hi: Double) -> String {

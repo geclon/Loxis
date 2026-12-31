@@ -5,25 +5,7 @@ import UIKit
 private extension BridgeLinkPresentation.Headline {
     var title: String { LoxisL10n.tr(rawValue) }
 
-    var color: Color {
-        switch self {
-        case .disconnected: return .slateAccent
-        case .scanning, .waitingControls: return BridgePalette.waiting
-        case .connected, .proxyReady: return BridgePalette.warming
-        case .bothReady, .controlsReady: return BridgePalette.accent
-        case .serviceUnavailable: return BridgePalette.waiting
-        }
-    }
 
-    var icon: String {
-        switch self {
-        case .disconnected: return "antenna.radiowaves.left.and.right.slash"
-        case .scanning, .waitingControls: return "wave.3.forward.circle.fill"
-        case .connected, .proxyReady: return "link.badge.plus"
-        case .bothReady, .controlsReady: return "checkmark.shield.fill"
-        case .serviceUnavailable: return "exclamationmark.triangle.fill"
-        }
-    }
 }
 
 struct ContentView: View {
@@ -110,8 +92,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
                     bridgeOverview
                     if let release = updates.available {
-                        LoxisUpdateButton(release: release)
-                            .buttonStyle(.bordered)
+                        LoxisUpdateCard(release: release)
                     }
                     incomingShareBanner()
                     // The authenticated Share outbox has its own post-commit receipt.
@@ -465,15 +446,7 @@ struct ContentView: View {
                     .transition(.opacity)
             }
 
-            HStack(alignment: .center, spacing: 12) {
-                mainActionButton
-                if currentStatus == .scanning {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel(LoxisL10n.tr("bridge.a11y.searching_watch"))
-                        .transition(.opacity)
-                }
-            }
+            mainActionButton
 
             if bridge.proxyInternetEnabled && bridge.wearProxyServiceUnavailable {
                 Button {
@@ -517,88 +490,33 @@ struct ContentView: View {
     }
 
     private var connectionRoute: some View {
-        let endpointWidth: CGFloat = 98
-        let tileSize: CGFloat = 49
-        let trackInset = (endpointWidth + tileSize) / 2 + 3
-
-        return ZStack(alignment: .top) {
-            connectionTrack
-                .padding(.horizontal, trackInset)
-                .frame(height: tileSize)
-
-            HStack(alignment: .top, spacing: 0) {
-                routeEndpoint(LoxisL10n.tr("common.iphone"), width: endpointWidth) {
-                    Image(systemName: "iphone")
-                        .resizable()
-                        .scaledToFit()
-                        .padding(2)
-                }
-
-                Spacer(minLength: 0)
-
-                routeEndpoint(LoxisL10n.tr("common.watch"), width: endpointWidth) {
-                    Image("RoundWatch")
-                        .resizable()
-                        .scaledToFit()
-                }
-            }
+        let searching = currentStatus == .scanning || currentStatus == .waitingControls
+        let visible = scenePhase == .active && selectedTab == .bridge
+        return HStack(alignment: .top, spacing: 8) {
+            routeEndpoint(LoxisL10n.tr("common.iphone"), device: .phone)
+            BridgeConnectionRail(
+                metrics: bridge.metricsStore, connected: bluetoothConnected, searching: searching,
+                trafficEnabled: link.proxyReady, motionEnabled: visible && !reduceMotion
+            )
+            .frame(height: 40)
+            routeEndpoint(LoxisL10n.tr("common.watch"), device: .watch)
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.40, dampingFraction: 0.82), value: currentStatus)
-        .accessibilityHidden(true)
+        .padding(.vertical, 3)
+        .accessibilityHidden(true) // Connection state is already announced in the heading.
     }
 
-    private var connectionTrack: some View {
-        let linked = currentStatus == .bothReady || currentStatus == .controlsReady
-        return ZStack {
-            Capsule()
-                .fill(Color.secondary.opacity(0.25))
-                .frame(height: 2)
-
-            Capsule()
-                .fill(BridgePalette.accent)
-                .frame(height: 2)
-                .scaleEffect(x: linked ? 1 : 0.04, y: 1)
-                .opacity(linked ? 1 : 0)
-
-            ZStack {
-                Circle()
-                    .fill(Color(uiColor: .systemBackground))
-                Circle()
-                    .fill(currentStatus.color.opacity(0.13))
-                Circle()
-                    .strokeBorder(currentStatus.color.opacity(0.26), lineWidth: 1)
-                Image(systemName: linked ? "checkmark" : currentStatus.icon)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(currentStatus.color)
-                    .id(currentStatus)
-                    .transition(.opacity.combined(with: .scale(scale: 0.78)))
+    private func routeEndpoint(_ title: String, device: BridgeDeviceGlyph.Device) -> some View {
+        VStack(spacing: 4) {
+            BridgeDeviceGlyph(device: device)
+                .foregroundStyle(bluetoothConnected ? WorkspaceStyle.action : Color.secondary)
+                .frame(width: 35, height: 40)
+            if !dynamicTypeSize.isAccessibilitySize {
+                Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(width: 32, height: 32)
         }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func routeEndpoint<Icon: View>(
-        _ title: String,
-        width: CGFloat,
-        @ViewBuilder icon: () -> Icon
-    ) -> some View {
-        VStack(spacing: 8) {
-            icon()
-                .frame(width: 31, height: 31)
-                .padding(9)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 15))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 15)
-                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
-                }
-            Text(title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(width: width)
+        .frame(width: dynamicTypeSize.isAccessibilitySize ? 42 : 72)
     }
 
     private var mainActionButton: some View {
@@ -625,12 +543,14 @@ struct ContentView: View {
             }
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 14)
-            .frame(minHeight: 44)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .foregroundStyle(isBridgeActive ? Color.red : BridgePalette.accent)
             .background(
                 (isBridgeActive ? Color.red : BridgePalette.accent).opacity(0.10),
-                in: Capsule()
+                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
             )
+            .contentShape(Rectangle())
             .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: isBridgeActive)
         }
         .buttonStyle(BridgePowerButtonStyle(
@@ -781,6 +701,81 @@ struct ContentView: View {
 
 }
 
+/// A scan sweeps only while waiting for a link. A packet traverses the rail only
+/// when an observed byte counter increases; a connected idle watch has no animation.
+private struct BridgeConnectionRail: View {
+    @ObservedObject var metrics: BridgeMetricsStore
+    let connected: Bool
+    let searching: Bool
+    let trafficEnabled: Bool
+    let motionEnabled: Bool
+
+    private struct Packet: Equatable {
+        let start: Date
+        let towardWatch: Bool
+    }
+    @State private var previous: [Int64]?
+    @State private var packet: Packet?
+    @State private var lastPulse = Date.distantPast
+
+    var body: some View {
+        ZStack {
+            Capsule().fill(connected ? WorkspaceStyle.action.opacity(0.32) : Color.secondary.opacity(0.24))
+                .frame(height: 2)
+            if motionEnabled && !connected && searching {
+                TimelineView(.animation(minimumInterval: 1.0 / 18)) { frame in
+                    let phase = frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
+                    movingMark(progress: CGFloat(phase), color: .secondary, length: 16)
+                        .opacity(sin(.pi * phase))
+                }
+            } else if connected && trafficEnabled && motionEnabled, let packet {
+                TimelineView(.animation(minimumInterval: 1.0 / 24)) { frame in
+                    let progress = min(1, max(0, frame.date.timeIntervalSince(packet.start) / 0.48))
+                    movingMark(progress: CGFloat(packet.towardWatch ? progress : 1 - progress),
+                               color: WorkspaceStyle.action, length: 10)
+                        .opacity(sin(.pi * progress))
+                }
+            } else if connected {
+                Image(systemName: "link").font(.caption.weight(.semibold))
+                    .foregroundStyle(WorkspaceStyle.action)
+                    .padding(.horizontal, 5)
+                    .background(WorkspaceStyle.surface)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .onAppear { previous = counters }
+        .onChange(of: counters) { next in
+            defer { previous = next }
+            guard let previous, connected, trafficEnabled, motionEnabled,
+                  next[0] >= previous[0], next[1] >= previous[1],
+                  next != previous else { return }
+            let now = Date()
+            guard now.timeIntervalSince(lastPulse) >= 1.2 else { return }
+            lastPulse = now
+            packet = Packet(start: now, towardWatch: next[0] - previous[0] > next[1] - previous[1])
+        }
+        .onChange(of: connected && trafficEnabled && motionEnabled) { enabled in
+            packet = nil
+            previous = enabled ? counters : nil
+        }
+        .task(id: packet) {
+            guard packet != nil else { return }
+            do { try await Task.sleep(nanoseconds: 480_000_000) } catch { return }
+            packet = nil
+        }
+    }
+
+    private var counters: [Int64] { [metrics.bytesDown, metrics.bytesUp] }
+
+    private func movingMark(progress: CGFloat, color: Color, length: CGFloat) -> some View {
+        GeometryReader { proxy in
+            Capsule().fill(color).frame(width: length, height: 4)
+                .position(x: length / 2 + progress * max(0, proxy.size.width - length),
+                          y: proxy.size.height / 2)
+        }
+    }
+}
+
 private struct BridgePowerButtonStyle: ButtonStyle {
     let reduceMotion: Bool
     let activationCount: Int
@@ -788,7 +783,7 @@ private struct BridgePowerButtonStyle: ButtonStyle {
     @ViewBuilder
     func makeBody(configuration: Configuration) -> some View {
         let label = configuration.label
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
             .opacity(configuration.isPressed ? 0.76 : 1)
             .animation(pressAnimation(isPressed: configuration.isPressed), value: configuration.isPressed)

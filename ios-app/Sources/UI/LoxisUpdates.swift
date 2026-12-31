@@ -38,6 +38,7 @@ final class LoxisUpdates: ObservableObject {
 
 struct LoxisUpdateButton: View {
     let release: LoxisRelease
+    var compact = false
     @Environment(\.openURL) private var openURL
     @State private var showDownload = false
 
@@ -47,7 +48,17 @@ struct LoxisUpdateButton: View {
                 if !accepted { showDownload = true }
             }
         } label: {
-            Label(LoxisL10n.tr("update.install", release.tag), systemImage: "arrow.down.app")
+            if compact {
+                Text(LoxisL10n.tr("update.action"))
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .foregroundStyle(WorkspaceStyle.action)
+                    .background(WorkspaceStyle.action.opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            } else {
+                Label(LoxisL10n.tr("update.install", release.tag), systemImage: "arrow.down.app")
+            }
         }
         .alert(LoxisL10n.tr("update.unavailable"), isPresented: $showDownload) {
             Button(LoxisL10n.tr("update.download")) { openURL(release.ipa) }
@@ -55,6 +66,33 @@ struct LoxisUpdateButton: View {
         } message: {
             Text(LoxisL10n.tr("update.manual"))
         }
+    }
+}
+
+/// Keep the actionable verb short. Version and destination remain visible
+/// before the user chooses to leave Loxis for SideStore.
+struct LoxisUpdateCard: View {
+    let release: LoxisRelease
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        layout {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(LoxisL10n.tr("update.available")).font(.subheadline.weight(.semibold))
+                Text(verbatim: "SideStore · " + release.tag)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            LoxisUpdateButton(release: release, compact: true)
+                .buttonStyle(WorkspacePressStyle())
+                .accessibilityLabel(Text(LoxisL10n.tr("update.install", release.tag)))
+        }
+        .workspacePanel()
     }
 }
 

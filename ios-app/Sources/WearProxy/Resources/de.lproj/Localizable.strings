@@ -1779,3 +1779,16 @@
 "health.privacy.records_hidden" = "Gesundheitsdaten ausgeblendet";
 
 "health.trend.file" = "Importierte Datei";
+
+"health.energy.trend.empty" = "Für diese sieben Tage liegen keine vollständigen Bewertungen vor.";
+"update.available" = "Update verfügbar";
+"update.action" = "Aktualisieren";
+"watch.battery.on_battery" = "Im Akkubetrieb";
+
+"health.energy.overnight.observedCoverage" = "Abdeckung des Zeitraums: %1$lld%% · Vergleichbare Nächte: %2$lld";
+"health.energy.overnight.observedMethod" = "Geschätzt anhand der Schlafphasen und Herzfrequenz im aufgezeichneten Zeitraum. Das Schlafende ist unbestätigt. Dies ist kein vollständiger Energiewert.";
+
+"health.tile.basal_metabolism" = "Grundumsatz";
+"health.tile.recent_range" = "Bereich der letzten Messungen";
+
+"health.tile.one_reading" = "Ein aufgezeichneter Messwert";

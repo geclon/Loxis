@@ -1704,3 +1704,16 @@
 "health.privacy.records_hidden" = "Gezondheidsgegevens verborgen";
 
 "health.trend.file" = "Geïmporteerd bestand";
+
+"health.energy.trend.empty" = "Geen volledige scores voor deze zeven dagen.";
+"update.available" = "Update beschikbaar";
+"update.action" = "Werk bij";
+"watch.battery.on_battery" = "Op batterij";
+
+"health.energy.overnight.observedCoverage" = "Dekking van de periode: %1$lld%% · Vergelijkbare nachten: %2$lld";
+"health.energy.overnight.observedMethod" = "Schatting op basis van slaapfasen en hartslag in de vastgelegde periode. Het einde van de slaap is niet bevestigd. Dit is geen volledige energiescore.";
+
+"health.tile.basal_metabolism" = "Ruststofwisseling";
+"health.tile.recent_range" = "Bereik van recente metingen";
+
+"health.tile.one_reading" = "Eén vastgelegde meting";

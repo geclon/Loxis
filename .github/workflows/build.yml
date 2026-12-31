@@ -1,4 +1,4 @@
-name: Build Loxis Test52 iOS 46514
+name: Build Loxis Test53 iOS 46515
 
 on:
   workflow_dispatch:
@@ -7,8 +7,8 @@ permissions:
   contents: read
 
 env:
-  RELEASE_TAG: v1.0.0-beta.3-test.52
-  IOS_BUILD: '46514'
+  RELEASE_TAG: v1.0.0-beta.3-test.53
+  IOS_BUILD: '46515'
 
 jobs:
   ios:

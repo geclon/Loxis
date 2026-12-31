@@ -153,14 +153,14 @@ final class HealthInbox {
             // Temperature carries its full closed schema in the header and must
             // also prove that no payload was stored alongside those values.
             let row: HealthRecord
-            if let header, !["overnightTemperature", "sleepContextV1", "activityDayV1"].contains(header.kind) { row = header.record }
+            if let header, !["overnightTemperature", "sleepContextV1", "activityDayV1", "sleepState"].contains(header.kind) { row = header.record }
             else { row = try decoder.decode(HealthRecord.self, from: data) }
             // Unshipped experimental V2 records may have a different provenance
             // or shape. Quarantine them without hiding unrelated legacy records.
             do { try row.validate(headerOnly: headerOnly) } catch { if row.isSleepFeature && quarantineInvalidSleep { return nil }; throw error }
             guard row.id == id else { throw HealthWire.Error.invalid }
             if let header {
-                if row.isSleepFeature, let peer = header.localScorePeer,
+                if row.isSleepFeature || row.isNativeSleepBoundary, let peer = header.localScorePeer,
                    UUID(uuidString: peer)?.uuidString == peer {
                     scorePeerCache[id] = peer
                     if let grant = header.localObservationGrant, UUID(uuidString: grant)?.uuidString == grant {
@@ -227,7 +227,7 @@ final class HealthInbox {
     }
 
     func observationGrantIDs(rows: [HealthRecord], peer: String, grant: String) -> Set<String> {
-        Set(rows.lazy.filter { ($0.kind == "sleepEpoch" || $0.isSleepObservation) &&
+        Set(rows.lazy.filter { ($0.kind == "sleepEpoch" || $0.isSleepObservation || $0.isNativeSleepBoundary) &&
             self.scorePeerCache[$0.id] == peer && self.observationGrantCache[$0.id] == grant }.map(\.id))
     }
 
@@ -521,13 +521,13 @@ final class HealthInbox {
             encoded.reserveCapacity(toWrite.count)
             for (row, replacingBytes) in toWrite {
                 let data: Data
-                if row.isSleepFeature, let localScorePeer {
+                if row.isSleepFeature || (row.isNativeSleepBoundary && localObservationGrant != nil), let localScorePeer {
                     // Same staged-file fsync and atomic rename as the row.
                     // The local-only field never enters BLE, exports, or HealthRecord.
                     var object = try JSONSerialization.jsonObject(with: HealthWire.encode(row)) as? [String: Any] ?? [:]
                     guard object["id"] as? String == row.id else { throw HealthWire.Error.invalid }
                     object["localScorePeer"] = localScorePeer
-                    if row.kind == "sleepEpoch" || row.isSleepObservation, let localObservationGrant {
+                    if row.kind == "sleepEpoch" || row.isSleepObservation || row.isNativeSleepBoundary, let localObservationGrant {
                         object["localObservationGrant"] = localObservationGrant
                     }
                     data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
@@ -566,9 +566,9 @@ final class HealthInbox {
                              current.bytes + data.count - (replacingBytes ?? 0))
                 }
                 summaryCache?[row.id] = row.withoutPayload
-                if row.isSleepFeature, let localScorePeer {
+                if row.isSleepFeature || (row.isNativeSleepBoundary && localObservationGrant != nil), let localScorePeer {
                     scorePeerCache[row.id] = localScorePeer
-                    if row.kind == "sleepEpoch" || row.isSleepObservation, let localObservationGrant {
+                    if row.kind == "sleepEpoch" || row.isSleepObservation || row.isNativeSleepBoundary, let localObservationGrant {
                         observationGrantCache[row.id] = localObservationGrant
                     }
                 }
@@ -1811,6 +1811,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
     struct ProvenanceDiagnostics: Equatable, Sendable {
         let unreadableHeaderCount: Int
         let authorizedPeerPresent: Bool
+        var boundedObservationIDs: Set<String> = []
     }
 
     func discardDashboardHydrationCache() {
@@ -1877,7 +1878,8 @@ public final class HealthPhoneSync: @unchecked Sendable {
                 return (allowedRows, (stillAuthorized ? hydrated.records : allowedRows).filter { HealthLocalImportPolicy.isNative($0.source) },
                         version.content, stillAuthorized ? profile : nil, stillAuthorized ? scoreIDs : [],
                         stillAuthorized ? hydrated.hydration : [:], version, unreadableHeaders,
-                        .init(unreadableHeaderCount: unreadableHeaders, authorizedPeerPresent: stillAuthorized))
+                        .init(unreadableHeaderCount: unreadableHeaders, authorizedPeerPresent: stillAuthorized,
+                              boundedObservationIDs: stillAuthorized ? observationIDs : []))
             }
         }
     }
@@ -2129,6 +2131,9 @@ public final class HealthPhoneSync: @unchecked Sendable {
                     (row?.kind != "ppg" || self.rawExportEnabled) &&
                     (row?.isSleepFeature != true || (negotiatedSleep && self.sleepFeaturesEnabled &&
                         (row?.isNightTemperature == true || !negotiatedObservation || (observationGrant != nil && self.approvedObservationGrant == observationGrant)))) &&
+                    (row?.isNativeSleepBoundary != true || observationGrant == nil ||
+                        (negotiatedSleep && negotiatedObservation && self.sleepFeaturesEnabled &&
+                         self.approvedSleepPeer == peer.uuidString && self.approvedObservationGrant == observationGrant)) &&
                     (row?.isSleepObservation != true || negotiatedObservation) &&
                     (row?.isNightTemperature != true || negotiatedTemperature) &&
                     (row?.isEnergyContext != true || negotiatedEnergyContext)
@@ -2148,6 +2153,12 @@ public final class HealthPhoneSync: @unchecked Sendable {
             do {
                 if negotiatedSleep, negotiatedObservation, rows.contains(where: { $0.isSleepFeature && !$0.isNightTemperature }) {
                     observationGrant = try self.ensureObservationGrant(peer: peer, authorization: gen)
+                } else if negotiatedSleep, negotiatedObservation, rows.contains(where: { $0.isNativeSleepBoundary }),
+                          let existing = self.persistedObservationGrant(peer.uuidString),
+                          self.locked({ self.epoch == gen && self.sleepFeaturesEnabled &&
+                              self.approvedSleepPeer == peer.uuidString && self.approvedObservationGrant == existing }) {
+                    // Passive events alone never create or restore a sleep grant.
+                    observationGrant = existing
                 }
                 guard rows.allSatisfy({ current($0) }) else { completion(.unavailable); return }
                 // Historical rows are not peer-bound merely because an old UUID

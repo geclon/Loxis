@@ -1,0 +1,5 @@
+"ldrop.photo" = "Photo";
+"ldrop.video" = "Video";
+"ldrop.file" = "File";
+"ldrop.delivered" = "Delivered";
+"ldrop.failed" = "Couldn’t send";

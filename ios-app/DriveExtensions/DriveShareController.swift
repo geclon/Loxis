@@ -11,8 +11,16 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
     private let action = UIButton(type: .system)
     private let meter = UIProgressView(progressViewStyle: .default)
     private let meterLabel = UILabel()
-    private let feedback = UIStackView()
-    private let receipt = UIImageView(image: UIImage(systemName: "checkmark.circle.fill"))
+    private weak var receipt: UIImageView?
+    private var tableContentHeight: NSLayoutConstraint!
+    private var stagedMetadata: [Int: (name: String, bytes: Int64?)] = [:]
+    private lazy var languageBundle = DriveAppGroup.shareLanguageBundle
+    private func tr(_ key: String, _ args: CVarArg...) -> String {
+        let table = key.hasPrefix("ldrop.") ? "LDrop" : "Localizable"
+        let format = languageBundle.localizedString(forKey: key, value: nil, table: table)
+        guard !args.isEmpty else { return format }
+        return String(format: format, locale: displayLocale, arguments: args)
+    }
     private var route: Route = .bluetooth
     private var phase: Phase = .idle
     private var message = ""
@@ -34,7 +42,7 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
-        preferredContentSize = CGSize(width: 460, height: 530)
+        preferredContentSize = CGSize(width: 440, height: 360)
         bar.prefersLargeTitles = false
         nav.largeTitleDisplayMode = .never
         nav.title = "L Drop"
@@ -57,25 +65,28 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
         meterLabel.textAlignment = .center
         meterLabel.textColor = .secondaryLabel
         meter.isAccessibilityElement = false // The label speaks the item, phase and percentage.
-        receipt.tintColor = .systemGreen
-        receipt.contentMode = .scaleAspectFit
-        receipt.isAccessibilityElement = false
-        receipt.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 31, weight: .medium)
-        feedback.axis = .vertical
-        feedback.spacing = 6
-        [receipt, meterLabel, meter].forEach { feedback.addArrangedSubview($0) }
-        [bar, table, feedback, action].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0) }
+        table.separatorInsetReference = .fromCellEdges
+        table.sectionHeaderTopPadding = 0
+        table.cellLayoutMarginsFollowReadableWidth = true
+        table.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
+        table.accessibilityIdentifier = "ldrop.share.sheet"
+        action.accessibilityIdentifier = "ldrop.share.action"
+        [bar, table, action].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0) }
         let g = view.safeAreaLayoutGuide
+        tableContentHeight = table.heightAnchor.constraint(equalToConstant: 230)
+        tableContentHeight.priority = .defaultHigh
+        action.setContentCompressionResistancePriority(.required, for: .vertical)
         NSLayoutConstraint.activate([
+            tableContentHeight,
             bar.topAnchor.constraint(equalTo: g.topAnchor), bar.leadingAnchor.constraint(equalTo: g.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: g.trailingAnchor),
             table.topAnchor.constraint(equalTo: bar.bottomAnchor), table.leadingAnchor.constraint(equalTo: g.leadingAnchor),
-            table.trailingAnchor.constraint(equalTo: g.trailingAnchor), table.bottomAnchor.constraint(equalTo: feedback.topAnchor, constant: -4),
-            feedback.leadingAnchor.constraint(equalTo: action.leadingAnchor),
-            feedback.trailingAnchor.constraint(equalTo: action.trailingAnchor),
-            feedback.bottomAnchor.constraint(equalTo: action.topAnchor, constant: -8),
-            action.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 20), action.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -20),
-            action.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -12), action.heightAnchor.constraint(greaterThanOrEqualToConstant: 48)
+            table.trailingAnchor.constraint(equalTo: g.trailingAnchor),
+            action.topAnchor.constraint(equalTo: table.bottomAnchor, constant: 4),
+            action.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 20),
+            action.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -20),
+            action.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
+            action.bottomAnchor.constraint(lessThanOrEqualTo: g.bottomAnchor, constant: -12)
         ])
         attachments = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
         if let target = try? DriveBluetoothOutbox.target(),
@@ -86,6 +97,19 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
         loadDestination()
     }
 
+    // The system owns presentation; request the measured height, but if a host keeps a
+    // full-height sheet the action still follows its content rather than the screen bottom.
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard table.contentSize.height > 0 else { return }
+        let bodyHeight = ceil(table.contentSize.height + table.contentInset.bottom)
+        if abs(tableContentHeight.constant - bodyHeight) > 1 { tableContentHeight.constant = bodyHeight }
+        let height = min(660, ceil(bar.bounds.height + bodyHeight + max(48, action.bounds.height)
+                                   + 16 + view.safeAreaInsets.top + view.safeAreaInsets.bottom))
+        guard abs(preferredContentSize.height - height) > 1 else { return }
+        preferredContentSize = CGSize(width: 440, height: height)
+    }
+
     private var terminal: Bool { phase == .queued || phase == .delivered }
     private var validCount: Bool { (1...10).contains(attachments.count) }
     private var locked: Bool { phase == .working || phase == .queued || phase == .delivered || completed > 0 || staged != nil }
@@ -93,21 +117,19 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
     private func render() {
         nav.leftBarButtonItem = route == .wifi && !history.isEmpty && !locked
             ? UIBarButtonItem(image: UIImage(systemName: "chevron.backward"), style: .plain, target: self, action: #selector(up)) : nil
-        nav.leftBarButtonItem?.accessibilityLabel = LoxisL10n.tr("drive.parent")
+        nav.leftBarButtonItem?.accessibilityLabel = tr("drive.parent")
         nav.rightBarButtonItem = terminal ? nil :
             UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(close))
-        receipt.isHidden = phase != .delivered
         if phase != .working { meter.isHidden = true }
         meterLabel.isHidden = phase != .working
-        feedback.isHidden = phase != .working && phase != .delivered
         let caption: String
         let icon: String
-        if terminal { caption = LoxisL10n.tr("common.done"); icon = phase == .delivered ? "checkmark" : "tray.full" }
-        else if phase == .working { caption = LoxisL10n.tr(route == .bluetooth || queuedWiFiFallback ? "share.ui.prepare" : "share.ui.send"); icon = "hourglass" }
-        else if phase == .loading { caption = LoxisL10n.tr("share.ui.browse"); icon = "hourglass" }
-        else if phase == .failed { caption = LoxisL10n.tr(completed > 0 ? "share.ui.remaining" : "common.retry"); icon = "arrow.clockwise" }
-        else if queuedWiFiFallback || route == .bluetooth { caption = LoxisL10n.tr(queuedWiFiFallback ? "share.ui.queue_wifi" : "share.ui.queue_bt"); icon = "tray.and.arrow.down.fill" }
-        else { caption = LoxisL10n.tr(history.isEmpty ? "share.ui.root" : "share.ui.here"); icon = "arrow.up.circle.fill" }
+        if terminal { caption = tr("common.done"); icon = phase == .delivered ? "checkmark" : "tray.full" }
+        else if phase == .working { caption = tr(route == .bluetooth || queuedWiFiFallback ? "share.ui.prepare" : "share.ui.send"); icon = "hourglass" }
+        else if phase == .loading { caption = tr("share.ui.browse"); icon = "hourglass" }
+        else if phase == .failed { caption = tr(completed > 0 ? "share.ui.remaining" : "common.retry"); icon = "arrow.clockwise" }
+        else if queuedWiFiFallback || route == .bluetooth { caption = tr(queuedWiFiFallback ? "share.ui.queue_wifi" : "share.ui.queue_bt"); icon = "tray.and.arrow.down.fill" }
+        else { caption = tr(history.isEmpty ? "share.ui.root" : "share.ui.here"); icon = "arrow.up.circle.fill" }
         var c = UIButton.Configuration.filled()
         c.title = caption
         c.titleLineBreakMode = .byWordWrapping
@@ -115,35 +137,50 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
         c.image = UIImage(systemName: icon)
         c.showsActivityIndicator = phase == .working || phase == .loading
         c.imagePadding = 8
-        c.cornerStyle = .capsule
+        c.baseBackgroundColor = terminal ? .secondarySystemFill : .systemBlue
+        c.baseForegroundColor = terminal ? .label : .white
+        c.cornerStyle = .large
         c.buttonSize = .large
         action.configuration = c
         action.isEnabled = !closed && validCount && phase != .working && phase != .loading
             && (terminal || queuedWiFiFallback || browseFailed || (route == .bluetooth ? paired != nil : deviceID != nil))
         table.reloadData()
-        if phase == .failed || terminal {
-            table.scrollToRow(at: IndexPath(row: 0, section: terminal ? 1 : 2), at: .none, animated: false)
-        }
+        if terminal { table.setContentOffset(.zero, animated: false) }
+        view.setNeedsLayout()
     }
 
     private func failureMessage(_ error: Error, queuing: Bool) -> String {
         if let failure = error as? DriveBluetoothOutbox.Failure {
             switch failure {
-            case .notConfigured: return LoxisL10n.tr("share.ui.connect")
-            case .invalidSelection: return LoxisL10n.tr("share.ui.selection")
-            case .full: return LoxisL10n.tr("share.ui.full")
-            case .busy: return LoxisL10n.tr("share.ui.busy")
-            case .changed: return LoxisL10n.tr("share.status.connection_changed")
+            case .notConfigured: return tr("share.ui.connect")
+            case .invalidSelection: return tr("share.ui.selection")
+            case .full: return tr("share.ui.full")
+            case .busy: return tr("share.ui.busy")
+            case .changed: return tr("share.status.connection_changed")
             }
         }
-        if let failure = error as? WatchFSError, case .invalidLocalFile = failure {
-            return LoxisL10n.tr("share.ui.read")
+        if let failure = error as? WatchFSError {
+            switch failure {
+            case .invalidLocalFile: return tr("share.ui.read")
+            case .invalidEndpoint: return tr("watchfs.error.invalid_endpoint")
+            case .invalidResponse: return tr("watchfs.error.invalid_response")
+            case .incompatibleProtocol: return tr("watchfs.error.incompatible_protocol")
+            case .invalidPIN: return tr("watchfs.error.invalid_pin")
+            case .pairingRejected(let attempts):
+                if let attempts { return tr("watchfs.error.pairing_rejected_attempts", attempts) }
+                return tr("watchfs.error.pairing_rejected")
+            case .unauthorized: return tr("watchfs.error.unauthorized")
+            case .transferInProgress: return tr("watchfs.error.transfer_in_progress")
+            case .http(let status): return tr("watchfs.error.http_status", status)
+            case .chunkChecksumMismatch: return tr("watchfs.error.chunk_checksum_mismatch")
+            case .fileChecksumMismatch: return tr("watchfs.error.file_checksum_mismatch")
+            }
         }
         if let failure = error as? CocoaError,
            [CocoaError.Code.fileReadNoSuchFile, .fileReadNoPermission, .fileReadUnknown].contains(failure.code) {
-            return LoxisL10n.tr("share.ui.read")
+            return tr("share.ui.read")
         }
-        return queuing ? LoxisL10n.tr("share.ui.queue_failed", error.localizedDescription)
+        return queuing ? tr("share.ui.queue_failed", error.localizedDescription)
             : error.localizedDescription
     }
 
@@ -155,12 +192,10 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
         meterLabel.text = next == .working ? text : nil
         render()
         if next == .delivered {
-            receipt.transform = .identity
-            if !UIAccessibility.isReduceMotionEnabled {
-                receipt.transform = CGAffineTransform(scaleX: 0.76, y: 0.76)
-                UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 0.76,
-                               initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction],
-                               animations: { self.receipt.transform = .identity }, completion: nil)
+            table.layoutIfNeeded()
+            if let receipt, !UIAccessibility.isReduceMotionEnabled {
+                receipt.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
+                UIView.animate(withDuration: 0.24, animations: { receipt.transform = .identity })
             }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
@@ -172,35 +207,19 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
     /// Progress is the watch's acknowledged offset for this file, not bytes read locally.
     private func updateMeter(_ update: WatchFSTransferUpdate, item: Int) {
         guard !closed, phase == .working, route == .wifi else { return }
-        let prefix = LoxisL10n.tr("share.ui.progress", item, attachments.count)
+        meterLabel.isHidden = false
+        let prefix = tr("share.ui.progress", item, attachments.count)
         guard update.totalSize != 0 else {
             meter.isHidden = true
-            meterLabel.text = prefix + " · " + LoxisL10n.tr("share.banner.confirming")
+            meterLabel.text = prefix + " · " + tr("share.banner.confirming")
             return
         }
         let fraction = min(1.0, Double(update.bytesTransferred) / Double(update.totalSize))
         meter.isHidden = false
         meter.setProgress(Float(fraction), animated: !UIAccessibility.isReduceMotionEnabled)
         meterLabel.text = fraction == 1 && !update.isVerified
-            ? prefix + " · " + LoxisL10n.tr("share.banner.confirming") : "\(prefix) · \(Int(fraction * 100))%"
+            ? prefix + " · " + tr("share.banner.confirming") : "\(prefix) · \(Int(fraction * 100))%"
     }
-
-    private static let bluetoothIcon: UIImage = {
-        let format = UIGraphicsImageRendererFormat.preferred()
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24), format: format).image { context in
-            let p = UIBezierPath()
-            p.move(to: CGPoint(x: 6.5, y: 6.7))
-            p.addLine(to: CGPoint(x: 17.8, y: 17.3))
-            p.addLine(to: CGPoint(x: 11.5, y: 22))
-            p.addLine(to: CGPoint(x: 11.5, y: 2))
-            p.addLine(to: CGPoint(x: 17.8, y: 6.7))
-            p.addLine(to: CGPoint(x: 6.5, y: 17.3))
-            p.lineWidth = 2.1; p.lineCapStyle = .round; p.lineJoinStyle = .round
-            context.cgContext.setStrokeColor(UIColor.black.cgColor)
-            p.stroke()
-        }
-        return image.withRenderingMode(.alwaysTemplate)
-    }()
 
     @objc private func close() {
         guard !closed else { return }
@@ -223,27 +242,29 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
         guard pairedTarget.deviceID == session.deviceID else { throw WatchFSError.unauthorized }
         if let deviceID, deviceID != session.deviceID { throw WatchFSError.unauthorized }
         deviceID = session.deviceID
+        paired = pairedTarget
         return try await session.client()
     }
 
     private func loadDestination() {
         work?.cancel()
         folders = []
+        paired = nil
         queuedWiFiFallback = false
         browseFailed = false
-        guard validCount else { notice(LoxisL10n.tr("share.ui.selection"), .failed); return }
+        guard validCount else { notice(tr("share.ui.selection"), .failed); return }
         if route == .bluetooth {
             do {
                 paired = try DriveBluetoothOutbox.target()
-                notice(LoxisL10n.tr("share.ui.bt_hint"), .idle)
+                notice(tr("share.ui.bt_hint"), .idle)
             } catch {
                 paired = nil
                 browseFailed = true
-                notice(LoxisL10n.tr("share.ui.connect"), .failed)
+                notice(tr("share.ui.connect"), .failed)
             }
             return
         }
-        notice(LoxisL10n.tr("share.ui.browse"), .loading)
+        notice(tr("share.ui.browse"), .loading)
         work = Task {
             do {
                 let client = try await connection()
@@ -253,14 +274,14 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
                     list = listing.items.filter(\.isDirectory).map { ($0.name, $0.path) }
                 } else {
                     let info = try await client.fetchInfo()
-                    list = [("LoxisDrop", "@loxisdrop")] + (info.hasAllFilesAccess ? [(LoxisL10n.tr("ldrive.storage"), "")] : [])
+                    list = [("LoxisDrop", "@loxisdrop")] + (info.hasAllFilesAccess ? [(tr("ldrive.storage"), "")] : [])
                 }
                 try Task.checkCancellation()
                 guard !closed else { return }
                 preferredDirectRoute = false
                 folders = list
                 let hint = history.isEmpty ? "share.ui.destination_hint" : (list.isEmpty ? "share.ui.here" : "share.ui.folder")
-                notice(LoxisL10n.tr(hint), .idle)
+                notice(tr(hint), .idle)
             } catch {
                 guard !Task.isCancelled, !closed else { return }
                 if preferredDirectRoute && history.isEmpty && !locked {
@@ -277,89 +298,182 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
                    deviceID == nil || deviceID == target.deviceID {
                     paired = target
                     queuedWiFiFallback = true
-                    notice(LoxisL10n.tr("share.ui.fallback", target.name), .idle)
+                    notice(tr("share.ui.fallback", target.name), .idle)
                 } else {
                     browseFailed = true
-                    notice(LoxisL10n.tr("share.ui.browse_failed"), .failed)
+                    notice(tr("share.ui.browse_failed"), .failed)
                 }
             }
         }
     }
 
-    // Once queued or delivered, replace the transport choices with a single, readable receipt.
-    private func sectionRole(_ section: Int) -> Int { terminal && section == 1 ? 2 : section }
-    func numberOfSections(in tableView: UITableView) -> Int { terminal ? 2 : 3 }
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        switch sectionRole(section) { case 0: return 1; case 1: return 2; default: return terminal ? 1 : 1 + folders.count }
+    private enum Section { case file, transport, destination }
+    private var sections: [Section] {
+        terminal || phase == .working ? [.file, .destination] : [.file, .transport, .destination]
     }
 
-    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        switch sectionRole(section) {
-        case 0: return nil
-        case 1: return LoxisL10n.tr("share.ui.route")
-        default: return terminal ? nil : LoxisL10n.tr("share.ui.destination")
+    func numberOfSections(in tableView: UITableView) -> Int { sections.count }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        sections[section] == .destination && !terminal && phase == .idle ? 1 + folders.count : 1
+    }
+
+    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+        section == 0 ? 10 : 2
+    }
+
+    func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat { 8 }
+
+    private func label(_ text: String, style: UIFont.TextStyle, color: UIColor = .label) -> UILabel {
+        let v = UILabel()
+        v.text = text; v.font = .preferredFont(forTextStyle: style)
+        v.adjustsFontForContentSizeCategory = true; v.numberOfLines = 0; v.textColor = color
+        return v
+    }
+
+    private func place(_ child: UIView, in cell: UITableViewCell, inset: CGFloat = 14) {
+        child.translatesAutoresizingMaskIntoConstraints = false
+        let container = cell.contentView
+        container.addSubview(child)
+        NSLayoutConstraint.activate([
+            child.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: inset),
+            child.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -inset),
+            child.topAnchor.constraint(equalTo: container.topAnchor, constant: inset),
+            child.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -inset)
+        ])
+    }
+
+    private func stack(_ rows: [UIView], spacing: CGFloat = 6) -> UIStackView {
+        let box = UIStackView(arrangedSubviews: rows)
+        box.axis = .vertical; box.spacing = spacing
+        return box
+    }
+
+    private func summary(symbol: String, title: String, detail: String?, tint: UIColor,
+                         symbolView provided: UIImageView? = nil) -> UIView {
+        let symbolView = provided ?? UIImageView()
+        let badge = UIView()
+        badge.backgroundColor = tint.withAlphaComponent(0.12)
+        badge.layer.cornerRadius = 12; badge.layer.cornerCurve = .continuous
+        symbolView.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))
+        symbolView.tintColor = tint; symbolView.contentMode = .scaleAspectFit
+        symbolView.isAccessibilityElement = false
+        symbolView.translatesAutoresizingMaskIntoConstraints = false
+        badge.addSubview(symbolView)
+        NSLayoutConstraint.activate([
+            badge.widthAnchor.constraint(equalToConstant: 44), badge.heightAnchor.constraint(equalToConstant: 44),
+            symbolView.centerXAnchor.constraint(equalTo: badge.centerXAnchor), symbolView.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+            symbolView.widthAnchor.constraint(equalToConstant: 25), symbolView.heightAnchor.constraint(equalToConstant: 25)
+        ])
+        let titleLabel = label(title, style: .headline)
+        let parts = stack([titleLabel], spacing: 3)
+        if let detail, !detail.isEmpty { parts.addArrangedSubview(label(detail, style: .subheadline, color: .secondaryLabel)) }
+        let row = UIStackView(arrangedSubviews: [badge, parts])
+        row.alignment = .center; row.spacing = 12
+        row.isAccessibilityElement = true
+        row.accessibilityLabel = [title, detail].compactMap { $0 }.joined(separator: ", ")
+        return row
+    }
+
+    private func fileSummary() -> UIView {
+        let type = attachments.first?.registeredTypeIdentifiers.compactMap { UTType($0) }.first {
+            !$0.conforms(to: .url) && $0.conforms(to: .data)
         }
+        let key: String, icon: String
+        if type?.conforms(to: .image) == true { key = "ldrop.photo"; icon = "photo" }
+        else if type?.conforms(to: .movie) == true { key = "ldrop.video"; icon = "film" }
+        else { key = "ldrop.file"; icon = "doc" }
+        func name(_ i: Int) -> String? {
+            let raw = stagedMetadata[i]?.name ?? attachments[i].suggestedName
+            guard let last = raw.map({ ($0 as NSString).lastPathComponent }),
+                  !last.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return last
+        }
+        if attachments.count == 1 {
+            let filename = name(0)
+            var details: [String] = filename == nil ? [] : [tr(key)]
+            if let bytes = stagedMetadata[0]?.bytes {
+                let format = ByteCountFormatStyle(style: .file, locale: displayLocale)
+                details.append(format.format(bytes))
+            }
+            return summary(symbol: icon, title: filename ?? tr(key), detail: details.joined(separator: " · "), tint: .systemBlue)
+        }
+        let names = attachments.indices.prefix(2).compactMap(name)
+        return summary(symbol: "doc.on.doc", title: tr("share.ui.items", attachments.count),
+                       detail: names.joined(separator: ", "), tint: .systemBlue)
+    }
+
+    private var displayLocale: Locale {
+        Locale(identifier: languageBundle.bundleURL.pathExtension == "lproj"
+               ? languageBundle.bundleURL.deletingPathExtension().lastPathComponent : Locale.current.identifier)
+    }
+
+    private func rememberStaged(_ url: URL, name: String, index: Int) {
+        // Only inspect the already-materialized, authorized regular file, never probe
+        // a provider's URL or load a representation just to render its preview.
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+        stagedMetadata[index] = (name, size.map { Int64($0) })
+        if !closed { table.reloadRows(at: [IndexPath(row: 0, section: 0)], with: .none) }
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        var content = UIListContentConfiguration.subtitleCell()
-        let title: String
-        var detail: String?
-        let icon: String
-        var customImage: UIImage?
-        cell.selectionStyle = .none
-        switch sectionRole(indexPath.section) {
-        case 0:
-            title = (attachments.count == 1 ? attachments.first?.suggestedName : nil)
-                ?? LoxisL10n.tr("share.ui.items", attachments.count)
-            if attachments.count > 1 { detail = attachments.prefix(2).compactMap(\.suggestedName).joined(separator: ", ") }
-            icon = attachments.first?.hasItemConformingToTypeIdentifier(UTType.image.identifier) == true ? "photo" : "doc"
-        case 1:
-            let bt = indexPath.row == 0
-            title = bt ? "Bluetooth" : "Wi-Fi"
-            detail = LoxisL10n.tr(bt ? "share.ui.bt" : "share.ui.wifi")
-            icon = "wifi"
-            if bt { customImage = Self.bluetoothIcon }
-            if bt == (route == .bluetooth) { cell.accessoryType = .checkmark; cell.accessibilityTraits.insert(.selected) }
-            if !locked { cell.selectionStyle = .default; cell.accessibilityTraits.insert(.button) }
-        default:
-            if indexPath.row == 0 {
-                switch phase {
-                case .delivered: title = "L Drop"
-                case .queued: title = LoxisL10n.tr("share.ui.wait")
-                default:
-                    title = route == .bluetooth ? (paired?.name ?? "Bluetooth")
-                        : (history.last?.name ?? LoxisL10n.tr("share.ui.folders"))
-                }
-                detail = message
-                icon = phase == .failed ? "exclamationmark.circle" : phase == .queued ? "tray.full" : phase == .delivered ? "checkmark.circle" : "folder"
-            } else {
-                title = folders[indexPath.row - 1].name
-                icon = "folder"
-                cell.accessoryType = .disclosureIndicator
-                if !locked { cell.selectionStyle = .default; cell.accessibilityTraits.insert(.button) }
-            }
+        if sections[indexPath.section] == .destination && indexPath.row > 0 {
+            let cell = tableView.dequeueReusableCell(withIdentifier: "folder") ?? UITableViewCell(style: .default, reuseIdentifier: "folder")
+            var cfg = UIListContentConfiguration.cell()
+            cfg.text = folders[indexPath.row - 1].name; cfg.textProperties.numberOfLines = 0
+            cfg.image = UIImage(systemName: "folder"); cfg.imageProperties.tintColor = .systemBlue
+            cell.contentConfiguration = cfg; cell.accessoryType = .disclosureIndicator; cell.accessibilityTraits.insert(.button)
+            return cell
         }
-        content.text = title; content.secondaryText = detail; content.image = customImage ?? UIImage(systemName: icon)
-        content.textProperties.numberOfLines = 0; content.secondaryTextProperties.numberOfLines = 0
-        content.textProperties.adjustsFontForContentSizeCategory = true
-        content.secondaryTextProperties.adjustsFontForContentSizeCategory = true
-        content.imageProperties.tintColor = phase == .failed && indexPath.section == 2 && indexPath.row == 0 ? .systemRed : .systemBlue
-        cell.contentConfiguration = content
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        switch sections[indexPath.section] {
+        case .file:
+            place(fileSummary(), in: cell)
+        case .transport:
+            let picker = UISegmentedControl(items: ["Bluetooth", "Wi-Fi"])
+            picker.selectedSegmentIndex = route == .bluetooth ? 0 : 1
+            picker.accessibilityLabel = tr("share.ui.route"); picker.isEnabled = !locked
+            picker.addTarget(self, action: #selector(changeRoute(_:)), for: .valueChanged)
+            picker.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            let hint = label(tr(route == .bluetooth ? "share.ui.bt" : "share.ui.wifi"), style: .footnote, color: .secondaryLabel)
+            place(stack([label(tr("share.ui.route"), style: .headline), picker, hint], spacing: 8), in: cell)
+        case .destination:
+            let title: String, symbol: String, tint: UIColor
+            switch phase {
+            case .queued: title = tr("share.ui.wait"); symbol = "tray.full"; tint = .systemBlue
+            case .delivered: title = tr("ldrop.delivered"); symbol = "checkmark"; tint = .systemGreen
+            case .working: title = tr(route == .bluetooth || queuedWiFiFallback ? "share.ui.prepare" : "share.ui.send"); symbol = "arrow.up.doc"; tint = .systemBlue
+            case .failed: title = tr("ldrop.failed"); symbol = "exclamationmark.triangle"; tint = .systemOrange
+            default:
+                title = history.last?.name ?? paired?.name ?? tr("share.ui.destination")
+                symbol = history.isEmpty ? "clock" : "folder"; tint = .systemBlue
+            }
+            let detail = phase == .working ? nil : message
+            let icon = UIImageView()
+            if phase == .delivered { receipt = icon }
+            let heading = summary(symbol: symbol, title: title, detail: detail, tint: tint, symbolView: icon)
+            if phase == .working {
+                meterLabel.textAlignment = .natural
+                meterLabel.isHidden = meterLabel.text == title
+                place(stack([heading, meterLabel, meter], spacing: 8), in: cell)
+            } else { place(heading, in: cell) }
+        }
         return cell
+    }
+
+    @objc private func changeRoute(_ sender: UISegmentedControl) {
+        guard !locked else { return }
+        let selected: Route = sender.selectedSegmentIndex == 0 ? .bluetooth : .wifi
+        guard route != selected else { return }
+        preferredDirectRoute = false; route = selected; history = []; deviceID = nil; loadDestination()
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard !locked else { return }
-        if indexPath.section == 1 {
-            let selected: Route = indexPath.row == 0 ? .bluetooth : .wifi
-            guard route != selected else { return }
-            preferredDirectRoute = false; route = selected; history = []; deviceID = nil; loadDestination()
-        } else if indexPath.section == 2 && indexPath.row > 0 && route == .wifi {
-            history.append(folders[indexPath.row - 1]); loadDestination()
-        }
+        guard !locked, phase == .idle, sections[indexPath.section] == .destination,
+              indexPath.row > 0, route == .wifi, folders.indices.contains(indexPath.row - 1) else { return }
+        history.append(folders[indexPath.row - 1]); loadDestination()
     }
 
     @objc private func performAction() {
@@ -385,26 +499,28 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
         guard let target = paired, validCount, phase != .working else { return }
         let transport: DriveBluetoothOutbox.Transport = route == .bluetooth ? .bluetooth : .wifi
         let label = transport == .bluetooth ? "Bluetooth" : "Wi-Fi"
-        notice(LoxisL10n.tr("share.ui.prepare"), .working)
+        notice(tr("share.ui.prepare"), .working)
         work = Task {
             var local: [(url: URL, name: String)] = []
             defer { for f in local { try? FileManager.default.removeItem(at: f.url.deletingLastPathComponent()) } }
             do {
-                for provider in attachments {
+                for (index, provider) in attachments.enumerated() {
                     try Task.checkCancellation()
                     let url = try await Self.stage(provider)
-                    local.append((url, Self.fileName(provider, url)))
+                    let name = Self.fileName(provider, url)
+                    local.append((url, name))
+                    rememberStaged(url, name: name, index: index)
                 }
                 try Task.checkCancellation()
                 let ticket = try await DriveBluetoothOutbox.enqueue(files: local, target: target, transport: transport)
                 for f in local { try? FileManager.default.removeItem(at: f.url.deletingLastPathComponent()) }; local.removeAll()
                 guard !closed else { return }
-                notice(LoxisL10n.tr("share.ui.queued", target.name, label), .queued)
+                notice(tr("share.ui.queued", target.name, label), .queued)
                 for _ in 0..<45 {
                     try await Task.sleep(nanoseconds: 1_000_000_000)
                     guard !closed, !Task.isCancelled else { return }
                     if DriveBluetoothOutbox.verified(ticket) {
-                        notice(LoxisL10n.tr("share.ui.verified"), .delivered)
+                        notice(tr("share.ui.verified"), .delivered)
                         return
                     }
                 }
@@ -418,18 +534,20 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
     private func uploadWiFi() {
         guard route == .wifi, !queuedWiFiFallback, !browseFailed, deviceID != nil, phase != .working else { return }
         let path = history.last?.path ?? "@loxisdrop"
-        notice(LoxisL10n.tr("share.ui.send"), .working)
+        notice(tr("share.ui.send"), .working)
         work = Task {
             do {
                 while completed < attachments.count {
                     try Task.checkCancellation()
                     let client = try await connection()
                     try Task.checkCancellation()
-                    notice(LoxisL10n.tr("share.ui.progress", completed + 1, attachments.count), .working)
+                    notice(tr("share.ui.progress", completed + 1, attachments.count), .working)
                     if staged == nil {
                         let provider = attachments[completed]
                         let url = try await Self.stage(provider)
-                        staged = (url, Self.fileName(provider, url), UUID().uuidString.lowercased())
+                        let name = Self.fileName(provider, url)
+                        staged = (url, name, UUID().uuidString.lowercased())
+                        rememberStaged(url, name: name, index: completed)
                     }
                     guard let staged else { throw WatchFSError.invalidLocalFile }
                     try Task.checkCancellation()
@@ -443,11 +561,11 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
                 }
                 try Task.checkCancellation()
                 guard !closed else { return }
-                notice(LoxisL10n.tr("share.ui.verified"), .delivered)
+                notice(tr("share.ui.verified"), .delivered)
             } catch {
                 if Task.isCancelled || closed { cleanStagedFile(); return }
                 let reason = failureMessage(error, queuing: false)
-                notice(completed == 0 ? reason : LoxisL10n.tr("share.ui.partial", completed, attachments.count, reason), .failed)
+                notice(completed == 0 ? reason : tr("share.ui.partial", completed, attachments.count, reason), .failed)
             }
         }
     }

@@ -47,7 +47,6 @@ struct EnergyTrendView: View {
     let select: (EnergyTrendSlot) -> Void
 
     @State private var preview: Int?
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private struct ScoredSlot: Identifiable {
         let slot: EnergyTrendSlot
@@ -71,28 +70,15 @@ struct EnergyTrendView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(LoxisL10n.tr(plotted.isEmpty ? "health.trend.day" : "health.energy.trend"))
+            Text(LoxisL10n.tr("health.energy.trend"))
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            if !plotted.isEmpty {
-                chart
-            } else {
-                // A selected day is not a score: do not draw a full-height bar at 100 on an empty plot.
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(slots) { slot in
-                            Button { select(slot) } label: {
-                                Text(slot.formatted(.dateTime.day()))
-                                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .background(slot.index == selection ? Color.blue.opacity(0.13) : .clear, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(slot.formatted(.dateTime.weekday(.wide).month(.wide).day()))
-                            .accessibilityAddTraits(slot.index == selection ? .isSelected : [])
-                        }
-                    }
-                }
+            chart
+            if plotted.isEmpty {
+                Text(LoxisL10n.tr("health.energy.trend.empty"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .healthCard()
@@ -126,6 +112,11 @@ struct EnergyTrendView: View {
                             .font(.caption2.monospacedDigit())
                             .fontWeight(slot.index == highlighted ? .bold : .regular)
                             .foregroundStyle(slot.index == highlighted ? Color.primary : Color.secondary)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            // Selection is a date, never a full-height data bar.
+                            .background(slot.index == highlighted ? Color.accentColor.opacity(0.16) : .clear,
+                                        in: Capsule())
                     }
                 }
             }
@@ -134,18 +125,6 @@ struct EnergyTrendView: View {
             AxisMarks(position: .trailing, values: [0, 50, 100]) {
                 AxisGridLine().foregroundStyle(Color.secondary.opacity(0.16))
                 AxisValueLabel()
-            }
-        }
-        .chartBackground { proxy in
-            GeometryReader { geometry in
-                let plot = geometry[proxy.plotAreaFrame]
-                if let x = proxy.position(forX: Double(highlighted)) {
-                    Capsule()
-                        .fill(reduceTransparency
-                              ? Color(uiColor: .systemGray4) : Color.blue.opacity(0.18))
-                        .frame(width: max(1, min(30, plot.width / 8)), height: plot.height)
-                        .position(x: plot.minX + x, y: plot.midY)
-                }
             }
         }
         .chartOverlay { proxy in

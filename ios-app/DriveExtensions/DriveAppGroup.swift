@@ -3,6 +3,30 @@ import Foundation
 /// All three processes use the document group of the installed File Provider.
 /// SideStore updates that plist value when creating the device's provisioning profiles.
 enum DriveAppGroup {
+    // The share extension is launched by another app. Follow the language chosen for
+    // the containing Loxis app without reading or writing the host's preferences.
+    private static let displayLanguageKey = "Loxis.share.language.v1"
+    private static let supportedLanguages = ["en", "uk", "de", "es", "fr", "pl", "nl"]
+
+    #if DRIVE_HOST
+    static func rememberHostLanguage() {
+        guard let id = accessibleIdentifier, let defaults = UserDefaults(suiteName: id),
+              let language = Bundle.main.preferredLocalizations.first,
+              supportedLanguages.contains(language),
+              defaults.string(forKey: displayLanguageKey) != language else { return }
+        defaults.set(language, forKey: displayLanguageKey)
+    }
+    #endif
+
+    static var shareLanguageBundle: Bundle {
+        guard let id = accessibleIdentifier,
+              let language = UserDefaults(suiteName: id)?.string(forKey: displayLanguageKey),
+              supportedLanguages.contains(language),
+              let url = Bundle.main.url(forResource: language, withExtension: "lproj"),
+              let localized = Bundle(url: url) else { return .main }
+        return localized
+    }
+
     static var accessibleIdentifier: String? {
         let bundle = Bundle.main
         let extensionInfo = bundle.object(forInfoDictionaryKey: "NSExtension") as? [String: Any]

@@ -290,7 +290,7 @@ final class HealthSnapshotHost: ObservableObject {
             var cache = HealthV2NightCache()
             let dashboard = HealthAnalytics.dashboard(records: raw.analyticsRecords, now: now, calendar: calendar,
                 allowMarkerlessRecovery: recovery, profile: raw.profile, scoreEligibleIDs: raw.scoreEligibleIDs,
-                hydration: raw.hydration, unreadableHeaderCount: raw.unreadableHeaderCount,
+                boundedObservationIDs: raw.provenance.boundedObservationIDs, hydration: raw.hydration, unreadableHeaderCount: raw.unreadableHeaderCount,
                 trendMonth: period == .month, trendWeekTemperature: period == .week,
                 v2Inference: .init(run: { validation in
                     guard !Task.isCancelled,
@@ -367,7 +367,7 @@ final class HealthSnapshotHost: ObservableObject {
             let result = HealthAnalytics.dashboard(records: snapshot.analyticsRecords, now: now, calendar: calendar,
                                                    allowMarkerlessRecovery: recovery, profile: snapshot.profile,
                                                    scoreEligibleIDs: snapshot.scoreEligibleIDs,
-                                                   hydration: snapshot.hydration,
+                                                   boundedObservationIDs: snapshot.provenance.boundedObservationIDs, hydration: snapshot.hydration,
                                                    unreadableHeaderCount: snapshot.provenance.unreadableHeaderCount,
                                                    v2Inference: .init(run: { validation in
                 guard !Task.isCancelled else { return .init(stages: [], diagnostics: []) }

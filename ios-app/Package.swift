@@ -21,7 +21,7 @@ let package = Package(
         ),
         .target(name: "HealthWidgetSnapshotCore", path: "Shared",
                 exclude: ["WatchAssets.xcassets", "WatchBatteryActivityAttributes.swift"],
-                sources: ["HealthWidgetSnapshot.swift"]),
+                sources: ["HealthWidgetSnapshot.swift", "WatchChargePresentation.swift"]),
         .testTarget(
             name: "LoxisCoreTests",
             dependencies: ["WearProxy", "HealthWidgetSnapshotCore"],

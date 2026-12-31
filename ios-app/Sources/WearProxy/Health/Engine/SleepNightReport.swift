@@ -232,7 +232,7 @@ enum SleepHeartRateDisplay {
         let sorted = values.sorted(), mid = sorted.count / 2
         return sorted.count.isMultiple(of: 2) ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
     }
-    private static func ibiRate(_ full: HealthRecord) -> Double? {
+    static func ibiRate(_ full: HealthRecord) -> Double? {
         guard (try? full.validate()) != nil, let payload = full.payloadBase64,
               let data = Data(base64Encoded: payload), data.count >= 24, data.count % 4 == 0 else { return nil }
         let bytes = [UInt8](data)

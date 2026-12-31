@@ -1779,3 +1779,16 @@
 "health.privacy.records_hidden" = "Дані про здоров’я приховано";
 
 "health.trend.file" = "Імпортований файл";
+
+"health.energy.trend.empty" = "За ці сім днів повних оцінок немає.";
+"update.available" = "Доступне оновлення";
+"update.action" = "Оновити";
+"watch.battery.on_battery" = "Від батареї";
+
+"health.energy.overnight.observedCoverage" = "Покриття записаного проміжку: %1$lld%% · Ночей для порівняння: %2$lld";
+"health.energy.overnight.observedMethod" = "Орієнтир за фазами сну й ЧСС у записаному проміжку. Завершення сну не підтверджено. Це не повна оцінка енергії.";
+
+"health.tile.basal_metabolism" = "Основний обмін";
+"health.tile.recent_range" = "Діапазон останніх вимірювань";
+
+"health.tile.one_reading" = "Одне записане вимірювання";

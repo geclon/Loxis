@@ -1779,3 +1779,16 @@
 "health.privacy.records_hidden" = "Health records hidden";
 
 "health.trend.file" = "Imported file";
+
+"health.energy.trend.empty" = "No full scores for these seven days.";
+"update.available" = "Update available";
+"update.action" = "Update";
+"watch.battery.on_battery" = "On battery";
+
+"health.energy.overnight.observedCoverage" = "Interval coverage: %1$lld%% · Comparable nights: %2$lld";
+"health.energy.overnight.observedMethod" = "Estimated from sleep stages and heart rate during the recorded interval. The end of sleep is unconfirmed. This is not a full Energy Score.";
+
+"health.tile.basal_metabolism" = "Basal metabolism";
+"health.tile.recent_range" = "Recent range";
+
+"health.tile.one_reading" = "One recorded reading";

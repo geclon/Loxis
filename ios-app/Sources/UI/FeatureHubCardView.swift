@@ -197,38 +197,53 @@ struct WatchWorkspaceView: View {
         let signaling = find.outgoingActive && find.outgoingStatus == .ok
         let connectionText = find.isConnected ? LoxisL10n.tr("watch.find.connected") : LoxisL10n.tr("watch.find.offline")
         return VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
                 if !typeSize.isAccessibilitySize {
                     FinderWatchMark(ringing: signaling)
+                        .frame(width: 44, height: 48)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(LoxisL10n.tr("watch.header.wear_os"))
-                        .font(.title2.weight(.semibold))
+                VStack(alignment: .leading, spacing: 3) {
+                    // This negotiated feature connection does not report a model;
+                    // a separate Wi-Fi/L Drive peer name can describe a different watch.
+                    Text(LoxisL10n.tr("common.watch"))
+                        .font(.title3.weight(.semibold))
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
-                    Label(signaling ? LoxisL10n.tr("watch.find.ringing") : connectionText,
-                          systemImage: find.isConnected ? "link" : "link.badge.plus")
-                        .font(.footnote)
-                        .foregroundStyle(find.isConnected ? WorkspaceStyle.action : Color.secondary)
+                    Text(verbatim: "Wear OS")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Button { showsCapabilities = true } label: {
-                    Image(systemName: "info.circle").frame(width: 44, height: 44)
+                    Image(systemName: "info.circle").font(.body.weight(.medium))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WorkspacePressStyle())
                 .foregroundStyle(WorkspaceStyle.action)
                 .accessibilityLabel(LoxisL10n.tr("watch.capabilities.title"))
             }
+            HStack(spacing: 6) {
+                Circle().fill(find.isConnected ? Color.green : Color.secondary)
+                    .frame(width: 7, height: 7).accessibilityHidden(true)
+                Text(signaling ? LoxisL10n.tr("watch.find.ringing") : connectionText)
+                    .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+            }
             Divider()
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    ringButton
-                    Spacer(minLength: 4)
-                    signalOptions
-                }
+            if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
                     ringButton
                     signalOptions
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        ringButton
+                        signalOptions
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        ringButton
+                        signalOptions
+                    }
                 }
             }
             if let status = find.lastErrorOrStatusText, find.outgoingStatus != .ok {
@@ -253,9 +268,11 @@ struct WatchWorkspaceView: View {
             Label(find.outgoingActive ? LoxisL10n.tr("common.stop") : LoxisL10n.tr("watch.find.button"),
                   systemImage: find.outgoingActive ? "stop.fill" : "speaker.wave.2.fill")
                 .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 12).frame(minHeight: 44)
-                .foregroundStyle(BridgePalette.accent)
-                .background(BridgePalette.accent.opacity(0.12), in: Capsule())
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(WorkspaceStyle.action)
+                .background(WorkspaceStyle.action.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         }
         .buttonStyle(WorkspacePressStyle())
         .disabled(!find.canFindWatch)
@@ -267,8 +284,13 @@ struct WatchWorkspaceView: View {
             findDurationPicker
         } label: {
             Label(LoxisL10n.tr("watch.find.duration_short", Int(findDuration)), systemImage: "slider.horizontal.3")
-                .font(.subheadline.monospacedDigit()).frame(minHeight: 44)
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
+                .foregroundStyle(WorkspaceStyle.action)
+                .background(Color(uiColor: .tertiarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         }
+        .buttonStyle(WorkspacePressStyle())
         .accessibilityLabel(LoxisL10n.tr("watch.find.a11y.configure"))
         .accessibilityValue(LoxisL10n.tr("watch.find.a11y.seconds", Int(findDuration)))
         .disabled(find.outgoingActive || !find.canFindWatch)

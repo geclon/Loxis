@@ -297,6 +297,7 @@ enum HealthAnalytics {
                           profile: HealthUserProfile? = nil,
                           trustedOxygenStreams: [String:String] = [:],
                           scoreEligibleIDs: Set<String> = [],
+                          boundedObservationIDs: Set<String> = [],
                           hydration: [Int64: SleepV2Hydration]? = nil,
                           unreadableHeaderCount: Int = 0,
                           trendMonth: Bool = false, trendWeekTemperature: Bool = false,
@@ -312,11 +313,13 @@ enum HealthAnalytics {
         }
         // Conflicting UUID replays cannot train scores, even if a caller
         // supplied an otherwise trusted ID. Identical immutable replay is fine.
-        let conflicting = Set(Dictionary(grouping: records.filter(\.isSleepFeature), by: \.id)
+        let conflicting = Set(Dictionary(grouping: records.filter { $0.isSleepFeature || $0.kind == "sleepState" }, by: \.id)
             .filter { _, rows in guard let first = rows.first else { return false }; return rows.dropFirst().contains { $0 != first } }.keys)
         let eligibleScoreIDs = unreadableHeaderCount == 0 ? scoreEligibleIDs.subtracting(conflicting) : []
         let lower = calendar.date(byAdding: .day, value: trendMonth ? -45 : (trendWeekTemperature ? -22 : -16), to: now) ?? now
         let startMs = Int64(lower.timeIntervalSince1970 * 1000), endMs = Int64(now.timeIntervalSince1970 * 1000)
+        let grantIDs = unreadableHeaderCount == 0 ? boundedObservationIDs.subtracting(conflicting) : []
+        let boundaries = records.filter { $0.kind == "sleepState" && $0.startMs >= startMs && $0.endMs <= endMs }
         let temperatures = temperatureIndex(records: records, scoreEligibleIDs: eligibleScoreIDs, through: endMs)
         let partition = SleepSessionPartition(records: records.filter { row in
             guard let start = SleepSessionPartition.sessionStart(row), start >= max(0, startMs),
@@ -448,13 +451,19 @@ enum HealthAnalytics {
                     signalObservation = EnergyDashboardAdapter.recordedSignals(session: sole, authorizedIDs: eligibleScoreIDs,
                         validatedIDs: Set((groups[key] ?? []).map(\.id)))
                 } else { signalObservation = nil }
+                let bounded: EnergyBoundedObservation? = sole.flatMap { session in
+                    !ambiguous && !unresolved && signalObservation != nil && hydration?[session.startMs] == .loaded &&
+                    !(groups[key] ?? []).contains(where: { $0.kind == "overnightWindow" })
+                        ? EnergyBoundedObservation.capture(session: session, proofs: observations[key] ?? [],
+                            boundaries: boundaries, grantIDs: grantIDs, stages: night.stageWindows) : nil
+                }
                 for session in completions {
                     dashboardNights.append(.init(end: session.end, zone: context != nil ? session.zone : nil,
                         sessionID: ambiguous ? nil : night.scoreAssessment.sessionID, evidence: evidence,
                         ambiguous: ambiguous, incomplete: unresolved,
                         missingCompletion: night.scoreAssessment.reason == .missingCompletion, recordedSignals: signalObservation,
                         stagedBPM: signalObservation == nil ? nil : EnergyDashboardAdapter.stagedBPM(session: session, sleep: evidence,
-                                                                                                    stages: night.stageWindows)))
+                                                                                                    stages: night.stageWindows), boundedObservation: bounded))
                 }
             }
             return night

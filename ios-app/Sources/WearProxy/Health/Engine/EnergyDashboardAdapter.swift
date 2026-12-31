@@ -12,6 +12,7 @@ enum EnergyDashboardAdapter {
         var recordedSignals: EnergyRecordedSignals? = nil
         // Median of actual watch BPM during staged sleep. Compare only with this identical statistic.
         var stagedBPM: Double? = nil
+        var boundedObservation: EnergyBoundedObservation? = nil
     }
 
     /// Report only what was actually captured, even if the watch cannot prove a full night.
@@ -163,6 +164,21 @@ enum EnergyDashboardAdapter {
                 }, by: { $0.sessionID ?? "" })
                 estimate = overnightEstimate(sleepDays: sleepWindow, history: history, zone: zone, targetID: targetID,
                                              completed: completed, age: profile?.age, sex: sex)
+            } else if displayed == nil, !ambiguous, target?.missingCompletion == true, target?.incomplete == false,
+                      let observed = target?.boundedObservation,
+                      civilDay(Date(timeIntervalSince1970: Double(observed.endMs) / 1000),
+                               in: calendar.timeZone) == key {
+                var history: [EnergyBoundedObservation] = []
+                for back in 1...6 {
+                    guard let previous = calendar.date(byAdding: .day, value: -back, to: date),
+                          let prior = nightsByDate[civilDay(previous, in: calendar.timeZone)], prior.count == 1,
+                          let night = prior.first, !night.ambiguous, !night.incomplete, night.zone == zone,
+                          let sample = night.boundedObservation, sample.method == observed.method,
+                          civilDay(Date(timeIntervalSince1970: Double(sample.endMs) / 1000), in: calendar.timeZone) ==
+                            civilDay(previous, in: calendar.timeZone) else { break }
+                    history.append(sample)
+                }
+                estimate = observed.estimate(previousNewestFirst: history)
             } else { estimate = nil }
             let availability: EnergyAvailability
             if displayed != nil { availability = .available }

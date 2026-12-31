@@ -1779,3 +1779,16 @@
 "health.privacy.records_hidden" = "Dane zdrowotne ukryte";
 
 "health.trend.file" = "Zaimportowany plik";
+
+"health.energy.trend.empty" = "Brak pełnych ocen za te siedem dni.";
+"update.available" = "Dostępna aktualizacja";
+"update.action" = "Uaktualnij";
+"watch.battery.on_battery" = "Na baterii";
+
+"health.energy.overnight.observedCoverage" = "Pokrycie przedziału: %1$lld%% · Porównywalne noce: %2$lld";
+"health.energy.overnight.observedMethod" = "Szacunek na podstawie faz snu i tętna w zarejestrowanym przedziale. Koniec snu nie jest potwierdzony. Nie jest to pełna ocena energii.";
+
+"health.tile.basal_metabolism" = "Metabolizm podstawowy";
+"health.tile.recent_range" = "Zakres ostatnich pomiarów";
+
+"health.tile.one_reading" = "Jeden zarejestrowany pomiar";

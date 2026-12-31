@@ -9,6 +9,9 @@ final class LoxisAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        #if DRIVE_HOST
+        DriveAppGroup.rememberHostLanguage()
+        #endif
         HealthWidgetPublisher.shared.start(protectedDataAvailable: application.isProtectedDataAvailable)
         UNUserNotificationCenter.current().delegate = self
         if application.isProtectedDataAvailable { GoogleHealthImportService.shared.restoreVisibleAccount() }
@@ -60,11 +63,17 @@ final class LoxisAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
 struct LoxisApp: App {
     @UIApplicationDelegateAdaptor(LoxisAppDelegate.self) private var appDelegate
     @StateObject private var bridge = BridgeController.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             ContentView(bridge: bridge)
                 .onOpenURL { url in bridge.handleIncomingSharedURL(url) }
+                .task(id: scenePhase) {
+                    #if DRIVE_HOST
+                    if scenePhase == .active { DriveAppGroup.rememberHostLanguage() }
+                    #endif
+                }
         }
     }
 }

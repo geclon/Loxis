@@ -191,12 +191,8 @@ private struct SleepNightContent: View {
                     }
                     .glassEffect(.regular.interactive(currentIndex > 0), in: .circle)
 
-                    Text(dateLabel)
-                        .font(.subheadline.weight(.semibold))
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .accessibilityAddTraits(.isHeader)
+                    datePill
+                        .glassEffect(.regular, in: .capsule)
 
                     chevronButton(systemName: "chevron.forward", label: LoxisL10n.tr("health.sleep.ui.next_night"), disabled: currentIndex >= nights.count - 1) {
                         stepNight(1)
@@ -214,27 +210,37 @@ private struct SleepNightContent: View {
 
     private var fallbackDateSwitcher: some View {
         HStack(spacing: 10) {
-            chevronButton(systemName: "chevron.left", label: LoxisL10n.tr("health.sleep.ui.previous_night"), disabled: currentIndex <= 0) {
+            chevronButton(systemName: "chevron.backward", label: LoxisL10n.tr("health.sleep.ui.previous_night"), disabled: currentIndex <= 0) {
                 stepNight(-1)
             }
             .frame(width: 44, height: 44)
             .background(dateMaterial, in: Circle())
             .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
 
-            Text(dateLabel)
-                .font(.subheadline.weight(.semibold))
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .accessibilityAddTraits(.isHeader)
+            datePill
+                .background(dateMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
 
-            chevronButton(systemName: "chevron.right", label: LoxisL10n.tr("health.sleep.ui.next_night"), disabled: currentIndex >= nights.count - 1) {
+            chevronButton(systemName: "chevron.forward", label: LoxisL10n.tr("health.sleep.ui.next_night"), disabled: currentIndex >= nights.count - 1) {
                 stepNight(1)
             }
             .frame(width: 44, height: 44)
             .background(dateMaterial, in: Circle())
             .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
         }
+    }
+
+    // Size to content, not the screen: the arrows stay with the selected night.
+    // The text can wrap and grow vertically at accessibility sizes.
+    private var datePill: some View {
+        Text(dateLabel)
+            .font(.subheadline.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(minWidth: 124)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var dateMaterial: AnyShapeStyle {

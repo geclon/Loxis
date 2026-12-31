@@ -170,6 +170,16 @@ public struct HealthRecord: Codable, Equatable, Identifiable, Sendable {
                   kind != "ecg" || d.count%2==0 else { throw HealthWire.Error.invalid }
         }
     }
+    /// Only the passive WHS ASLEEP and explicit AWAKE transitions emitted by
+    /// the watch. UNKNOWN is not an end event. Header shape alone is not trust:
+    /// the dashboard also requires the protected, original peer/grant binding.
+    var isNativeSleepBoundary: Bool {
+        kind == "sleepState" && source == "wear" && quality == "unknown" &&
+        startMs > 0 && endMs == startMs && values.count == 1 &&
+        (values["asleep"] == 0 || values["asleep"] == 1) && payloadBase64 == nil &&
+        timeZoneIdentifier == nil && importSourceID == nil && googleAccountNamespace == nil &&
+        googleLegacyRecordID == nil && googleWorkoutCanonicalID == nil && googleWorkoutLinkID == nil
+    }
     var isSleepFeature: Bool { kind == "sleepEpoch" || kind == "sleepSession" || isSleepObservation || isNightTemperature || isEnergyContext }
     var isEnergyContext: Bool { kind == "sleepContextV1" || kind == "activityDayV1" }
     var isProtectedSleepMetadata: Bool { isSleepObservation || isNightTemperature || isEnergyContext }

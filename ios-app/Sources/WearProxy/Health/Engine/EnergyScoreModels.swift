@@ -211,6 +211,7 @@ struct EnergyOvernightEstimate: Equatable, Sendable {
     let nights: Int
     let includesHR: Bool
     let includesHRV: Bool
+    var observedCoveragePercent: Int? = nil // Observed interval coverage, not confidence.
     var factorCount: Int { 1 + (includesHR ? 1 : 0) + (includesHRV ? 1 : 0) }
 }
 

@@ -1779,3 +1779,16 @@
 "health.privacy.records_hidden" = "Données de santé masquées";
 
 "health.trend.file" = "Fichier importé";
+
+"health.energy.trend.empty" = "Aucun score complet pour ces sept jours.";
+"update.available" = "Mise à jour disponible";
+"update.action" = "Mettre à jour";
+"watch.battery.on_battery" = "Sur batterie";
+
+"health.energy.overnight.observedCoverage" = "Couverture de l’intervalle : %1$lld %% · Nuits comparables : %2$lld";
+"health.energy.overnight.observedMethod" = "Estimation basée sur les phases de sommeil et la fréquence cardiaque pendant l’intervalle enregistré. La fin du sommeil n’est pas confirmée. Ce n’est pas le score d’énergie complet.";
+
+"health.tile.basal_metabolism" = "Métabolisme basal";
+"health.tile.recent_range" = "Plage des dernières mesures";
+
+"health.tile.one_reading" = "Une mesure enregistrée";

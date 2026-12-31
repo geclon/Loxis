@@ -205,7 +205,7 @@ extension HealthTrendSeries {
     static func monthNeeds(_ row: HealthRecord, bounds: HistoryBounds) -> Bool {
         guard HealthLocalImportPolicy.isNative(row.source) else { return false }
         if row.kind == "activityDayV1" { return (bounds.activityFloorMs...bounds.nowMs).contains(row.startMs) }
-        guard row.isSleepFeature || row.kind == "overnightWindow" else { return false }
+        guard row.isSleepFeature || row.kind == "sleepState" || row.kind == "overnightWindow" else { return false }
         // Include whole sessions by the authoritative session start, never an arbitrary suffix of epochs.
         let start = SleepSessionPartition.sessionStart(row) ?? row.startMs
         return (bounds.sleepFloorMs...bounds.nowMs).contains(start)

@@ -47,6 +47,56 @@ struct ClipboardCopyButton: View {
     }
 }
 
+/// Matching, original line drawings for the phone and the generic round Wear
+/// OS device. Neither silhouette asserts a manufacturer or a model.
+struct BridgeDeviceGlyph: View {
+    enum Device { case phone, watch }
+    let device: Device
+
+    var body: some View {
+        Canvas { context, size in
+            let scale = min(size.width / 32, size.height / 40)
+            guard scale > 0 else { return }
+            context.translateBy(x: (size.width - 32 * scale) / 2, y: (size.height - 40 * scale) / 2)
+            context.scaleBy(x: scale, y: scale)
+            let ink = GraphicsContext.Shading.foreground
+            let pen = StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round)
+            var outline = Path()
+            switch device {
+            case .phone:
+                outline.addRoundedRect(in: CGRect(x: 5, y: 2, width: 22, height: 36),
+                                       cornerSize: CGSize(width: 4.5, height: 4.5))
+                outline.move(to: CGPoint(x: 12, y: 33.5))
+                outline.addLine(to: CGPoint(x: 20, y: 33.5))
+                context.fill(Path(roundedRect: CGRect(x: 12.5, y: 5, width: 7, height: 2.6),
+                                  cornerRadius: 1.3), with: ink)
+            case .watch:
+                let face = CGRect(x: 3, y: 8, width: 25, height: 25)
+                outline.addEllipse(in: face)
+                outline.move(to: CGPoint(x: 9, y: 9.8))
+                outline.addLine(to: CGPoint(x: 10.4, y: 3.3))
+                outline.addQuadCurve(to: CGPoint(x: 12.5, y: 1.8), control: CGPoint(x: 10.8, y: 1.8))
+                outline.addLine(to: CGPoint(x: 18.5, y: 1.8))
+                outline.addQuadCurve(to: CGPoint(x: 20.6, y: 3.3), control: CGPoint(x: 20.2, y: 1.8))
+                outline.addLine(to: CGPoint(x: 22, y: 9.8))
+                outline.move(to: CGPoint(x: 9, y: 31.2))
+                outline.addLine(to: CGPoint(x: 10.5, y: 37.3))
+                outline.addQuadCurve(to: CGPoint(x: 12.5, y: 38.6), control: CGPoint(x: 10.8, y: 38.6))
+                outline.addLine(to: CGPoint(x: 18.5, y: 38.6))
+                outline.addQuadCurve(to: CGPoint(x: 20.5, y: 37.3), control: CGPoint(x: 20.2, y: 38.6))
+                outline.addLine(to: CGPoint(x: 22, y: 31.2))
+                outline.move(to: CGPoint(x: 30.4, y: 15.5))
+                outline.addLine(to: CGPoint(x: 30.4, y: 19))
+                outline.move(to: CGPoint(x: 15.5, y: 13.4))
+                outline.addLine(to: CGPoint(x: 15.5, y: 20.5))
+                outline.addLine(to: CGPoint(x: 21, y: 23.3))
+            }
+            context.stroke(outline, with: ink, style: pen)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 struct FinderWatchMark: View {
     let ringing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -56,12 +106,11 @@ struct FinderWatchMark: View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !ringing || reduceMotion)) { context in
             let beat = max(0, context.date.timeIntervalSince(started)).truncatingRemainder(dividingBy: 1.4)
             let tilt = ringing && !reduceMotion ? 12 * sin(beat * 32) * exp(-beat * 7) : 0
-            Image("RoundWatch")
-                .renderingMode(.template).resizable().scaledToFit()
-                .foregroundStyle(ringing ? BridgePalette.accent : Color.primary)
+            BridgeDeviceGlyph(device: .watch)
+                .foregroundStyle(WorkspaceStyle.action)
                 .rotationEffect(.degrees(tilt), anchor: UnitPoint(x: 0.5, y: 0.78))
         }
-        .frame(width: 54, height: 62)
+        .frame(width: 32, height: 40)
         .onChange(of: ringing) { if $0 { started = Date() } }
         .accessibilityHidden(true)
     }
