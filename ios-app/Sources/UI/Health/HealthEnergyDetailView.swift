@@ -31,15 +31,15 @@ struct HealthEnergyDetailView: View {
             ?? slots.first { $0.date == selectedDate }
             ?? slots.last
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                cards(selection: selection, dashboard: dashboard)
                 if let selection {
                     EnergyTrendView(slots: slots, selection: selection.index) { slot in
                         selectedDate = slot.date
                         selectedSessionID = slot.day?.sleepSessionID
                     }
                 }
-                HealthTrendLink(kind: "energy")
-                cards(selection: selection, dashboard: dashboard)
+                if slots.contains(where: { $0.day?.displayedScore != nil }) { HealthTrendLink(kind: "energy") }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -55,35 +55,55 @@ struct HealthEnergyDetailView: View {
     @ViewBuilder
     private func cards(selection: EnergyTrendSlot?, dashboard: HealthDashboardSummary) -> some View {
         let day = selection?.day
-        VStack(spacing: 10) {
-            if let selection {
-                Text(selection.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-            EnergyGaugeView(day: day)
-        }
-        .healthCard(tint: .cyan)
-        .modifier(HealthTrendCardDestination(kind: "energy"))
-        if let day, day.insight != nil || day.displayedScore == nil {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(LoxisL10n.tr("health.energy.insight"))
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                if day.displayedScore == nil {
-                    EnergyUnavailableSummary(day: day)
-                } else if let insight = day.insight {
-                    Text(insight.message)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .healthCard()
-        } else if day == nil {
-            Text(LoxisL10n.tr("health.energy.reason.missingEvidence"))
-                .font(.subheadline)
+        if let selection {
+            Text(selection.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
+        }
+        if let day, day.displayedScore != nil {
+            EnergyGaugeView(day: day)
                 .healthCard()
+                .modifier(HealthTrendCardDestination(kind: "energy"))
+            if let insight = day.insight {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(LoxisL10n.tr("health.energy.insight")).font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(insight.message).font(.subheadline).foregroundStyle(.secondary)
+                }.healthCard()
+            }
+        } else if let day {
+            if let estimate = day.overnightEstimate {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(LoxisL10n.tr("health.energy.overnight.title"), systemImage: "moon.stars")
+                        .font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(estimate.value.formatted()).font(.largeTitle.bold().monospacedDigit())
+                        .accessibilityLabel(LoxisL10n.tr("health.energy.accessibility.score", estimate.value.formatted()))
+                    Text(LoxisL10n.tr("health.energy.overnight.coverage", Int64(estimate.factorCount), Int64(estimate.nights)))
+                        .font(.subheadline.weight(.medium))
+                    Text(([LoxisL10n.tr("health.energy.reserve")] +
+                        (estimate.includesHR ? [LoxisL10n.tr("health.energy.factor.hr")] : []) +
+                        (estimate.includesHRV ? [LoxisL10n.tr("health.energy.factor.hrv")] : [])).joined(separator: " · "))
+                        .font(.subheadline)
+                    Text(LoxisL10n.tr("health.energy.overnight.method")).font(.footnote).foregroundStyle(.secondary)
+                }.healthCard()
+            }
+            if let signals = day.recordedSignals {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(LoxisL10n.tr("health.energy.observations")).font(.headline).accessibilityAddTraits(.isHeader)
+                    LabeledContent(LoxisL10n.tr("health.energy.windows"), value: signals.windows.formatted())
+                    if let bpm = signals.medianWindowBPM {
+                        LabeledContent(LoxisL10n.tr("health.energy.median"),
+                                       value: bpm.formatted(.number.precision(.fractionLength(0...1))) + " " + LoxisL10n.tr("health.unit.bpm"))
+                    }
+                    Text(LoxisL10n.tr("health.energy.recording_note")).font(.footnote).foregroundStyle(.secondary)
+                }.font(.subheadline).monospacedDigit().healthCard()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(LoxisL10n.tr("health.energy.full")).font(.headline).accessibilityAddTraits(.isHeader)
+                EnergyUnavailableSummary(day: day)
+            }.healthCard()
+        } else {
+            Text(LoxisL10n.tr("health.energy.reason.missingEvidence"))
+                .font(.subheadline).foregroundStyle(.secondary).healthCard()
         }
         if let day, !day.factors.isEmpty {
             EnergyFactorsView(factors: day.factors)
@@ -104,7 +124,7 @@ struct HealthEnergyDetailView: View {
                         .accessibilityHidden(true)
                 }
                 .foregroundStyle(.primary)
-                .healthCard(tint: .indigo)
+                .healthCard()
             }
             .buttonStyle(HealthCardPressStyle(reduceMotion: reduceMotion))
         }

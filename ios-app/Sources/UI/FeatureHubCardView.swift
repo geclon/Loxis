@@ -11,13 +11,13 @@ struct WatchWorkspaceView: View {
     @ObservedObject private var clipboard: ClipboardBridge
     @ObservedObject private var quiet: QuietModeBridge
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var findMode: UInt8 = 3
     @State private var findDuration: UInt8 = 5
 
     @ObservedObject private var contacts: ContactSyncCoordinator
     @ObservedObject private var reminders: ReminderSyncCoordinator
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.openURL) private var openURL
     @State private var expandedClipboard = false
     @State private var showsCapabilities = false
 
@@ -53,7 +53,7 @@ struct WatchWorkspaceView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
             findSection
 
             VStack(alignment: .leading, spacing: 8) {
@@ -89,7 +89,7 @@ struct WatchWorkspaceView: View {
                 case .battery: WatchBatteryPage(battery: battery, notifications: notifications)
                 case .clipboard: clipboardPage
                 case .notifications: NotificationFiltersPage(model: notificationFilters, notifications: notifications)
-                case .quiet: Form { quietSection }.softTopScrollEdge()
+                case .quiet: Form { quietSection }.workspaceForm()
                 case .contacts: WatchContactsView(coordinator: contacts)
                 case .reminders: WatchRemindersView(coordinator: reminders)
                 }
@@ -104,24 +104,57 @@ struct WatchWorkspaceView: View {
             quiet.refreshFocusStatus()
             await notifications.refreshAuthorizationStatus()
         }
-        .alert(LoxisL10n.tr("watch.capabilities.title"), isPresented: $showsCapabilities) {
-            Button(LoxisL10n.tr("common.done"), role: .cancel) {}
-        } message: {
-            Text(find.isConnected ? featureSummary : LoxisL10n.tr("watch.capabilities.connect_hint"))
+        .sheet(isPresented: $showsCapabilities) {
+            NavigationStack {
+                List {
+                    if find.isConnected, !reportedFeatures.isEmpty {
+                        ForEach(reportedFeatures, id: \.symbol) { feature in
+                            Label {
+                                Text(verbatim: feature.title)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } icon: {
+                                Image(systemName: feature.symbol).foregroundStyle(WorkspaceStyle.action)
+                            }
+                        }
+                    } else {
+                        Label {
+                            Text(LoxisL10n.tr(find.isConnected ? "watch.capabilities.none" : "watch.capabilities.connect_hint"))
+                                .fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "info.circle").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .workspaceForm()
+                .navigationTitle(LoxisL10n.tr("watch.capabilities.title"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(LoxisL10n.tr("common.done")) { showsCapabilities = false }
+                    }
+                }
+            }
+            .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+            .presentationDragIndicator(.visible)
         }
     }
 
-    private var rowDivider: some View { Divider().padding(.leading, 52) }
+    private var rowDivider: some View { Divider().padding(.leading, 60) }
 
     private func groupTitle(_ title: String) -> some View {
-        Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+        Text(title).font(.headline).accessibilityAddTraits(.isHeader).padding(.top, 4)
     }
 
     private func destination(_ route: Destination, icon: String, value: String?) -> some View {
         NavigationLink(value: route) {
             HStack(spacing: 12) {
                 Image(systemName: icon).font(.body.weight(.medium))
-                    .foregroundStyle(BridgePalette.accent).frame(width: 26)
+                    .foregroundStyle(WorkspaceStyle.action)
+                    .frame(width: 32, height: 32)
+                    .background(Color(uiColor: .tertiarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(route.title).font(.body.weight(.medium))
                         .fixedSize(horizontal: false, vertical: true)
@@ -131,48 +164,59 @@ struct WatchWorkspaceView: View {
                 Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.vertical, 9).padding(.horizontal, 14)
+            .padding(.vertical, 8).padding(.horizontal, WorkspaceStyle.inset)
             .frame(minHeight: 54)
             .contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePressStyle())
     }
 
-    private var featureSummary: String {
-        let features: [(FeatureMask, String)] = [
-            (.battery, LoxisL10n.tr("watch.feature.battery")),
-            (.findWatch, LoxisL10n.tr("watch.feature.find_watch")),
-            (.findPhone, LoxisL10n.tr("watch.feature.find_phone")),
-            (.notifications, LoxisL10n.tr("watch.filters.reverse")),
-            (.notificationFilters, LoxisL10n.tr("watch.filters.direction")),
-            (.clipboard, LoxisL10n.tr("watch.dest.clipboard")),
-            (.quietMode, LoxisL10n.tr("watch.dest.quiet"))
+    private struct ReportedFeature {
+        let mask: FeatureMask
+        let title: String
+        let symbol: String
+    }
+
+    /// Advertised capabilities, not a guessed list based on a watch manufacturer.
+    private var reportedFeatures: [ReportedFeature] {
+        let features: [ReportedFeature] = [
+            .init(mask: .battery, title: LoxisL10n.tr("watch.feature.battery"), symbol: "battery.75"),
+            .init(mask: .findWatch, title: LoxisL10n.tr("watch.feature.find_watch"), symbol: "speaker.wave.2"),
+            .init(mask: .findPhone, title: LoxisL10n.tr("watch.feature.find_phone"), symbol: "iphone"),
+            .init(mask: .notifications, title: LoxisL10n.tr("watch.filters.reverse"), symbol: "bell"),
+            .init(mask: .notificationFilters, title: LoxisL10n.tr("watch.filters.direction"), symbol: "line.3.horizontal.decrease.circle"),
+            .init(mask: .clipboard, title: LoxisL10n.tr("watch.dest.clipboard"), symbol: "doc.on.clipboard"),
+            .init(mask: .quietMode, title: LoxisL10n.tr("watch.dest.quiet"), symbol: "moon")
         ]
-        let names = features.filter { mask, _ in
-            find.connection.agreedFeatures.contains(mask) && (mask != .battery || battery.snapshot != nil)
-        }.map { $0.1 }
-        return names.isEmpty ? LoxisL10n.tr("watch.capabilities.none") : names.joined(separator: " · ")
+        return features.filter {
+            find.connection.agreedFeatures.contains($0.mask) && ($0.mask != .battery || battery.snapshot != nil)
+        }
     }
 
     private var findSection: some View {
         let signaling = find.outgoingActive && find.outgoingStatus == .ok
-        let connectionText = find.canFindWatch ? LoxisL10n.tr("watch.find.connected") : LoxisL10n.tr("watch.find.offline")
+        let connectionText = find.isConnected ? LoxisL10n.tr("watch.find.connected") : LoxisL10n.tr("watch.find.offline")
         return VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 14) {
-                FinderWatchMark(ringing: signaling)
+            HStack(alignment: .top, spacing: 12) {
+                if !typeSize.isAccessibilitySize {
+                    FinderWatchMark(ringing: signaling)
+                }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(LoxisL10n.tr("watch.header.wear_os")).font(.title2.bold())
+                    Text(LoxisL10n.tr("watch.header.wear_os"))
+                        .font(.title2.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
                     Label(signaling ? LoxisL10n.tr("watch.find.ringing") : connectionText,
-                          systemImage: find.canFindWatch ? "link" : "link.badge.plus")
+                          systemImage: find.isConnected ? "link" : "link.badge.plus")
                         .font(.footnote)
-                        .foregroundStyle(find.canFindWatch ? BridgePalette.accent : Color.secondary)
+                        .foregroundStyle(find.isConnected ? WorkspaceStyle.action : Color.secondary)
                 }
                 Spacer(minLength: 0)
                 Button { showsCapabilities = true } label: {
                     Image(systemName: "info.circle").frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(WorkspaceStyle.action)
                 .accessibilityLabel(LoxisL10n.tr("watch.capabilities.title"))
             }
             Divider()
@@ -196,8 +240,7 @@ struct WatchWorkspaceView: View {
                     .buttonStyle(.bordered)
             }
         }
-        .padding(16)
-        .workspaceCard()
+        .workspacePanel()
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: find.outgoingActive)
     }
 
@@ -275,8 +318,7 @@ struct WatchWorkspaceView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(14)
-                .workspaceCard()
+                .workspacePanel()
 
                 if let received = clipboard.receivedText {
                     VStack(alignment: .leading, spacing: 8) {
@@ -299,15 +341,14 @@ struct WatchWorkspaceView: View {
                         }
                         .buttonStyle(.bordered)
                     }
-                    .padding(14)
-                    .workspaceCard()
+                    .workspacePanel()
                 }
             }
-            .padding(20)
+            .padding(WorkspaceStyle.inset)
             .frame(maxWidth: 580)
             .frame(maxWidth: .infinity)
         }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .background(WorkspaceStyle.canvas.ignoresSafeArea())
         .softTopScrollEdge()
     }
 
@@ -379,7 +420,7 @@ struct WatchWorkspaceView: View {
             Button {
                 UIPasteboard.general.string = url
             } label: {
-                Image(systemName: "doc.on.doc")
+                Image(systemName: "doc.on.doc").frame(minWidth: 44, minHeight: 44)
             }
             .buttonStyle(.bordered)
             .accessibilityLabel(LoxisL10n.tr("watch.quiet.a11y.copy_url", url))

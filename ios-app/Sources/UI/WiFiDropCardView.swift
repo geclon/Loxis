@@ -58,13 +58,20 @@ struct FilesWorkspaceView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            FilesTransportPicker(bridge: bridge)
-            connectionStrip
+        VStack(alignment: .leading, spacing: WorkspaceStyle.inset) {
+            VStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
+                sectionTitle(LoxisL10n.tr("files.transport.title"))
+                FilesTransportPicker(bridge: bridge)
+                Divider()
+                connectionStrip
+            }
+            .padding(WorkspaceStyle.inset)
+            .workspaceCard()
             storageSection
             dropSection
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .tint(WorkspaceStyle.action)
         .fullScreenCover(isPresented: $showsWatchBrowser) { storageBrowser }
         .sheet(item: $fileToExport) { FileExportSheet(url: $0.url) }
         .alert(LoxisL10n.tr("files.alert.photo_save_failed"), isPresented: $photoSaveFailed) {
@@ -149,14 +156,12 @@ struct FilesWorkspaceView: View {
                     .transition(.opacity)
             }
         }
-        .padding(12)
-        .workspaceCard()
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: connectionState)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: wifiError)
     }
 
     private var storageSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
             sectionTitle(LoxisL10n.tr("files.storage.section"))
             storageLink
         }
@@ -172,7 +177,7 @@ struct FilesWorkspaceView: View {
                     .renderingMode(.template)
                     .foregroundStyle(.tint)
                     .frame(width: 46, height: 46)
-                    .background(BridgePalette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
+                    .background(WorkspaceStyle.action.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -189,7 +194,7 @@ struct FilesWorkspaceView: View {
                     .accessibilityHidden(true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
+            .padding(WorkspaceStyle.inset)
             .workspaceCard()
             .contentShape(RoundedRectangle(cornerRadius: 20))
         }
@@ -250,9 +255,8 @@ struct FilesWorkspaceView: View {
     }
 
     private var dropSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Divider()
-            VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
+            VStack(alignment: .leading, spacing: 4) {
                 sectionTitle(LoxisL10n.tr("files.drop.section"))
                 Text(LoxisL10n.tr("files.drop.subtitle"))
                     .font(.subheadline)
@@ -307,25 +311,20 @@ struct FilesWorkspaceView: View {
     }
 
     private func actionTile(_ title: String, icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+        HStack(spacing: WorkspaceStyle.gap) {
             Image(systemName: icon)
                 .font(.title3.weight(.medium))
                 .foregroundStyle(.tint)
-                .frame(width: 29, height: 29, alignment: .leading)
+                .frame(width: 28, height: 28)
                 .accessibilityHidden(true)
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .contentTransition(.opacity)
         }
-        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 62, alignment: .leading)
-        .padding(12)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 16))
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 32, alignment: .leading)
+        .padding(WorkspaceStyle.inset)
+        .workspaceCard()
+        .contentShape(RoundedRectangle(cornerRadius: WorkspaceStyle.radius, style: .continuous))
     }
 
     private func sectionTitle(_ title: String) -> some View {
@@ -352,8 +351,10 @@ struct FilesWorkspaceView: View {
                     Text(LoxisL10n.tr("files.drop.start_failed")).foregroundStyle(.red).font(.footnote)
                 }
             }
-            .padding(.top, 8)
+            .padding(.top, WorkspaceStyle.gap)
         }
+        .padding(WorkspaceStyle.inset)
+        .workspaceCard()
     }
 
     private func diagnosticBanner(_ diagnostic: BridgeDiagnostic, detail: String?) -> some View {
@@ -420,26 +421,32 @@ struct FilesWorkspaceView: View {
         ForEach(snapshot.pairRequests.filter { $0.status == .pending }) { pair in
             VStack(alignment: .leading, spacing: 6) {
                 Text(LoxisL10n.tr("files.drop.pair_request", pair.deviceName)).font(.subheadline.weight(.semibold))
-                HStack {
+                let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                layout {
                     Button(LoxisL10n.tr("common.allow")) { bridge.approveWiFiDropPair(pair.id) }
                         .buttonStyle(.borderedProminent)
                     Button(LoxisL10n.tr("common.decline"), role: .destructive) { bridge.declineWiFiDropPair(pair.id) }
                         .buttonStyle(.bordered)
                 }
+                .controlSize(.large)
             }
+            .workspacePanel()
         }
         ForEach(snapshot.transfers.filter { $0.direction == .watchToPhone && $0.status == .pendingApproval }) { transfer in
             VStack(alignment: .leading, spacing: 6) {
                 Text(LoxisL10n.tr("files.drop.incoming_file", transfer.fileName)).font(.subheadline.weight(.semibold))
                 Text(LoxisL10n.tr("files.drop.sha256_fmt", sizeText(transfer.totalSize), String(transfer.sha256.prefix(12))))
                     .font(.caption.monospaced()).foregroundStyle(.secondary)
-                HStack {
+                let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                layout {
                     Button(LoxisL10n.tr("common.accept")) { bridge.approveWiFiDropTransfer(transfer.id) }
                         .buttonStyle(.borderedProminent)
                     Button(LoxisL10n.tr("common.decline"), role: .destructive) { bridge.declineWiFiDropTransfer(transfer.id) }
                         .buttonStyle(.bordered)
                 }
+                .controlSize(.large)
             }
+            .workspacePanel()
         }
     }
 
@@ -450,7 +457,7 @@ struct FilesWorkspaceView: View {
            !progress.verified || progress.failed || uploadResult == progress.id {
             VStack(alignment: .leading, spacing: 5) {
                 Label(progress.fileName, systemImage: "arrow.up").font(.subheadline)
-                FileTransferMeter(fraction: progress.totalSize == nil ? nil : progress.fraction,
+                FileTransferMeter(fraction: (progress.totalSize ?? 0) > 0 ? progress.fraction : nil,
                                   verified: progress.verified, failed: progress.failed)
                 if progress.failed && bridge.canOfferFileRetry {
                     Button(LoxisL10n.tr("common.retry")) { Task { await bridge.retryWatchTransfer() } }
@@ -472,7 +479,10 @@ struct FilesWorkspaceView: View {
                     }
                 } else if !progress.verified, !progress.failed {
                     HStack {
-                        Text(progress.fraction, format: .percent.precision(.fractionLength(0)))
+                        if let total = progress.totalSize, total > 0 {
+                            Text(progress.fraction, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                        }
                         if progress.bytesPerSecond > 0 {
                             let speed = (progress.bytesPerSecond / 1_000_000).formatted(.number.precision(.fractionLength(1)))
                             Text(LoxisL10n.tr("files.drop.speed_mb_s", speed))
@@ -485,8 +495,9 @@ struct FilesWorkspaceView: View {
                         .frame(minHeight: 44)
                 }
             }
-            .padding(12)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(WorkspaceStyle.inset)
+            .workspaceCard()
             .transition(.opacity)
         }
     }
@@ -496,8 +507,7 @@ struct FilesWorkspaceView: View {
         let active = snapshot.transfers.filter { liveTransferIDs.contains($0.id) }
         let recent = snapshot.transfers.filter { !$0.status.isActive && !liveTransferIDs.contains($0.id) }.prefix(8)
         if !active.isEmpty {
-            Divider()
-            Text(LoxisL10n.tr("files.drop.transfers_title")).font(.subheadline.weight(.semibold))
+            sectionTitle(LoxisL10n.tr("files.drop.transfers_title"))
             ForEach(active) { transfer in
                 VStack(alignment: .leading, spacing: 5) {
                     Label(transfer.fileName, systemImage: transfer.direction == .phoneToWatch ? "arrow.up" : "arrow.down")
@@ -519,6 +529,8 @@ struct FilesWorkspaceView: View {
                     }
                     .font(.caption)
                 }
+                .padding(WorkspaceStyle.inset)
+                .workspaceCard()
                 .task(id: transfer.status.isActive) {
                     guard !transfer.status.isActive else { return }
                     do { try await Task.sleep(nanoseconds: 3_200_000_000) } catch { return }
@@ -544,7 +556,7 @@ struct FilesWorkspaceView: View {
 
     private var receivedFiles: some View {
         let files = bridge.wifiDropReceivedFiles
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
             Text(LoxisL10n.tr("files.received.title"))
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
@@ -553,7 +565,9 @@ struct FilesWorkspaceView: View {
                     Label(LoxisL10n.tr("files.received.empty"), systemImage: "tray")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .padding(14)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.horizontal, WorkspaceStyle.inset)
+                        .padding(.vertical, 6)
                 }
                 ForEach(files, id: \.self) { url in
                     let key = url.standardizedFileURL
@@ -567,10 +581,10 @@ struct FilesWorkspaceView: View {
                             } : nil
                         )
                     }
-                    .padding(.leading, 12)
-                    .padding(.trailing, 4)
+                    .padding(.leading, WorkspaceStyle.inset)
+                    .padding(.trailing, 8)
                     .padding(.vertical, 9)
-                    .background(BridgePalette.accent.opacity(highlightedFiles.contains(key) ? 0.14 : 0))
+                    .background(WorkspaceStyle.action.opacity(highlightedFiles.contains(key) ? 0.07 : 0))
                     .task(id: highlightedFiles.contains(key) && !showsWatchBrowser) {
                         guard highlightedFiles.contains(key), !showsWatchBrowser else { return }
                         do { try await Task.sleep(nanoseconds: 2_400_000_000) } catch { return }
@@ -579,7 +593,8 @@ struct FilesWorkspaceView: View {
                     if url != files.last { Divider().padding(.leading, 70) }
                 }
             }
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+            .clipShape(RoundedRectangle(cornerRadius: WorkspaceStyle.radius, style: .continuous))
+            .workspaceCard()
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: files.count)
     }
@@ -591,9 +606,9 @@ struct FilesWorkspaceView: View {
         }.map(\.id))
     }
 
-    private func progress(for transfer: WiFiDropTransferRecord) -> Double {
+    private func progress(for transfer: WiFiDropTransferRecord) -> Double? {
         if transfer.status == .completed { return 1 }
-        if transfer.totalSize == 0 { return 0 }
+        if transfer.totalSize == 0 { return nil }
         return min(1, Double(transfer.transferredBytes) / Double(transfer.totalSize))
     }
 

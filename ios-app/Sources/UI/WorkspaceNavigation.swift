@@ -1,6 +1,17 @@
 import SwiftUI
 import UIKit
 
+/// Shared by the four destinations. Leave material to the system tab bar,
+/// navigation bar and toolbars; primary content stays opaque in both appearances.
+enum WorkspaceStyle {
+    static let inset: CGFloat = 16
+    static let gap: CGFloat = 12
+    static let radius: CGFloat = 20
+    static let canvas = Color(uiColor: .systemGroupedBackground)
+    static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    static let action = Color(uiColor: .systemBlue)
+}
+
 struct WorkspacePage<Content: View, Backdrop: View>: View {
     let title: String
     var path: Binding<NavigationPath>? = nil
@@ -29,7 +40,7 @@ struct WorkspacePage<Content: View, Backdrop: View>: View {
     private var pageContent: some View {
         ScrollView {
             content
-                .padding(.horizontal, 20)
+                .padding(.horizontal, WorkspaceStyle.inset)
                 .padding(.top, 16)
                 .padding(.bottom, 24)
                 .frame(maxWidth: 580)
@@ -44,9 +55,28 @@ struct WorkspacePage<Content: View, Backdrop: View>: View {
 
 extension View {
     func workspaceCard() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        return background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
-            .overlay { shape.strokeBorder(Color.primary.opacity(0.08)).allowsHitTesting(false) }
+        let shape = RoundedRectangle(cornerRadius: WorkspaceStyle.radius, style: .continuous)
+        return background(WorkspaceStyle.surface, in: shape)
+            .overlay {
+                shape.strokeBorder(Color(uiColor: .separator).opacity(0.32))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+    }
+
+    func workspacePanel() -> some View {
+        padding(WorkspaceStyle.inset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .workspaceCard()
+    }
+
+    /// Native inset groups retain system separators, focus, switches and large type.
+    func workspaceForm() -> some View {
+        scrollContentBackground(.hidden)
+            .background(WorkspaceStyle.canvas)
+            .environment(\.defaultMinListRowHeight, 48)
+            .headerProminence(.increased)
+            .softTopScrollEdge()
     }
 }
 
@@ -56,7 +86,7 @@ struct WorkspacePressStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.99 : 1)
             .opacity(!isEnabled ? 0.50 : configuration.isPressed ? 0.79 : 1)
             .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.8), value: configuration.isPressed)
     }

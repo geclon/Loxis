@@ -1753,3 +1753,29 @@
 "health.field.yes" = "Так";
 "health.field.no" = "Ні";
 "health.field.asleep" = "Уві сні";
+
+// Test52 dashboard and chart UI
+"health.sleep.signal.hr_short" = "ЧСС";
+"health.dashboard.overview" = "Огляд";
+"health.trend.totalKcal" = "Загальна енергія (разом зі спокоєм)";
+"health.trend.wristTemp" = "Температура зап’ястя";
+"health.trend.lowQualityExcluded" = "Вимірювання низької якості показано окремо й не враховано в статистиці.";
+"health.trend.tempBaselineMissing" = "Для базового рівня потрібні сім попередніх ночей із температурою зап’ястя з того самого джерела.";
+"health.trend.rangeHint" = "Кожен стовпчик показує діапазон від мінімуму до максимуму, а точка — середнє.";
+"health.trend.todayTotal" = "Сьогоднішній підсумок";
+"health.ecg.quality.artifact_fraction_unavailable" = "Для цього запису частку сигналу низької якості не підтверджено окремо.";
+
+// Test52 Energy and privacy UI
+"health.energy.overnight.title" = "Попередній нічний індекс";
+"health.energy.overnight.coverage" = "Нічні чинники: %1$lld/3 · Підтверджені ночі: %2$lld";
+"health.energy.overnight.method" = "Це орієнтир для самопочуття лише за наявними даними. Відносні ваги: резерв сну 37, ЧСС 31, ВСР 13. Активність і температуру не враховано. Не порівнюй цей індекс із повною оцінкою енергії.";
+"health.energy.observations" = "Записані сигнали";
+"health.energy.windows" = "30-секундні вікна із сигналом";
+"health.energy.median" = "Медіана записаної ЧСС";
+"health.energy.full" = "Повна оцінка енергії";
+"health.energy.recording_note" = "У цих вікнах є вимірювання, але це не обов’язково сон. Прогалини не враховано.";
+"health.energy.missing_factors" = "Чинники без оцінки";
+"health.energy.reserve" = "Резерв сну";
+"health.privacy.records_hidden" = "Дані про здоров’я приховано";
+
+"health.trend.file" = "Імпортований файл";

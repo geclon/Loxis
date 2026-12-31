@@ -19,6 +19,7 @@ struct WatchDriveShareButton: View {
 @MainActor
 struct WatchDriveQueueBar: View {
     @ObservedObject private var queue: DriveTransferQueue
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var expanded = false
     @State private var confirmCancellation = false
 
@@ -29,27 +30,34 @@ struct WatchDriveQueueBar: View {
     var body: some View {
         Group {
             if let first = queue.pending.first {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack {
+                VStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
+                    let layout = dynamicTypeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                        : AnyLayout(HStackLayout(spacing: 4))
+                    layout {
                         Button { expanded.toggle() } label: {
-                            Label("\(queue.pending.count) · \(first.name)", systemImage: "list.bullet")
+                            Label("\(queue.pending.count) · \(first.name)", systemImage: expanded ? "chevron.down" : "chevron.forward")
+                                .font(.subheadline.weight(.semibold))
                                 .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
-                        Spacer()
-                        Button {
-                            if queue.isRunning { queue.pause() } else { queue.resume() }
-                        } label: {
-                            Image(systemName: queue.isRunning ? "pause.fill" : (queue.problem == nil ? "play.fill" : "arrow.clockwise"))
-                                .frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel(LoxisL10n.tr(queue.isRunning ? "ldrive.pause" : (queue.problem == nil ? "ldrive.resume" : "common.retry")))
-                        Button(role: .destructive) { confirmCancellation = true } label: {
-                            Image(systemName: "xmark.circle").frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel(LoxisL10n.tr("ldrive.cancel_all"))
-                        .confirmationDialog(LoxisL10n.tr("ldrive.cancel_all"), isPresented: $confirmCancellation, titleVisibility: .visible) {
-                            Button(LoxisL10n.tr("ldrive.cancel_all"), role: .destructive) { queue.cancelAll() }
-                            Button(LoxisL10n.tr("common.cancel"), role: .cancel) {}
+                        HStack(spacing: 4) {
+                            Button {
+                                if queue.isRunning { queue.pause() } else { queue.resume() }
+                            } label: {
+                                Image(systemName: queue.isRunning ? "pause.fill" : (queue.problem == nil ? "play.fill" : "arrow.clockwise"))
+                                    .frame(width: 44, height: 44)
+                            }
+                            .accessibilityLabel(LoxisL10n.tr(queue.isRunning ? "ldrive.pause" : (queue.problem == nil ? "ldrive.resume" : "common.retry")))
+                            Button(role: .destructive) { confirmCancellation = true } label: {
+                                Image(systemName: "xmark.circle").frame(width: 44, height: 44)
+                            }
+                            .accessibilityLabel(LoxisL10n.tr("ldrive.cancel_all"))
+                            .confirmationDialog(LoxisL10n.tr("ldrive.cancel_all"), isPresented: $confirmCancellation, titleVisibility: .visible) {
+                                Button(LoxisL10n.tr("ldrive.cancel_all"), role: .destructive) { queue.cancelAll() }
+                                Button(LoxisL10n.tr("common.cancel"), role: .cancel) {}
+                            }
                         }
                     }
                     if let failure = queue.problem {
@@ -57,7 +65,11 @@ struct WatchDriveQueueBar: View {
                     } else if queue.reconnecting {
                         ProgressView(LoxisL10n.tr("ldrive.reconnect"))
                     } else if let progress = queue.progress {
-                        ProgressView(value: Double(progress.bytesTransferred), total: Double(max(1, progress.totalSize)))
+                        if progress.totalSize > 0 {
+                            ProgressView(value: Double(min(progress.bytesTransferred, progress.totalSize)), total: Double(progress.totalSize))
+                        } else {
+                            ProgressView()
+                        }
                         Text(details(progress)).monospacedDigit().foregroundStyle(.secondary)
                     } else if queue.isRunning { ProgressView() }
                     if expanded {
@@ -71,9 +83,12 @@ struct WatchDriveQueueBar: View {
                     Label(status, systemImage: "checkmark.circle").fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     if let file = queue.lastDownload {
-                        ShareLink(item: file) { Image(systemName: "square.and.arrow.up") }
+                        ShareLink(item: file) {
+                            Label(LoxisL10n.tr("common.share"), systemImage: "square.and.arrow.up")
+                                .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        }
                     }
-                    Button { queue.status = nil } label: { Image(systemName: "xmark") }
+                    Button { queue.status = nil } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
                         .accessibilityLabel(LoxisL10n.tr("common.close"))
                 }
             }
@@ -84,7 +99,8 @@ struct WatchDriveQueueBar: View {
     }
 
     private func details(_ progress: WatchFSTransferUpdate) -> String {
-        var label = driveSize(progress.bytesTransferred) + " / " + driveSize(progress.totalSize)
+        var label = driveSize(progress.bytesTransferred)
+        if progress.totalSize > 0 { label += " / " + driveSize(progress.totalSize) }
         let speed = queue.bytesPerSecond
         if speed >= 1, progress.bytesTransferred < progress.totalSize {
             let seconds = Double(progress.totalSize - progress.bytesTransferred) / speed

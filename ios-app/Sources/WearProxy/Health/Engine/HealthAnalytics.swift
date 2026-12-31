@@ -442,11 +442,19 @@ enum HealthAnalytics {
                                      sleepingHR: sleep.sleepingHR, sleepingHRV: sleep.sleepingHRV, evidence: sleep.evidence)
                 }
                 let completions = ambiguous ? sessions : Array(sessions.prefix(1))
+                let signalObservation: EnergyRecordedSignals?
+                if let sole, !ambiguous, !unresolved, (observations[key] ?? []).count <= 1,
+                   (observations[key] ?? []).allSatisfy({ eligibleScoreIDs.contains($0.id) && !overlappingProofs.contains($0.id) }) {
+                    signalObservation = EnergyDashboardAdapter.recordedSignals(session: sole, authorizedIDs: eligibleScoreIDs,
+                        validatedIDs: Set((groups[key] ?? []).map(\.id)))
+                } else { signalObservation = nil }
                 for session in completions {
                     dashboardNights.append(.init(end: session.end, zone: context != nil ? session.zone : nil,
                         sessionID: ambiguous ? nil : night.scoreAssessment.sessionID, evidence: evidence,
                         ambiguous: ambiguous, incomplete: unresolved,
-                        missingCompletion: night.scoreAssessment.reason == .missingCompletion))
+                        missingCompletion: night.scoreAssessment.reason == .missingCompletion, recordedSignals: signalObservation,
+                        stagedBPM: signalObservation == nil ? nil : EnergyDashboardAdapter.stagedBPM(session: session, sleep: evidence,
+                                                                                                    stages: night.stageWindows)))
                 }
             }
             return night

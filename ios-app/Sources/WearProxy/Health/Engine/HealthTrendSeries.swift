@@ -3,19 +3,24 @@ import Foundation
 /// Local display only. A missing bucket is nil, never a zero or a carried-forward sample.
 enum HealthTrendPeriod: String, CaseIterable, Hashable, Sendable { case day, week, month }
 enum HealthTrendMetric: String, CaseIterable, Hashable, Sendable {
-    case energy, steps, activeKcal, floors, daylight, heart, resting, rmssd, sdnn, stress
-    case fat, muscle, phase, water, temp, oxygen
-    var additive: Bool { [.steps, .activeKcal, .floors, .daylight].contains(self) }
+    case energy, steps, distance, totalKcal, activeKcal, floors, daylight, heart, resting, rmssd, sdnn, stress
+    case fat, muscle, phase, water, wristTemp, temp, oxygen, breathing, sweatLoss, respiratoryRate, vo2Max
+    var additive: Bool { [.steps, .distance, .activeKcal, .totalKcal, .floors, .daylight].contains(self) }
     var unit: String {
         switch self {
-        case .activeKcal: return LoxisL10n.tr("health.unit.kcal")
+        case .breathing: return LoxisL10n.tr("health.unit.s")
+        case .sweatLoss: return LoxisL10n.tr("health.unit.ml")
+        case .respiratoryRate: return LoxisL10n.tr("health.unit.per_min")
+        case .vo2Max: return LoxisL10n.tr("health.unit.ml_kg_min")
+        case .distance: return LoxisL10n.tr("health.unit.m")
+        case .activeKcal, .totalKcal: return LoxisL10n.tr("health.unit.kcal")
         case .daylight: return LoxisL10n.tr("health.unit.min")
         case .heart, .resting: return LoxisL10n.tr("health.unit.bpm")
         case .rmssd, .sdnn: return LoxisL10n.tr("health.unit.ms")
         case .fat, .oxygen: return "%"
         case .muscle: return LoxisL10n.tr("health.unit.kg")
         case .phase: return "°"
-        case .temp: return "°C"
+        case .wristTemp, .temp: return "°C"
         default: return ""
         }
     }
@@ -23,16 +28,22 @@ enum HealthTrendMetric: String, CaseIterable, Hashable, Sendable {
         switch kind {
         case "energy": return [.energy]
         case "steps": return [.steps]
-        case "calories": return [.activeKcal]
+        case "distance": return [.distance]
+        case "calories": return [.totalKcal, .activeKcal]
         case "floors": return [.floors]
         case "daylight": return [.daylight]
-        case "heartRate", "restingHeartRate": return [.heart, .resting]
+        case "heartRate": return [.heart, .resting]
+        case "restingHeartRate": return [.resting, .heart]
         case "hrv": return [.rmssd, .sdnn]
         case "stress": return [.stress, .rmssd, .sdnn]
         case "bia": return [.fat, .muscle]
         case "mfbia": return [.phase, .water]
-        case "skinTemp": return [.temp]
+        case "skinTemp": return [.wristTemp, .temp]
         case "spo2": return [.oxygen]
+        case "breathing": return [.breathing]
+        case "sweatLoss": return [.sweatLoss]
+        case "respiratoryRate": return [.respiratoryRate]
+        case "vo2Max": return [.vo2Max]
         default: return []
         }
     }
@@ -52,7 +63,7 @@ struct HealthTrendHistoryRequest: Equatable {
     }
 }
 
-enum HealthTrendBasis: Hashable, Sendable { case point, delta, dayValue, dayCounter }
+enum HealthTrendBasis: Hashable, Sendable { case point, flaggedPoint, delta, dayValue, dayCounter }
 struct HealthTrendObservation: Hashable, Sendable {
     let metric: HealthTrendMetric
     let source: String
@@ -73,6 +84,14 @@ struct HealthTrendSlot: Identifiable {
     var minimum: Double?
     var maximum: Double?
     var run = 0
+    /// Retained low-quality readings are individual observations, never inputs to an average.
+    var flagged: [HealthTrendObservation] = []
+    var midpoint: Date { id.addingTimeInterval(end.timeIntervalSince(id) / 2) }
+    /// Explicit temporal edges: a width ratio on a continuous Date scale has no categorical bandwidth.
+    var barInterval: DateInterval {
+        let pad = end.timeIntervalSince(id) * 0.17
+        return DateInterval(start: id.addingTimeInterval(pad), end: end.addingTimeInterval(-pad))
+    }
 }
 enum HealthTrendSeries {
     /// Reconcile one source/bin; an overlapping conflict is unknown, not a partial total.
@@ -115,6 +134,28 @@ enum HealthTrendSeries {
         }
     }
 
+    /// A source only qualifies for this menu if it has a reading in the displayed interval.
+    /// Never relabel a Samsung measurement as Wear OS, even when it is the only source.
+    static func visibleSources(_ rows: [HealthTrendObservation], metric: HealthTrendMetric,
+                               period: HealthTrendPeriod, now: Date, calendar: Calendar) -> [String] {
+        guard let floor = intervals(period, now: now, calendar: calendar).first?.start else { return [] }
+        let candidates = Dictionary(grouping: rows.filter { $0.metric == metric && $0.end >= floor && $0.end <= now &&
+            $0.start <= $0.end && $0.value.isFinite }, by: \.source)
+        return candidates.compactMap { (source, samples) -> String? in
+            let plotted = slots(samples, metric: metric, source: source, period: period, now: now, calendar: calendar)
+            if plotted.contains(where: { $0.value != nil || !$0.flagged.isEmpty }) { return source }
+            // Hourly charts can also display a real, separately identified day summary.
+            if period == .day && samples.contains(where: { $0.basis == .dayValue || $0.basis == .dayCounter }),
+               slots(samples, metric: metric, source: source, period: .week, now: now, calendar: calendar).last?.value != nil {
+                return source
+            }
+            return nil
+        }.sorted { lhs, rhs in
+            let lw = lhs == "wear", rw = rhs == "wear"
+            return lw == rw ? lhs < rhs : lw
+        }
+    }
+
     static func slots(_ observations: [HealthTrendObservation], metric: HealthTrendMetric, source: String,
                       period: HealthTrendPeriod, now: Date, calendar: Calendar) -> [HealthTrendSlot] {
         let bins = intervals(period, now: now, calendar: calendar)
@@ -137,7 +178,8 @@ enum HealthTrendSeries {
                     slot.value = total; slot.minimum = total; slot.maximum = total
                 }
             } else {
-                let values = rows.map(\.value)
+                slot.flagged = rows.filter { $0.basis == .flaggedPoint }.sorted { $0.end < $1.end }
+                let values = rows.filter { $0.basis != .flaggedPoint }.map(\.value)
                 if !values.isEmpty {
                     slot.minimum = values.min(); slot.maximum = values.max()
                     slot.value = values.reduce(0,+) / Double(values.count)
@@ -220,6 +262,10 @@ extension HealthTrendSeries {
             case "wear", "samsung": sourceFamily = r.source
             case "googleHealth": guard r.googleAccountNamespace != nil else { continue }; sourceFamily = "google"
             case "appleHealthImport": sourceFamily = "apple"
+            case "fileImport":
+                guard HealthLocalImportPolicy.archivedVitals.contains(r.kind),
+                      r.importSourceID != nil, (try? r.validate()) != nil else { continue }
+                sourceFamily = "file"
             default: continue
             }
             let src = r.importSourceID.map { sourceFamily + ":" + $0 } ?? sourceFamily
@@ -237,13 +283,25 @@ extension HealthTrendSeries {
                 // slots() admits measured deltas only when wholly contained in the selected bin;
                 // daily reconciliation ignores deltas already covered by its counter snapshot.
                 if r.endMs > r.startMs { emit("steps",0...1_000_000,.delta) }
+            case (.distance,"distance"):
+                if r.endMs > r.startMs || r.values["dailyTotal"] == nil { emit("meters",0...1_000_000,.delta) }
+                emit("dailyTotal",0...1_000_000,.dayCounter)
+            case (.totalKcal,"calories") where r.values["includesBmr"] == 1 && r.values["active"] != 1:
+                if r.endMs > r.startMs || r.values["dailyTotal"] == nil { emit("kcal",0...20_000,.delta) }
+                emit("dailyTotal",0...20_000,.dayCounter)
             case (.activeKcal,"calories"):
                 // An absent includesBmr is NOT proof that this is active-only energy.
-                if r.values["includesBmr"] == 0 { emit("kcal",0...20_000,.delta) }
+                if r.values["includesBmr"] == 0 || (r.values["includesBmr"] == nil && r.values["active"] == 1) {
+                    if r.endMs > r.startMs || r.values["dailyTotal"] == nil { emit("kcal",0...20_000,.delta) }
+                    emit("dailyTotal",0...20_000,.dayCounter)
+                }
             case (.floors,"floors"): emit("floors",0...10_000,.delta)
             case (.daylight,"daylight"): emit("daylightMinutes",0...1440,.delta)
             case (.heart,"heartRate") where r.quality == "measured": emit("bpm",1...300)
-            case (.resting,"restingHeartRate") where r.quality == "measured":
+            case (.resting,"restingHeartRate"), (.respiratoryRate,"respiratoryRate"):
+                guard r.quality == "measured" else { continue }
+                let key = metric == .resting ? "bpm" : "breathsPerMinute"
+                let range: ClosedRange<Double> = metric == .resting ? 1...300 : 0.1...100
                 if sourceFamily == "google" {
                     // Provider resting HR is a civil-date aggregate; legacy UTC anchors alone are not proof.
                     var civil = Calendar(identifier: .gregorian); civil.timeZone = calendar.timeZone
@@ -251,12 +309,37 @@ extension HealthTrendSeries {
                        let m = r.values["calendarMonth"].flatMap(Int.init(exactly:)),
                        let d = r.values["calendarDay"].flatMap(Int.init(exactly:)),
                        let date = civil.date(from: DateComponents(year:y,month:m,day:d)),
-                       let v = r.values["bpm"], (1...300).contains(v) {
+                       let v = r.values[key], range.contains(v) {
                         result.append(.init(metric,src,date,v,basis:.dayValue))
                     }
-                } else { emit("bpm",1...300) }
+                } else { emit(key,range) }
             case (.rmssd,"hrv") where r.quality == "measured": emit("rmssdMs",0.001...1700)
             case (.sdnn,"hrv") where r.quality == "measured": emit("sdnnMs",0.001...1700)
+            case (.rmssd,"stress"), (.sdnn,"stress"):
+                // These values come from the same measured stress-session sensor
+                // fields displayed on the HRV tile. Do not count a nearby native
+                // HRV reading twice or create a stress score from these values.
+                let assessment = StressIndexPresentation(r)
+                guard assessment.status != .invalid else { continue }
+                let key = metric == .rmssd ? "rmssdMs" : "sdnnMs"
+                guard let value = metric == .rmssd ? assessment.rmssdMs : assessment.sdnnMs,
+                      (0.001...1700).contains(value) else { continue }
+                let duplicate = records.contains { sample in
+                    guard sample.kind == "hrv", sample.source == r.source,
+                          sample.quality == "measured", let v = sample.values[key],
+                          v.isFinite, (0.001...1700).contains(v) else { return false }
+                    return abs(Double(sample.endMs) - Double(r.endMs)) <= 30_000
+                }
+                guard !duplicate else { continue }
+                let basis: HealthTrendBasis
+                switch assessment.status {
+                case .automaticHRV, .scored, .buildingBaseline: basis = .point
+                default: basis = .flaggedPoint
+                }
+                result.append(.init(metric, src, end, value, basis: basis))
+            case (.breathing,"breathing"): emit("durationSec",0.001...86_400)
+            case (.sweatLoss,"sweatLoss"): emit("sweatLossMl",0...20_000)
+            case (.vo2Max,"vo2Max") where r.quality == "measured": emit("mlKgMin",0.1...150)
             case (.stress,"stress"):
                 let assessment = StressIndexPresentation(r)
                 if assessment.method == .pairedV2, case let .scored(v) = assessment.status {
@@ -266,9 +349,17 @@ extension HealthTrendSeries {
             case (.muscle,"bia"): emit("skeletalMuscleMassKg",0...300)
             case (.phase,"mfbia"), (.water,"mfbia"):
                 mf[src,default:[]].append(r)
-            case (.oxygen,"spo2") where r.quality == "measured":
-                if let accuracy = r.values["accuracy"], accuracy <= 0 { continue }
-                emit("percent",1...100)
+            case (.wristTemp,"skinTemp") where r.quality == "measured":
+                // Match the watch's measured skin channel. Ambient and nightly deltas are not substitutes.
+                emit("celsius",10...45)
+            case (.oxygen,"spo2"):
+                guard let pct = r.values["percent"], (1...100).contains(pct) else { continue }
+                // A terminal Samsung reading can be retained with accuracy == 0. Do not silently
+                // discard it or mix it into a trend; explicit sensor errors are not a measurement.
+                if let accuracy = r.values["accuracy"], accuracy < 0 { continue }
+                let flagged = r.quality != "measured" || (sourceFamily != "google" &&
+                    (r.values["accuracy"] == 0 || pct <= 75))
+                emit("percent",1...100,flagged ? .flaggedPoint : .point)
             default: break
             }
         }

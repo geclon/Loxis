@@ -46,7 +46,7 @@ struct NightReportCard: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             signal(LoxisL10n.tr("health.feature.motion"), bit: 1, color: .blue)
-            signal(LoxisL10n.tr("health.widget.bpm"), bit: 2, color: .pink)
+            signal(LoxisL10n.tr("health.sleep.signal.hr_short"), bit: 2, color: .pink)
             signal("IBI", bit: 4, color: .teal)
             if let a = report.stats["batteryStart"], let b = report.stats["batteryEnd"] {
                 Divider()
@@ -70,7 +70,7 @@ struct NightReportCard: View {
         }
         .font(.subheadline.monospacedDigit())
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
     private func column(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -138,6 +138,6 @@ struct SleepDiagnosticsCard: View {
         }
         .font(.subheadline.monospacedDigit())
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }

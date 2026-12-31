@@ -85,7 +85,8 @@ struct WatchDestinationView: View {
                 if target.action == .extract, connected { archiveSection }
             }
             .disabled(target.action != .trash && (loading || submitting || finished))
-            .softTopScrollEdge()
+            .listStyle(.insetGrouped)
+            .workspaceForm()
             .safeAreaInset(edge: .bottom) { footer }
             .navigationTitle(target.action.title)
             .navigationBarTitleDisplayMode(.inline)
@@ -198,16 +199,19 @@ struct WatchDestinationView: View {
             } label: {
                 if target.action == .trash && !finished {
                     Label(confirmTitle, systemImage: "trash")
-                        .frame(maxWidth: .infinity).frame(minHeight: 30)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 } else {
-                    Text(confirmTitle).frame(maxWidth: .infinity)
+                    Text(confirmTitle).frame(maxWidth: .infinity, minHeight: 44)
                 }
             }
             .buttonStyle(.borderedProminent)
             .tint(target.action == .trash && !finished ? Color.red : BridgePalette.accent)
             .disabled(blocked)
         }
-        .padding().background(.bar)
+        .padding(.horizontal, WorkspaceStyle.inset)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider().accessibilityHidden(true) }
     }
 
     private var confirmTitle: String {

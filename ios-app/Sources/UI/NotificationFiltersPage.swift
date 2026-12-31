@@ -26,13 +26,13 @@ struct NotificationFiltersPage: View {
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .padding(.vertical, 3)
+                        .padding(.vertical, 6)
                     } icon: {
                         Image("RoundWatch")
                             .renderingMode(.template)
                             .resizable().scaledToFit()
                             .frame(width: 24, height: 24)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(WorkspaceStyle.action)
                             .accessibilityHidden(true)
                     }
                     .accessibilityElement(children: .combine)
@@ -57,7 +57,7 @@ struct NotificationFiltersPage: View {
                 Text(LoxisL10n.tr("watch.filters.reverse"))
             }
         }
-        .softTopScrollEdge()
+        .workspaceForm()
         .toolbar(.hidden, for: .tabBar)
         .task(id: scenePhase) {
             if scenePhase == .active { await notifications.refreshAuthorizationStatus() }
@@ -113,7 +113,7 @@ private struct PhoneToWatchFilters: View {
             statusSection
             filtersBody
         }
-        .softTopScrollEdge()
+        .workspaceForm()
         .navigationTitle(LoxisL10n.tr("watch.filters.direction"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -231,6 +231,7 @@ private struct PhoneToWatchFilters: View {
                     Button { search = "" } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
+                            .frame(minWidth: 44, minHeight: 44)
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel(LoxisL10n.tr("common.clear"))

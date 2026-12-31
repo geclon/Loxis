@@ -10,8 +10,12 @@ struct WatchContactsView: View {
     var body: some View {
         Form {
             Section(LoxisL10n.tr("contacts.section.access")) {
-                Text(permissionText)
-                    .font(.subheadline)
+                Label {
+                    Text(permissionText).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "person.crop.circle")
+                        .foregroundStyle(WorkspaceStyle.action)
+                }
                 if let diagnostic = BridgeDiagnosticMapper.mapContactsAuthorization(coordinator.authorizationStatus) {
                     Text(diagnostic.hint)
                         .font(.caption)
@@ -56,7 +60,7 @@ struct WatchContactsView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .softTopScrollEdge()
+        .workspaceForm()
     }
 
     private var permissionText: String {

@@ -1753,3 +1753,29 @@
 "health.field.yes" = "Oui";
 "health.field.no" = "Non";
 "health.field.asleep" = "Endormi";
+
+// Test52 dashboard and chart UI
+"health.sleep.signal.hr_short" = "FC";
+"health.dashboard.overview" = "Vue d’ensemble";
+"health.trend.totalKcal" = "Énergie totale (repos compris)";
+"health.trend.wristTemp" = "Température du poignet";
+"health.trend.lowQualityExcluded" = "Les mesures de faible qualité sont affichées séparément et exclues des statistiques.";
+"health.trend.tempBaselineMissing" = "La référence nécessite sept nuits précédentes de température du poignet provenant de la même source.";
+"health.trend.rangeHint" = "Chaque barre va du minimum au maximum ; le point indique la moyenne.";
+"health.trend.todayTotal" = "Total du jour";
+"health.ecg.quality.artifact_fraction_unavailable" = "La proportion de signal de faible qualité n’a pas été vérifiée séparément pour cet enregistrement.";
+
+// Test52 Energy and privacy UI
+"health.energy.overnight.title" = "Indice nocturne préliminaire";
+"health.energy.overnight.coverage" = "Facteurs nocturnes : %1$lld/3 · Nuits vérifiées : %2$lld";
+"health.energy.overnight.method" = "Cette estimation de bien-être utilise uniquement les facteurs mesurés. Poids relatifs : réserve de sommeil 37, fréquence cardiaque 31, VFC 13. L’activité et la température sont exclues. Ne la comparez pas au score d’énergie complet.";
+"health.energy.observations" = "Signaux enregistrés";
+"health.energy.windows" = "Fenêtres de 30 secondes avec signal";
+"health.energy.median" = "Fréquence cardiaque médiane enregistrée";
+"health.energy.full" = "Score d’énergie complet";
+"health.energy.recording_note" = "Ces fenêtres contiennent des mesures, pas forcément du sommeil. Les lacunes ne sont pas comptées.";
+"health.energy.missing_factors" = "Facteurs non évalués";
+"health.energy.reserve" = "Réserve de sommeil";
+"health.privacy.records_hidden" = "Données de santé masquées";
+
+"health.trend.file" = "Fichier importé";

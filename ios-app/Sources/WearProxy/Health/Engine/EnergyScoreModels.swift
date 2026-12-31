@@ -199,6 +199,21 @@ struct EnergyInsight: Equatable, Sendable {
     let factorID: EnergyFactorID?
 }
 
+/// Descriptive measurements, not sleep duration, a clinical interpretation, or an Energy score.
+struct EnergyRecordedSignals: Equatable, Sendable {
+    let windows: Int // Distinct 30-second recording windows with a real motion, HR or beat observation.
+    let medianWindowBPM: Double?
+}
+
+/// A descriptive Loxis overnight index. Never persisted/exported as reference Energy or plotted with it.
+struct EnergyOvernightEstimate: Equatable, Sendable {
+    let value: Int
+    let nights: Int
+    let includesHR: Bool
+    let includesHRV: Bool
+    var factorCount: Int { 1 + (includesHR ? 1 : 0) + (includesHRV ? 1 : 0) }
+}
+
 struct EnergyDashboardDay: Identifiable, Equatable, Sendable {
     let id: Date
     let timeZoneIdentifier: String?
@@ -212,6 +227,11 @@ struct EnergyDashboardDay: Identifiable, Equatable, Sendable {
     let activityDays: Int
     let sleepNights: Int
     let sleepSessionID: String?
+    var recordedSignals: EnergyRecordedSignals? = nil
+    var overnightEstimate: EnergyOvernightEstimate? = nil
+    var hasPartialEvidence: Bool {
+        recordedSignals != nil || factors.contains { $0.score != nil } || sleepNights > 0 || activityDays > 0
+    }
 }
 
 struct HealthNapSummary: Identifiable, Equatable, Sendable {

@@ -71,10 +71,29 @@ struct EnergyTrendView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(LoxisL10n.tr("health.energy.trend"))
+            Text(LoxisL10n.tr(plotted.isEmpty ? "health.trend.day" : "health.energy.trend"))
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            chart
+            if !plotted.isEmpty {
+                chart
+            } else {
+                // A selected day is not a score: do not draw a full-height bar at 100 on an empty plot.
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(slots) { slot in
+                            Button { select(slot) } label: {
+                                Text(slot.formatted(.dateTime.day()))
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .background(slot.index == selection ? Color.blue.opacity(0.13) : .clear, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(slot.formatted(.dateTime.weekday(.wide).month(.wide).day()))
+                            .accessibilityAddTraits(slot.index == selection ? .isSelected : [])
+                        }
+                    }
+                }
+            }
         }
         .healthCard()
     }

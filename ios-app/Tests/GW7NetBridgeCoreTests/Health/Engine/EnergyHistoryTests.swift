@@ -243,6 +243,7 @@ final class EnergyHistoryTests: XCTestCase {
         XCTAssertEqual(days.map(\.activityDays), Array(repeating: 28, count: 7))
         XCTAssertEqual(days.map(\.sleepNights), Array(repeating: 7, count: 7))
         XCTAssertTrue(days.allSatisfy { $0.displayedScore != nil && $0.availability == .available })
+        XCTAssertTrue(days.allSatisfy { $0.overnightEstimate == nil })
         XCTAssertNil(days.first?.delta)
         for (previous, day) in zip(days, days.dropFirst()) {
             XCTAssertEqual(day.delta, try XCTUnwrap(day.displayedScore) - XCTUnwrap(previous.displayedScore))
@@ -299,6 +300,52 @@ final class EnergyHistoryTests: XCTestCase {
         XCTAssertEqual(rows.last?.timeZoneIdentifier, zone.identifier)
         XCTAssertNil(rows.last?.displayedScore)
         XCTAssertNil(rows.last?.delta)
+    }
+
+    func testPreliminaryOvernightIndexIsSeparateAndRenormalizesOnlyObservedFactors() throws {
+        func run(_ dates: [Int], hr: Double? = 70, hrv: Double? = nil, staged: Double? = nil,
+                 knownZone: Bool = true, conflict: Bool = false, missingEnd: Bool = false,
+                 changeAdapter: Bool = false, oldMissingEnd: Bool = false,
+                 oldRate: Double? = nil) throws -> EnergyDashboardDay {
+            let nights: [EnergyDashboardAdapter.Night] = dates.map { d in
+                let observation = night(d, hr: d == dates.first ? oldRate ?? hr : hr, hrv: hrv, version: changeAdapter && d == dates.first ? "other" : "fixture")
+                return .init(end: date(2024, 12, d, 7), zone: knownZone ? utc : nil, sessionID: observation.evidence.sessionID,
+                             evidence: observation, ambiguous: d == dates.last && conflict,
+                             missingCompletion: (d == dates.last && missingEnd) || (d == dates.first && oldMissingEnd), stagedBPM: staged)
+            }
+            let days = EnergyDashboardAdapter.days(now: today.addingTimeInterval(12 * 3600), viewerCalendar: history.calendar,
+                profile: nil, nights: nights, activities: [], temperature: { _, _, _ in nil })
+            return try XCTUnwrap(days.last)
+        }
+        let day = try run([26, 27, 28])
+        XCTAssertNil(day.displayedScore)
+        XCTAssertNil(day.delta)
+        XCTAssertNil(day.tier)
+        let estimate = try XCTUnwrap(day.overnightEstimate)
+        XCTAssertTrue(estimate.includesHR)
+        XCTAssertFalse(estimate.includesHRV)
+        XCTAssertEqual(estimate.nights, 3)
+        XCTAssertEqual(estimate.factorCount, 2)
+        let reserve = try XCTUnwrap(day.result?.sleepReserve?.value)
+        let hr = try XCTUnwrap(day.result?.sleepingHR?.value)
+        let raw = (37 * (try XCTUnwrap(EnergyScoreScale.d(reserve))) + 31 * (try XCTUnwrap(EnergyScoreScale.d(hr)))) / 68
+        XCTAssertEqual(estimate.value, Int(try XCTUnwrap(EnergyScoreScale.b(raw)).rounded()))
+        let bpmOnly = try run([26, 27, 28], hr: nil, staged: 72)
+        XCTAssertNotNil(bpmOnly.overnightEstimate)
+        XCTAssertNil(bpmOnly.result?.sleepingHR) // The alternative never trains the reference statistic.
+        XCTAssertNil(bpmOnly.result?.sleepingHRV) // No IBI inferred from BPM.
+        XCTAssertEqual(try run([26, 27, 28], hrv: 35).overnightEstimate?.factorCount, 3)
+        XCTAssertNil(try run([27, 28]).overnightEstimate)
+        XCTAssertNil(try run([24, 27, 28]).overnightEstimate)
+        XCTAssertEqual(try run([24, 26, 27, 28], oldRate: 150).overnightEstimate, estimate)
+        XCTAssertEqual(try run([25, 26, 27, 28], oldMissingEnd: true, oldRate: 150).overnightEstimate, estimate)
+        XCTAssertEqual(try run([25, 26, 27, 28], changeAdapter: true).overnightEstimate, estimate)
+        XCTAssertEqual(try run([25, 26, 27, 28]).overnightEstimate?.nights, 4)
+        XCTAssertNil(try run([26, 27, 28], hr: nil).overnightEstimate)
+        XCTAssertNil(try run([26, 27, 28], knownZone: false).overnightEstimate)
+        XCTAssertNil(try run([26, 27, 28], conflict: true).overnightEstimate)
+        XCTAssertNil(try run([26, 27, 28], missingEnd: true).overnightEstimate)
+        XCTAssertNil(try run([26, 27, 28], changeAdapter: true).overnightEstimate)
     }
 
     func testViewerZoneOrMissingCaptureProvenanceCannotProduceAggregate() throws {

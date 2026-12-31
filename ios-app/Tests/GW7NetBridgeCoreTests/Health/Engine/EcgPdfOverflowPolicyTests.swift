@@ -76,6 +76,18 @@ final class EcgPdfOverflowPolicyTests: XCTestCase {
         XCTAssertGreaterThan(try ink(x: x, y: 151), 140)
     }
 
+    func testHistoricalZeroDoesNotBecomeAnArtifactFreeClaimInPDF() throws {
+        let input = record(quality: 0, bad: 0) { _ in 0 }
+        let document = try XCTUnwrap(PDFDocument(data: ECGWellnessPDF.make(record: input)))
+        let text = try XCTUnwrap(document.page(at: 0)?.string)
+        let grade = LoxisL10n.tr("health.ecg.quality.summary", LoxisL10n.tr("health.ecg.quality.good"))
+        let zero = Double.zero.formatted(.percent)
+        XCTAssertTrue(text.contains(grade))
+        XCTAssertFalse(text.contains(LoxisL10n.tr("health.feature.ecg_pdf_flagged", zero)))
+        XCTAssertTrue(text.contains(ECGWellnessPDF.disclaimer))
+        XCTAssertEqual(input.ecgBadSqiPct, 0)
+    }
+
     func testEitherSubstantialThresholdUsesTrueGainContinuation() throws {
         // Duration alone: 0.5s out of 30s is less than 2%.
         let durationOnly = record(seconds: 30) { (1000..<1250).contains($0) ? 2500 : 0 }

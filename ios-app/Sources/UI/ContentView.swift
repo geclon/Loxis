@@ -15,15 +15,6 @@ private extension BridgeLinkPresentation.Headline {
         }
     }
 
-    var glow: Color {
-        switch self {
-        case .disconnected: return BridgePalette.standbyGlow
-        case .scanning, .waitingControls, .serviceUnavailable: return .orange
-        case .connected, .proxyReady: return .yellow
-        case .bothReady, .controlsReady: return BridgePalette.readyGlow
-        }
-    }
-
     var icon: String {
         switch self {
         case .disconnected: return "antenna.radiowaves.left.and.right.slash"
@@ -39,7 +30,6 @@ struct ContentView: View {
     @ObservedObject var bridge: BridgeController = .shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @State private var bridgeActivationCount = 0
     @State private var dismissedOutboxReceipt: UUID?
@@ -115,9 +105,9 @@ struct ContentView: View {
     private var tabs: some View {
         TabView(selection: tabSelection) {
             WorkspacePage(title: WorkspaceTab.bridge.title, path: $bridgePath) {
-                bridgeBackdrop
+                groupedBackdrop
             } content: {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
                     bridgeOverview
                     if let release = updates.available {
                         LoxisUpdateButton(release: release)
@@ -129,9 +119,8 @@ struct ContentView: View {
                         FilesSentNotice(transfer: bridge.watchTransferProgress)
                     }
                     networkStatus
-                    Divider()
                     BridgeTrafficSummary(metrics: bridge.metricsStore)
-                    Divider()
+                        .workspacePanel()
                     bridgeControls
                 }
                 .navigationDestination(for: BridgeDestination.self) { route in
@@ -175,8 +164,8 @@ struct ContentView: View {
                     .overlay {
                         if scenePhase == .background {
                             ZStack {
-                                Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
-                                Label("Health records hidden", systemImage: "lock.fill")
+                                WorkspaceStyle.canvas.ignoresSafeArea()
+                                Label(LoxisL10n.tr("health.privacy.records_hidden"), systemImage: "lock.fill")
                                     .font(.callout.weight(.medium)).foregroundStyle(.secondary)
                             }
                             .allowsHitTesting(false)
@@ -209,58 +198,33 @@ struct ContentView: View {
     }
 
     private var groupedBackdrop: some View {
-        Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
-    }
-
-    private var bridgeBackdrop: some View {
-        Color(uiColor: .systemBackground)
-            .overlay(alignment: .top) {
-                RadialGradient(
-                    colors: [
-                        currentStatus.glow.opacity(colorScheme == .light ? 0.54 : 0.30),
-                        currentStatus.glow.opacity(colorScheme == .light ? 0.24 : 0.10),
-                        .clear
-                    ],
-                    center: UnitPoint(x: 0.36, y: 0.08),
-                    startRadius: 12,
-                    endRadius: 310
-                )
-                .frame(height: 340)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.42), value: currentStatus)
-            }
-            .overlay(alignment: .bottom) {
-                if colorScheme == .light {
-                    LinearGradient(
-                        colors: [.clear, Color(uiColor: .systemGray5).opacity(0.72)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 82)
-                }
-            }
-            .ignoresSafeArea()
-            .accessibilityHidden(true)
+        WorkspaceStyle.canvas.ignoresSafeArea()
     }
 
     private var bridgeControls: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(LoxisL10n.tr("common.controls"))
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-                .padding(.bottom, 8)
 
-            backgroundSupport
-            Divider()
-            NavigationLink(value: BridgeDestination.settings) {
-                bridgeDestination(LoxisL10n.tr("bridge.settings.title"), detail: LoxisL10n.tr("bridge.settings.detail"), icon: "slider.horizontal.3")
+            VStack(spacing: 0) {
+                backgroundSupport
+                Divider()
+                NavigationLink(value: BridgeDestination.settings) {
+                    bridgeDestination(LoxisL10n.tr("bridge.settings.title"), detail: LoxisL10n.tr("bridge.settings.detail"), icon: "slider.horizontal.3")
+                }
+                .buttonStyle(WorkspacePressStyle())
+                Divider()
+                NavigationLink(value: BridgeDestination.diagnostics) {
+                    bridgeDestination(LoxisL10n.tr("bridge.diagnostics.title"), detail: LoxisL10n.tr("bridge.diagnostics.detail"), icon: "waveform.path.ecg")
+                }
+                .buttonStyle(WorkspacePressStyle())
             }
-            .buttonStyle(WorkspacePressStyle())
-            Divider()
-            NavigationLink(value: BridgeDestination.diagnostics) {
-                bridgeDestination(LoxisL10n.tr("bridge.diagnostics.title"), detail: LoxisL10n.tr("bridge.diagnostics.detail"), icon: "waveform.path.ecg")
-            }
-            .buttonStyle(WorkspacePressStyle())
+            .padding(.horizontal, WorkspaceStyle.inset)
+            .padding(.vertical, 4)
+            .workspaceCard()
         }
+        .padding(.top, 4)
     }
 
     @ViewBuilder
@@ -323,7 +287,7 @@ struct ContentView: View {
                         .disabled(bridge.watchTransferIsActive || bridge.watchBrowserLoading || bridge.watchBleWakeInProgress)
                 }
             }
-            banner.padding(.vertical, 8)
+            banner.workspacePanel()
         }
     }
 
@@ -357,9 +321,7 @@ struct ContentView: View {
             Divider()
             bleReadout
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .workspaceCard()
+        .workspacePanel()
     }
 
     private var bluetoothConnected: Bool {
@@ -477,10 +439,7 @@ struct ContentView: View {
     private var bridgeOverview: some View {
         let statusDetail = currentStatus.activeDetailKey(controlsWereReady: bridge.controlsWereReady)
             .map { LoxisL10n.tr($0) }
-        return VStack(alignment: .leading, spacing: 14) {
-            connectionRoute
-                .padding(.bottom, 4)
-
+        return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(statusDetail == nil ? currentStatus.title : LoxisL10n.tr("bridge.status.active"))
                     .font(.largeTitle.weight(.semibold))
@@ -493,6 +452,8 @@ struct ContentView: View {
                         .contentTransition(.opacity)
                 }
             }
+
+            connectionRoute
 
             if let diagnostic = bridge.bridgeDiagnostic {
                 diagnosticBanner(diagnostic)
@@ -524,7 +485,7 @@ struct ContentView: View {
                 .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .workspacePanel()
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: statusDetail ?? currentStatus.title)
     }
 
@@ -552,9 +513,7 @@ struct ContentView: View {
                 .buttonStyle(.bordered)
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .workspaceCard()
     }
 
     private var connectionRoute: some View {
@@ -596,11 +555,7 @@ struct ContentView: View {
                 .frame(height: 2)
 
             Capsule()
-                .fill(LinearGradient(
-                    colors: [BridgePalette.accent.opacity(0.55), BridgePalette.accent, BridgePalette.accent.opacity(0.55)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                ))
+                .fill(BridgePalette.accent)
                 .frame(height: 2)
                 .scaleEffect(x: linked ? 1 : 0.04, y: 1)
                 .opacity(linked ? 1 : 0)
@@ -696,7 +651,7 @@ struct ContentView: View {
                 Text(detail).font(.footnote).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "chevron.right")
+            Image(systemName: "chevron.forward")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.tertiary)
                 .accessibilityHidden(true)
@@ -747,7 +702,7 @@ struct ContentView: View {
             }
             LoxisUpdateSettings(updates: updates, automatic: $automaticUpdates)
         }
-        .softTopScrollEdge()
+        .workspaceForm()
         .navigationTitle(LoxisL10n.tr("bridge.settings.nav_title"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -812,7 +767,7 @@ struct ContentView: View {
                 )
             }
         }
-        .softTopScrollEdge()
+        .workspaceForm()
         .navigationTitle(LoxisL10n.tr("bridge.diagnostics.title"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -861,9 +816,7 @@ private struct BridgePowerButtonStyle: ButtonStyle {
 }
 
 enum BridgePalette {
-    static let accent = adaptive(dark: (0.33, 0.88, 0.78), light: (0.15, 0.34, 0.73))
-    static let readyGlow = adaptive(dark: (0.33, 0.88, 0.78), light: (0.28, 0.80, 0.59))
-    static let standbyGlow = adaptive(dark: (0, 0, 0), light: (0.69, 0.77, 0.93))
+    static let accent = WorkspaceStyle.action
     static let warming = adaptive(dark: (1.00, 0.78, 0.32), light: (0.48, 0.35, 0.08))
     static let waiting = adaptive(dark: (1.00, 0.68, 0.38), light: (0.56, 0.30, 0.09))
     static let balanced = adaptive(dark: (0.71, 0.74, 1.00), light: (0.34, 0.29, 0.62))
@@ -1060,6 +1013,7 @@ private struct LogsSectionView: View {
     @State private var parkedLogID: Int?
     @State private var didCopyWiFiURL: Bool = false
     @State private var didCopyLogs: Bool = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var hasNewLogs: Bool {
@@ -1143,7 +1097,8 @@ private struct LogsSectionView: View {
                                 .font(.footnote.weight(.semibold))
                                 .padding(.horizontal, 12)
                                 .frame(minHeight: 44)
-                                .background(.regularMaterial, in: Capsule())
+                                .background(WorkspaceStyle.surface, in: Capsule())
+                                .overlay { Capsule().strokeBorder(Color(uiColor: .separator).opacity(0.32)).allowsHitTesting(false) }
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(BridgePalette.accent)
@@ -1167,7 +1122,7 @@ private struct LogsSectionView: View {
             } else {
                 ForEach(logsStore.entries) { entry in
                     Text(entry.text)
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .id(entry.id)
@@ -1177,53 +1132,63 @@ private struct LogsSectionView: View {
     }
 
     private var wifiLogServerBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "wifi")
-                .font(.caption)
-                .foregroundStyle(wifiLogServerURL.isEmpty ? Color.secondary : Color.green)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            HStack(spacing: 6) {
+                Image(systemName: "wifi")
+                    .font(.caption)
+                    .foregroundStyle(wifiLogServerURL.isEmpty ? Color.secondary : Color.green)
 
-            if wifiLogServerURL.isEmpty {
-                Text(wifiLogServerEnabled ? LoxisL10n.tr("bridge.logs.wifi_ip_unavailable") : LoxisL10n.tr("bridge.logs.wifi_disabled"))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Color.secondary)
-                    .lineLimit(1)
-            } else {
-                Text(wifiLogServerURL)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
+                if wifiLogServerURL.isEmpty {
+                    Text(wifiLogServerEnabled ? LoxisL10n.tr("bridge.logs.wifi_ip_unavailable") : LoxisL10n.tr("bridge.logs.wifi_disabled"))
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(wifiLogServerURL)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(Color.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
             }
 
-            Spacer(minLength: 4)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
 
-            if !wifiLogServerURL.isEmpty {
-                Button {
-                    guard let command = onCopyWiFiCommand() else { return }
-                    UIPasteboard.general.setItems(
-                        [["public.utf8-plain-text": command]],
-                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)]
-                    )
-                    didCopyWiFiURL = true
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 1_500_000_000)
-                        didCopyWiFiURL = false
+            HStack(spacing: 8) {
+                if !wifiLogServerURL.isEmpty {
+                    Button {
+                        guard let command = onCopyWiFiCommand() else { return }
+                        UIPasteboard.general.setItems(
+                            [["public.utf8-plain-text": command]],
+                            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)]
+                        )
+                        didCopyWiFiURL = true
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            didCopyWiFiURL = false
+                        }
+                    } label: {
+                        Image(systemName: didCopyWiFiURL ? "checkmark" : "doc.on.doc")
+                            .font(.caption)
+                            .foregroundStyle(didCopyWiFiURL ? Color.green : WorkspaceStyle.action)
+                            .frame(minWidth: 44, minHeight: 44)
                     }
-                } label: {
-                    Image(systemName: didCopyWiFiURL ? "checkmark" : "doc.on.doc")
-                        .font(.caption)
-                        .foregroundStyle(didCopyWiFiURL ? Color.green : Color.blue)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(LoxisL10n.tr("bridge.logs.a11y.copy_command"))
+                }
+
+                Button(action: onToggleWiFiServer) {
+                    Text(LoxisL10n.tr(wifiLogServerEnabled ? "common.turn_off" : "bridge.logs.for_15_min"))
+                        .font(.caption.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(LoxisL10n.tr("bridge.logs.a11y.copy_command"))
-            }
-
-            Button(wifiLogServerEnabled ? LoxisL10n.tr("common.turn_off") : LoxisL10n.tr("bridge.logs.for_15_min"), action: onToggleWiFiServer)
-                .font(.caption)
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.blue)
+                .foregroundStyle(WorkspaceStyle.action)
                 .accessibilityLabel(wifiLogServerEnabled ? LoxisL10n.tr("bridge.logs.a11y.disable_wifi") : LoxisL10n.tr("bridge.logs.a11y.enable_wifi_15m"))
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
@@ -1268,8 +1233,8 @@ private struct LDropDeliveryReceipt: View {
                 .buttonStyle(.plain).foregroundStyle(.secondary)
                 .accessibilityLabel(Text(LoxisL10n.tr("watchfs.transfer.a11y_dismiss")))
         }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color.green.opacity(0.06)))
+        .padding(.horizontal, WorkspaceStyle.inset).padding(.vertical, 8)
+        .workspaceCard()
         .onAppear {
             if reduceMotion { revealed = true }
             else { withAnimation(.easeOut(duration: 0.4)) { revealed = true } }

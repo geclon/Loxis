@@ -52,6 +52,7 @@ struct HealthDashboardView: View {
     @State private var peer: String?
     @State private var capabilityRevision: UInt = 0
     @State private var enabled = false
+    @State private var editingDashboard = false
     @State private var syncing = false
     @State private var showSettings = false
     @State private var showGoogleSettings = false
@@ -112,23 +113,31 @@ struct HealthDashboardView: View {
                         snapshotHost.requestRefresh(retry: true)
                     }.font(.subheadline)
                 }
-                energy
-                sleep
                 if records.contains(where: { $0.source == "appleHealthImport" && $0.kind == "externalSleepStageV1" }) {
                     NavigationLink { ImportedSleepSourcesView(host: snapshotHost) } label: {
                         Label(LoxisL10n.tr("health.import.apple.sleep"), systemImage: "bed.double")
                     }
                 }
-                todayActivity
-                WorkoutSummaryCard(records: records.filter { $0.source != "googleHealth" })
-                DaylightSummaryCard(records: records, capabilities: capabilities)
-                vitals
+                if snapshotHost.state == .loaded {
+                    vitals
+                } else {
+                    HealthSnapshotPlaceholder(state: snapshotHost.state, emptyKey: "health.snapshot.empty") {
+                        snapshotHost.requestRefresh(retry: true)
+                    }.healthCard()
+                }
                 actions
                 history
                 Text(LoxisL10n.tr("health.feature.sleep_wellness"))
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            .padding(.horizontal).padding(.vertical, 12)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background {
+                if editingDashboard {
+                    Color.clear.contentShape(Rectangle()).onTapGesture {
+                        withAnimation(reduceMotion ? nil : .default) { editingDashboard = false }
+                    }.accessibilityHidden(true)
+                }
+            }
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .softTopScrollEdge()
@@ -209,7 +218,7 @@ struct HealthDashboardView: View {
             if let status {
                 Text(status).font(.subheadline.weight(.medium))
                     .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
                     .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
                     .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
                     .padding().allowsHitTesting(false)
@@ -320,148 +329,6 @@ struct HealthDashboardView: View {
         .healthCard()
     }
 
-    @ViewBuilder private var energy: some View {
-        if snapshotHost.state == .loaded, let day = dashboard?.energyDays.last {
-            NavigationLink(value: HealthRoute.energy) {
-                HealthEnergyCard(day: day)
-            }
-            .buttonStyle(HealthCardPressStyle(reduceMotion: reduceMotion))
-        } else {
-            HealthSnapshotPlaceholder(state: snapshotHost.state, emptyKey: "health.energy.reason.missingEvidence") {
-                snapshotHost.requestRefresh(retry: true)
-            }
-            .healthCard(tint: .cyan)
-        }
-    }
-
-    @ViewBuilder private var sleep: some View {
-        if let dashboard, let night = dashboard.latestNight {
-            NavigationLink(value: HealthRoute.sleep) {
-                HStack(spacing: 16) {
-                    ZStack {
-                        Circle().stroke(Color.indigo.opacity(0.12), lineWidth: 6)
-                        if let score = night.sleepScore {
-                            Circle().trim(from: 0, to: CGFloat(score) / 100)
-                                .stroke(Color.indigo, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                                .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.82), value: score)
-                            Text("\(score)").font(.title2.bold()).monospacedDigit()
-                        } else if let estimate = night.estimatedPrefixScore {
-                            Circle().trim(from: 0, to: CGFloat(estimate.value) / 100)
-                                .stroke(Color.orange, style: StrokeStyle(lineWidth: 5, lineCap: .round, dash: [4, 3]))
-                                .rotationEffect(.degrees(-90))
-                            Text("\(estimate.value)").font(.title2.bold()).monospacedDigit()
-                                .accessibilityLabel(LoxisL10n.tr("health.score.prefix.title"))
-                        } else {
-                            Image(systemName: "moon.stars.fill").foregroundStyle(.indigo)
-                        }
-                    }.frame(width: 62, height: 62)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(LoxisL10n.tr("health.score.dashboard_title")).font(.headline).foregroundStyle(.primary)
-                        let minutes = Int(night.coverageMinutes)
-                        Text(LoxisL10n.tr("health.dashboard.recorded_sleep", HealthVitalFormat.duration(minutes: minutes), night.end.formatted(date: .abbreviated, time: .omitted)))
-                        Text(LoxisL10n.tr("health.score.sleep_title") + ": " +
-                             (night.sleepScore.map { "\($0)/100" } ?? LoxisL10n.tr("health.score.unavailable")))
-                        if let estimate = night.estimatedPrefixScore {
-                            Text(LoxisL10n.tr("health.score.prefix.title") + ": \(estimate.value)/100 · " +
-                                 estimate.coverage.formatted(.percent.precision(.fractionLength(1...2))))
-                                .foregroundStyle(.orange)
-                        } else if let reason = night.estimatedPrefixReason {
-                            Text(LoxisL10n.tr("health.score.prefix.reason." + reason.rawValue))
-                                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                        }
-                        if let legacy = dashboard.readiness {
-                            Text(LoxisL10n.tr("health.score.legacy_readiness") + ": \(legacy)/100")
-                        }
-                    }.font(.caption).foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                }.healthCard(tint: .indigo)
-            }.buttonStyle(HealthCardPressStyle(reduceMotion: reduceMotion))
-        } else if let dashboard, !dashboard.naps.isEmpty {
-            NavigationLink(value: HealthRoute.sleep) {
-                Label(LoxisL10n.tr("health.sleep.naps"), systemImage: "moon.zzz")
-                    .healthCard(tint: .indigo)
-            }
-            .buttonStyle(.plain)
-        } else {
-            HealthSnapshotPlaceholder(state: snapshotHost.sleepPlaceholderState, emptyKey: snapshotHost.sleepEmptyKey) {
-                snapshotHost.requestRefresh(retry: true)
-            }
-            .healthCard(tint: .indigo)
-        }
-    }
-
-    private var todayActivity: some View {
-        let goal = 6_000.0
-        let stepsToday = HealthVitalCatalog.todayTotal(for: "steps", in: measurements)
-        let distanceToday = HealthVitalCatalog.todayTotal(for: "distance", in: measurements)
-        let caloriesToday = HealthVitalCatalog.todayTotal(for: "calories", in: measurements)
-        let count = stepsToday?.value ?? 0
-        let progress = min(max(count / goal, 0), 1)
-        let distanceLabel = distanceToday.map { total in
-            let meters = total.value
-            return meters >= 1_000 ? HealthVitalFormat.joined(meters / 1_000, "km", fraction: 1...1) : HealthVitalFormat.joined(Double(Int(meters)), "m", fraction: 0...0)
-        }
-        // Older records don't distinguish resting energy. Never attribute an unclassified total to walking.
-        let totalBurn = HealthVitalCatalog.caloriesIncludeBmr(in: measurements) ? caloriesToday : nil
-        let hasExtras = distanceLabel != nil || totalBurn != nil
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 16) {
-                ZStack {
-                    Circle().stroke(Color.orange.opacity(0.12), lineWidth: 6)
-                    Circle().trim(from: 0, to: CGFloat(progress))
-                        .stroke(Color.orange, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.82), value: count)
-                    Image(systemName: "figure.walk")
-                        .font(.title3.weight(.semibold)).foregroundStyle(.orange)
-                }
-                .frame(width: 62, height: 62)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(LoxisL10n.tr("health.dashboard.todays_steps")).font(.headline).foregroundStyle(.primary)
-                    if count > 0, let stepsToday {
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(count.formatted(.number.precision(.fractionLength(0)))).font(.title2.bold()).monospacedDigit()
-                                .lineLimit(1).minimumScaleFactor(0.75)
-                            Text(LoxisL10n.tr("health.dashboard.steps_unit")).font(.caption)
-                        }
-                        TimelineView(.periodic(from: .now, by: 60)) { context in
-                            Text(LoxisL10n.tr("health.dashboard.goal_updated", Int(goal).formatted(), HealthVitalFormat.elapsedShort(since: stepsToday.lastDate, now: context.date)))
-                        }
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Text(LoxisL10n.tr("health.dashboard.no_steps"))
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            if count > 0, hasExtras {
-                HStack(spacing: 10) {
-                    if let distanceLabel {
-                        activityChip("map", distanceLabel)
-                    }
-                    if let totalBurn {
-                        activityChip("flame.fill", LoxisL10n.tr("health.dashboard.total_energy", HealthVitalFormat.joined(totalBurn.value, "kcal", fraction: 0...0)))
-                    }
-                }
-            }
-        }
-        .healthCard(tint: .orange)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func activityChip(_ systemImage: String, _ text: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: systemImage).font(.caption2.weight(.semibold)).foregroundStyle(.orange)
-            Text(text).font(.caption.weight(.medium)).monospacedDigit()
-        }
-        .padding(.horizontal, 9).padding(.vertical, 5)
-        .background(Color.orange.opacity(0.10), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.orange.opacity(0.18), lineWidth: 0.75))
-    }
-
     /// The shared confirmation or ECG viewer has already committed the deletion.
     private func didDelete(_: String) {
         snapshotHost.discardSnapshot()
@@ -474,6 +341,10 @@ struct HealthDashboardView: View {
             sending: sending,
             latestNight: dashboard?.latestNight,
             readiness: dashboard?.readiness,
+            energyDay: dashboard?.energyDays.last,
+            hasNaps: dashboard?.naps.isEmpty == false,
+            sleepEmptyKey: snapshotHost.sleepEmptyKey,
+            isEditing: $editingDashboard,
             onMeasure: { kind in
                 sendMeasurement(HealthMetric(kind))
             },
@@ -497,12 +368,8 @@ struct HealthDashboardView: View {
                                 .font(.subheadline.weight(.medium)).minimumScaleFactor(0.85)
                         }
                         .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 46)
-                        .background(
-                            LinearGradient(colors: [item.tint.opacity(0.10), Color(uiColor: .secondarySystemGroupedBackground)],
-                                           startPoint: .topLeading, endPoint: .bottomTrailing),
-                            in: Capsule()
-                        )
-                        .overlay(Capsule().strokeBorder(item.tint.opacity(0.16), lineWidth: 0.75))
+                        .foregroundStyle(.primary)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
                     }
                     .buttonStyle(HealthCardPressStyle(reduceMotion: reduceMotion))
                     .contextMenu {
@@ -522,6 +389,12 @@ struct HealthDashboardView: View {
                 NavigationLink(value: HealthRoute.allHistory) {
                     historyRow(LoxisL10n.tr("health.dashboard.all_measurements_count", visibleHistoryCount.formatted()), "list.bullet.rectangle")
                 }
+                if localRecords.contains(where: { $0.isWorkoutSession }) {
+                    Divider()
+                    NavigationLink(value: HealthRoute.workoutList) {
+                        historyRow(LoxisL10n.tr("health.workout.recent"), "figure.run")
+                    }
+                }
                 if capabilities?.supportsMeasure("bia") == true || localRecords.contains(where: { $0.kind == "bia" }) {
                     Divider()
                     NavigationLink(value: HealthRoute.bodyCompositionHistory) {
@@ -535,13 +408,13 @@ struct HealthDashboardView: View {
                     }
                 }
             }.buttonStyle(.plain).padding(.horizontal)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
     }
 
     private func historyRow(_ title: String, _ icon: String) -> some View {
         HStack {
-            Image(systemName: icon).foregroundStyle(.indigo).frame(width: 24)
+            Image(systemName: icon).foregroundStyle(Color.accentColor).frame(width: 24)
             Text(title)
             Spacer()
             Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
@@ -593,18 +466,12 @@ struct HealthCardPressStyle: ButtonStyle {
 }
 
 extension View {
-    func healthCard(tint: Color? = nil) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        return frame(maxWidth: .infinity, alignment: .leading).padding(14)
-            .background {
-                shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
-                if let tint {
-                    shape.fill(LinearGradient(colors: [tint.opacity(0.09), .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
-                }
-            }
-            .overlay {
-                if let tint { shape.strokeBorder(tint.opacity(0.16), lineWidth: 0.75) }
-            }
+    // Keep the tint argument source-compatible; metric color belongs to glyphs and
+    // plots, never the reading surface. A single opaque surface works in both themes.
+    func healthCard(tint _: Color? = nil) -> some View {
+        frame(maxWidth: .infinity, alignment: .leading).padding(16)
+            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }
 

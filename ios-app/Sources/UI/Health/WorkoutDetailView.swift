@@ -208,7 +208,7 @@ struct WorkoutListView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .softTopScrollEdge()
+        .workspaceForm()
         .navigationTitle(LoxisL10n.tr("health.workout.title"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -287,7 +287,7 @@ struct WorkoutDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
                 if let summary {
                     headerCard(summary)
                     if importedFromGoogle {
@@ -341,8 +341,8 @@ struct WorkoutDetailView: View {
                         .frame(maxWidth: .infinity, minHeight: 160)
                 }
             }
-            .padding(.horizontal)
-            .padding(.vertical, 12)
+            .padding(.horizontal, WorkspaceStyle.inset)
+            .padding(.vertical, WorkspaceStyle.gap)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .softTopScrollEdge()

@@ -8,6 +8,7 @@ struct WatchFileBrowserView: View {
     @ObservedObject var bridge: BridgeController
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .subheadline) private var shortcutColumnWidth: CGFloat = 125
     @Environment(\.openURL) private var openURL
     @State private var manualEndpoint = ""
@@ -218,7 +219,7 @@ struct WatchFileBrowserView: View {
                 Task { await uploadPhotos(selection, connection: connection, path: path) }
             }
         }
-        .tint(BridgePalette.accent)
+        .tint(WorkspaceStyle.action)
         .onAppear {
             if verifiedUploadID == nil { uploadResult = currentUploadID }
             bridge.isWatchBrowserPresented = true
@@ -243,7 +244,7 @@ struct WatchFileBrowserView: View {
                 .font(.footnote.weight(.medium))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(.thinMaterial, in: Capsule())
+                .background(WorkspaceStyle.surface, in: Capsule())
             StorageFolderMotion(hasBluetooth: hasBluetooth, settling: settlingConnection)
             VStack(spacing: 8) {
                 Text(settlingConnection ? LoxisL10n.tr("watchfs.waiting.ready") : (hasBluetooth ? LoxisL10n.tr("watchfs.waiting.opening") : LoxisL10n.tr("watchfs.waiting.searching")))
@@ -262,7 +263,7 @@ struct WatchFileBrowserView: View {
         }
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(uiColor: .systemBackground).ignoresSafeArea())
+        .background(WorkspaceStyle.canvas.ignoresSafeArea())
     }
 
     private var driveBrowser: some View {
@@ -323,7 +324,7 @@ struct WatchFileBrowserView: View {
             List {
                 browserContents
             }
-            .softTopScrollEdge()
+            .workspaceForm()
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { folderGeometry.listFrame = $0 }
             .task(id: bridge.watchCurrentPath) {
                 guard let transition = folderTransition, transition.path == bridge.watchCurrentPath else { return }
@@ -625,7 +626,7 @@ struct WatchFileBrowserView: View {
                     }
                 }
             }
-            .softTopScrollEdge()
+            .workspaceForm()
             .navigationTitle(LoxisL10n.tr("drive.folders"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -823,10 +824,10 @@ struct WatchFileBrowserView: View {
         let items = visibleItems
         return Section {
             if items.isEmpty {
-                Text(search.isEmpty ? LoxisL10n.tr("watchfs.folder.empty") : LoxisL10n.tr("watchfs.search.no_results"))
-                    .foregroundStyle(.secondary)
+                DriveStateRow(title: LoxisL10n.tr(search.isEmpty ? "watchfs.folder.empty" : "watchfs.search.no_results"),
+                             icon: search.isEmpty ? "folder" : "magnifyingglass")
             } else if grid {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 12)], spacing: 16) {
+                LazyVGrid(columns: [GridItem(dynamicTypeSize.isAccessibilitySize ? .flexible() : .adaptive(minimum: 104), spacing: WorkspaceStyle.gap)], spacing: 16) {
                     ForEach(items) { item in fileCell(item) }
                 }
                 .padding(.vertical, 8)
@@ -854,7 +855,7 @@ struct WatchFileBrowserView: View {
                     }
                     WatchFileThumbnail(bridge: bridge, item: item, grid: grid)
                     VStack(alignment: grid ? .center : .leading, spacing: 4) {
-                        Text(verbatim: item.name).font(grid ? .caption : .body).foregroundStyle(.primary)
+                        Text(verbatim: item.name).font(grid ? .footnote.weight(.medium) : .body.weight(.medium)).foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
                             .multilineTextAlignment(grid ? .center : .leading)
                         HStack(spacing: 6) {
@@ -867,10 +868,11 @@ struct WatchFileBrowserView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: grid ? .center : .leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: grid ? .center : .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(selecting && selected.contains(item.path) ? .isSelected : [])
             .contextMenu { itemActions(item) }
             .draggable(dragID(item))
             if !selecting && !grid {
@@ -1001,11 +1003,13 @@ struct WatchFileBrowserView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(verbatim: progress.fileName).font(.subheadline.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
-                FileTransferMeter(fraction: progress.totalSize == nil ? nil : progress.fraction,
+                FileTransferMeter(fraction: (progress.totalSize ?? 0) > 0 ? progress.fraction : nil,
                                   verified: verified, failed: progress.failed)
                 if !verified, !progress.failed {
                     HStack {
-                        Text(progress.fraction, format: .percent.precision(.fractionLength(0)))
+                        if let total = progress.totalSize, total > 0 {
+                            Text(progress.fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                        }
                         if progress.bytesPerSecond > 0 {
                             Text(LoxisL10n.tr("watchfs.transfer.speed_fmt", sizeText(UInt64(progress.bytesPerSecond))))
                         }
@@ -1178,7 +1182,9 @@ private struct WatchFileThumbnail: View {
             }
         }
         .frame(width: grid ? 72 : 38, height: grid ? 72 : 38)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .background(Color(uiColor: .tertiarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityHidden(true)
         .task(id: "\(bridge.watchConnectionID)/\(item.path)/\(item.modifiedMs)") {
             image = nil
             guard item.hasThumbnail, let data = await bridge.watchThumbnail(path: item.path), !Task.isCancelled else { return }

@@ -38,10 +38,11 @@ struct WatchDrivePreviewView: View {
 
     var body: some View {
         if connection != bridge.watchConnectionID {
-            VStack(spacing: 16) {
-                Text(LoxisL10n.tr("share.status.connection_changed"))
-                Button(LoxisL10n.tr("common.close")) { dismiss() }
+            VStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
+                DriveStateRow(title: LoxisL10n.tr("share.status.connection_changed"), icon: "link")
+                Button(LoxisL10n.tr("common.close")) { dismiss() }.buttonStyle(.bordered)
             }
+            .padding(WorkspaceStyle.inset).workspaceCard().padding(WorkspaceStyle.inset)
         } else if item.name.lowercased().hasSuffix(".zip") {
             WatchDestinationView(bridge: bridge, target: WatchDestinationTarget(
                 items: [item], connection: connection, source: (item.path as NSString).deletingLastPathComponent,
@@ -107,13 +108,18 @@ private struct DriveLocalPreview: View {
             if let local {
                 localContent(local)
             } else if let error {
-                VStack(spacing: 12) {
-                    Text(error).multilineTextAlignment(.center)
-                    Button(LoxisL10n.tr("common.retry")) { attempt += 1 }
-                }.padding()
+                VStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
+                    DriveStateRow(title: error, icon: "exclamationmark.circle")
+                    Button(LoxisL10n.tr("common.retry")) { attempt += 1 }.buttonStyle(.bordered)
+                }
+                .padding(WorkspaceStyle.inset).workspaceCard().padding(WorkspaceStyle.inset)
             } else if let progress {
-                ProgressView(value: progress) { Text(progress, format: .percent.precision(.fractionLength(0))) }
-                    .padding()
+                ProgressView(value: min(1, max(0, progress))) {
+                    Text(verbatim: item.name).font(.headline)
+                } currentValueLabel: {
+                    Text(progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                }
+                .padding(WorkspaceStyle.inset).workspaceCard().padding(WorkspaceStyle.inset)
             } else {
                 ProgressView()
             }
@@ -134,10 +140,11 @@ private struct DriveLocalPreview: View {
         } else if QLPreviewController.canPreview(url as NSURL) {
             DriveDocument(url: url)
         } else {
-            VStack(spacing: 14) {
-                Text(LoxisL10n.tr("drive.noPreview"))
-                ShareLink(item: url)
+            VStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
+                DriveStateRow(title: LoxisL10n.tr("drive.noPreview"), icon: "doc")
+                ShareLink(item: url).buttonStyle(.bordered)
             }
+            .padding(WorkspaceStyle.inset).workspaceCard().padding(WorkspaceStyle.inset)
         }
     }
 

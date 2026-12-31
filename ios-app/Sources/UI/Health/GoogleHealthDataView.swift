@@ -185,9 +185,9 @@ struct GoogleHealthDataView: View {
                 }
             }
         }
+        .workspaceForm()
         .navigationTitle(LoxisL10n.tr("health.google.title"))
         .navigationBarTitleDisplayMode(.inline)
-        .softTopScrollEdge()
         .onAppear { settings.reload() }
         .onChange(of: host.privacyGeneration) { _ in selectedKind = nil; pendingDelete = nil }
         .onChange(of: namespace) { _ in selectedKind = nil; pendingDelete = nil }
@@ -285,6 +285,7 @@ private struct GoogleHealthMetricHistoryView: View {
                     }
                 }
             }
+            .workspaceForm()
             .navigationTitle(GoogleHealthPresentation.metricTitle(for: kind))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -357,6 +358,7 @@ struct GoogleHealthSleepSessionView: View {
                 Text(LoxisL10n.tr("health.google.stageUnavailable")).foregroundStyle(.secondary)
             }
         }
+        .workspaceForm()
         .navigationTitle(LoxisL10n.tr("health.google.sleepSource"))
         .navigationBarTitleDisplayMode(.inline)
         .task(id: LoadContext(version: host.snapshot?.version, namespace: namespace)) {

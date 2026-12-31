@@ -1753,3 +1753,29 @@
 "health.field.yes" = "Yes";
 "health.field.no" = "No";
 "health.field.asleep" = "Asleep";
+
+// Test52 dashboard and chart UI
+"health.sleep.signal.hr_short" = "HR";
+"health.dashboard.overview" = "Overview";
+"health.trend.totalKcal" = "Total energy (including rest)";
+"health.trend.wristTemp" = "Wrist temperature";
+"health.trend.lowQualityExcluded" = "Low-quality readings are shown separately and excluded from statistics.";
+"health.trend.tempBaselineMissing" = "A baseline needs seven earlier nights with wrist temperature from the same source.";
+"health.trend.rangeHint" = "Each bar spans the minimum and maximum; the dot is the average.";
+"health.trend.todayTotal" = "Today’s total";
+"health.ecg.quality.artifact_fraction_unavailable" = "The share of low-quality signal wasn’t independently verified for this recording.";
+
+// Test52 Energy and privacy UI
+"health.energy.overnight.title" = "Preliminary overnight index";
+"health.energy.overnight.coverage" = "Night factors: %1$lld/3 · Verified nights: %2$lld";
+"health.energy.overnight.method" = "This wellness estimate uses only measured factors. Relative weights: sleep reserve 37, heart rate 31, HRV 13. Activity and temperature are excluded. Do not compare it with the full Energy Score.";
+"health.energy.observations" = "Recorded signals";
+"health.energy.windows" = "30-second windows with a signal";
+"health.energy.median" = "Median recorded heart rate";
+"health.energy.full" = "Full Energy Score";
+"health.energy.recording_note" = "These windows contain measurements, not necessarily sleep. Gaps are not counted.";
+"health.energy.missing_factors" = "Factors not scored";
+"health.energy.reserve" = "Sleep reserve";
+"health.privacy.records_hidden" = "Health records hidden";
+
+"health.trend.file" = "Imported file";

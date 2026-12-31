@@ -32,7 +32,17 @@ struct WatchBatteryPage: View {
         Form {
             Section {
                 if let snapshot = battery.snapshot {
-                    Text(snapshot.displayValue).font(.headline)
+                    VStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
+                        Text(snapshot.displayValue)
+                            .font(.title2.weight(.semibold)).monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let level = snapshot.battery.level, (0...100).contains(level) {
+                            ProgressView(value: Double(level), total: 100)
+                                .tint(WorkspaceStyle.action)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.vertical, 8)
                     LabeledContent(LoxisL10n.tr("watch.battery.received")) {
                         Text(snapshot.receivedAt, format: .dateTime.day().month().hour().minute())
                     }
@@ -80,7 +90,7 @@ struct WatchBatteryPage: View {
                 Text(LoxisL10n.tr("watch.battery.alert_hint"))
             }
         }
-        .softTopScrollEdge()
+        .workspaceForm()
         .task { await notifications.refreshAuthorizationStatus() }
     }
 }

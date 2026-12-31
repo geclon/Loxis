@@ -574,6 +574,59 @@ final class SleepScoreIntegrationTests: XCTestCase {
         XCTAssertNil(out.energyScore?.sleepingHRV)
     }
 
+    func testThreeCompletedWearNightsWithMeasuredBPMButNoIBIUseOnlyPreliminaryIndex() throws {
+        var rows = [HealthRecord](), stages = [String: HealthSleepStageWindow]()
+        var now = Date(timeIntervalSince1970: 0)
+        for d in 25...27 {
+            let start = try XCTUnwrap(utc.date(from: DateComponents(year: 2026, month: 12, day: d, hour: 23, minute: 30)))
+            let f = fixture(startDate: start)
+            now = f.now
+            rows.append(contentsOf: [f.marker, context(f)])
+            for (row, original) in zip(f.records, windows(f, records: f.records)) {
+                // A Wear OS BPM-providing watch without native IBI or HRV.
+                var values = row.values
+                values.removeValue(forKey: "sdnnMs")
+                rows.append(HealthRecord(id: row.id, kind: row.kind, startMs: row.startMs, endMs: row.endMs,
+                    values: values, source: "wear", quality: "measured"))
+                var window = original
+                window.stageModelVersion = CoreMLSleepStageV2.v4Label
+                stages[row.id] = window
+            }
+        }
+        let summary = HealthAnalytics.dashboard(records: rows, now: now, calendar: utc, profile: nil,
+            scoreEligibleIDs: Set(rows.map(\.id))) { records, _ in records.compactMap { stages[$0.id] } }
+        let day = try XCTUnwrap(summary.energyDays.last)
+        XCTAssertNil(day.displayedScore)
+        XCTAssertNil(day.result?.sleepingHRV)
+        XCTAssertNil(day.result?.sleepingHR)
+        XCTAssertEqual(day.overnightEstimate?.factorCount, 2)
+        XCTAssertEqual(day.overnightEstimate?.includesHR, true)
+        XCTAssertEqual(day.overnightEstimate?.includesHRV, false)
+        XCTAssertEqual(day.overnightEstimate?.nights, 3)
+    }
+
+    func testPartialRecordingSignalsAreMeasuredPeerScopedAndNeverTrainAnyScore() throws {
+        let f = fixture()
+        let partial = try XCTUnwrap(dashboard(f, rows: f.records).energyDays.last)
+        XCTAssertEqual(partial.recordedSignals?.windows, f.records.count)
+        XCTAssertEqual(partial.recordedSignals?.medianWindowBPM, 99)
+        XCTAssertNil(partial.overnightEstimate)
+        XCTAssertNil(partial.displayedScore)
+        XCTAssertEqual(partial.sleepNights, 0)
+        let missingID = f.records[f.records.count / 2].id
+        XCTAssertNil(dashboard(f, rows: f.records, ids: f.ids.subtracting([missingID])).energyDays.last?.recordedSignals)
+        let row = f.records[0]
+        let empty = HealthRecord(id: row.id, kind: row.kind, startMs: row.startMs, endMs: row.endMs,
+            values: ["sessionMs": Double(f.marker.startMs), "accSamples": 0], source: "wear", quality: "unknown")
+        let withGap = [empty] + Array(f.records.dropFirst())
+        XCTAssertEqual(dashboard(f, rows: withGap).energyDays.last?.recordedSignals?.windows, f.records.count - 1)
+        let duplicateSlot = HealthRecord(id: UUID().uuidString.lowercased(), kind: row.kind,
+            startMs: row.startMs, endMs: row.endMs, values: row.values, source: row.source, quality: row.quality,
+            payloadBase64: row.payloadBase64)
+        XCTAssertNil(dashboard(f, rows: f.records + [duplicateSlot], ids: f.ids.union([duplicateSlot.id]))
+            .energyDays.last?.recordedSignals)
+    }
+
     func testLateOriginalCompletionRecalculatesRecoveredNightWithoutInventingBaseline() throws {
         let f = fixture()
         let original = context(f)

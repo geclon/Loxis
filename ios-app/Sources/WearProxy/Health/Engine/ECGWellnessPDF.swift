@@ -130,8 +130,7 @@ enum ECGWellnessPDF {
         func qualityNote() -> String? {
             guard let quality = trace.signalQuality else { return nil }
             var note = LoxisL10n.tr("health.ecg.quality.summary", quality.localizedLabel)
-            if let pct = trace.badSqiPct {
-                let percent = (pct / 100).formatted(.percent.precision(.fractionLength(0...1)))
+            if let percent = record.ecgReportableBadSqiText {
                 note += " (" + LoxisL10n.tr("health.feature.ecg_pdf_flagged", percent) + ")"
             }
             let detail = quality == .fair ? LoxisL10n.tr("health.feature.ecg_pdf_artifacts")

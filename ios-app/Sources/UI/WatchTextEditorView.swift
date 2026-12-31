@@ -41,6 +41,7 @@ struct WatchTextEditorView: View {
             VStack(alignment: .leading, spacing: 8) {
                 if sha256 != nil {
                     WatchSyntaxEditor(text: $text, name: target.item.name)
+                        .clipShape(RoundedRectangle(cornerRadius: WorkspaceStyle.radius, style: .continuous))
                         .disabled(saving)
                         .accessibilityLabel(LoxisL10n.tr("watchfs.text.edit"))
                 } else if error == nil && connected {
@@ -48,13 +49,15 @@ struct WatchTextEditorView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 if let message = statusMessage {
-                    Text(message)
+                    Label(message, systemImage: "exclamationmark.circle")
                         .foregroundStyle(.secondary)
                         .font(.footnote)
                         .padding(.horizontal)
                         .padding(.bottom, 8)
                 }
             }
+            .padding(WorkspaceStyle.gap)
+            .background(WorkspaceStyle.canvas)
             .navigationTitle(target.item.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

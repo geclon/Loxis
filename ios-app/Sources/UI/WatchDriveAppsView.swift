@@ -13,7 +13,8 @@ private struct DriveAppRow: View {
                     Image(systemName: "app.fill").font(.largeTitle).foregroundStyle(.secondary)
                 }
             }
-            .frame(width: 42, height: 42)
+            .frame(width: 44, height: 44)
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(app.name).font(.headline)
                 Text(app.packageName).font(.caption).foregroundStyle(.secondary)
@@ -48,12 +49,12 @@ struct WatchDriveAppsView: View {
             Toggle(LoxisL10n.tr("driveapps.system"), isOn: $showSystem)
             if loading { ProgressView() }
             if let error {
-                Text(error).foregroundStyle(.secondary)
+                Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
                 Button(LoxisL10n.tr("common.retry")) { Task { await load() } }
             }
             let results = visible
             if results.isEmpty && !loading && error == nil {
-                Text(LoxisL10n.tr("driveapps.empty")).foregroundStyle(.secondary)
+                DriveStateRow(title: LoxisL10n.tr("driveapps.empty"), icon: "square.grid.2x2")
             }
             if let connection {
                 ForEach(results) { app in
@@ -63,7 +64,7 @@ struct WatchDriveAppsView: View {
                 }
             }
         }
-        .softTopScrollEdge()
+        .workspaceForm()
         .navigationTitle(LoxisL10n.tr("driveapps.title"))
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query)
@@ -200,7 +201,7 @@ private struct DriveAppDetail: View {
                 }
             }
         }
-        .softTopScrollEdge()
+        .workspaceForm()
         .navigationTitle(app.name)
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(action, isPresented: $confirming, titleVisibility: .visible) {

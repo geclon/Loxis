@@ -82,7 +82,7 @@ struct WatchDriveStorageView: View {
                 group("ldrive.largest", report.largest)
             }
         }
-        .softTopScrollEdge()
+        .workspaceForm()
         .listStyle(.insetGrouped)
         .disabled(busy || connection != bridge.watchConnectionID)
         .navigationTitle(LoxisL10n.tr("ldrive.storage"))
@@ -98,7 +98,8 @@ struct WatchDriveStorageView: View {
                     Label(LoxisL10n.tr("drive.toTrash") + " (\(selected.count))", systemImage: "trash")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).padding().background(.bar).disabled(busy)
+                .buttonStyle(.borderedProminent).tint(.red)
+                .padding(WorkspaceStyle.inset).background(WorkspaceStyle.surface).disabled(busy)
             }
         }
         .sheet(isPresented: $confirm) {
@@ -117,7 +118,7 @@ struct WatchDriveStorageView: View {
                         }
                     } header: { Text(LoxisL10n.tr("drive.selected", active.count)) }
                 }
-                .softTopScrollEdge()
+                .workspaceForm()
                 .navigationTitle(LoxisL10n.tr("drive.toTrash"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -134,7 +135,7 @@ struct WatchDriveStorageView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent).tint(.red)
-                    .padding().background(.bar)
+                    .padding(WorkspaceStyle.inset).background(WorkspaceStyle.surface)
                     .disabled(active.isEmpty || connection != bridge.watchConnectionID)
                 }
             }
@@ -315,7 +316,7 @@ private struct WatchCapacityCard: View {
                 Text(name).font(.headline)
             }
             Text(LoxisL10n.tr("storage.usedOf", driveSize(used), driveSize(summary.totalBytes)))
-                .font(compact ? .caption : .subheadline)
+                .font(compact ? .caption : .subheadline).monospacedDigit()
                 .foregroundStyle(.secondary)
             if !segments.isEmpty {
                 GeometryReader { proxy in

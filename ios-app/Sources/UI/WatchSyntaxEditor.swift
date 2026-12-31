@@ -23,7 +23,9 @@ struct WatchSyntaxEditor: UIViewRepresentable {
         view.smartQuotesType = .no
         view.smartInsertDeleteType = .no
         view.spellCheckingType = .no
-        view.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
+        view.backgroundColor = .secondarySystemGroupedBackground
+        view.textContainer.lineFragmentPadding = 0
+        view.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         view.text = text
         context.coordinator.highlight(view)
         return view

@@ -110,6 +110,7 @@ struct ExternalImportSettingsView: View {
                 if let statusKey { Text(LoxisL10n.tr(statusKey)).font(.footnote) }
             }
             .disabled(busy)
+            .workspaceForm()
             .navigationTitle(LoxisL10n.tr("health.import.title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(LoxisL10n.tr("common.done")) { dismiss() } } }
@@ -278,6 +279,7 @@ struct ExternalImportSettingsView: View {
                         .font(.footnote.monospaced()).textSelection(.enabled)
                 }
             }
+            .workspaceForm()
             .navigationTitle(LoxisL10n.tr("health.import.shortcuts")).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.confirmationAction) { Button(LoxisL10n.tr("common.done")) { showGuide = false } } }
         }

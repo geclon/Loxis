@@ -39,33 +39,19 @@ struct FilesTransportGlyph: View {
     let mode: LDropTransportMode
     let size: CGFloat
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
         ZStack {
-            if state == .connecting && !reduceMotion {
-                TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-                    let phase = context.date.timeIntervalSinceReferenceDate
-                        .truncatingRemainder(dividingBy: 1.8) / 1.8
-                    ZStack {
-                        ripple(phase)
-                        ripple((phase + 0.5).truncatingRemainder(dividingBy: 1))
-                    }
-                }
+            Circle().fill(Color(uiColor: .tertiarySystemGroupedBackground))
+            if state == .connecting {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: size * 0.40, weight: .semibold))
+                    .foregroundStyle(state == .off ? Color.secondary : WorkspaceStyle.action)
             }
-
-            Circle()
-                .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-
-            Image(systemName: symbol)
-                .font(.system(size: size * 0.37, weight: .semibold))
-                .foregroundStyle(state == .off ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
-                .id(state)
-                .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.76)))
         }
         .frame(width: size, height: size)
-        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.78), value: state)
-        .accessibilityHidden(true)
+        .accessibilityHidden(true) // The adjacent label announces the actual state.
     }
 
     private var symbol: String {
@@ -73,11 +59,24 @@ struct FilesTransportGlyph: View {
         return "wifi"
     }
 
-    private func ripple(_ phase: Double) -> some View {
-        Circle()
-            .strokeBorder(.tint, lineWidth: 1.4)
-            .scaleEffect(1 + phase * 0.72)
-            .opacity((1 - phase) * 0.42)
+
+}
+
+/// Shared calm, read-only empty state for folders, searches and unavailable previews.
+struct DriveStateRow: View {
+    let title: String
+    let icon: String
+
+    var body: some View {
+        Label {
+            Text(verbatim: title)
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -105,8 +104,8 @@ struct FilesSentNotice: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(12)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                .padding(WorkspaceStyle.inset)
+                .workspaceCard()
                 .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 5)))
                 .accessibilityElement(children: .combine)
             }
@@ -178,8 +177,8 @@ struct ReceivedFileLabel: View {
                 if let thumbnail {
                     Image(decorative: thumbnail, scale: displayScale).resizable().scaledToFill()
                 } else {
-                    RoundedRectangle(cornerRadius: 10).fill(BridgePalette.accent.opacity(0.10))
-                    Image(systemName: icon).foregroundStyle(BridgePalette.accent)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(uiColor: .tertiarySystemGroupedBackground))
+                    Image(systemName: icon).foregroundStyle(WorkspaceStyle.action)
                 }
             }
             .frame(width: 46, height: 46)
@@ -187,7 +186,7 @@ struct ReceivedFileLabel: View {
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: url.deletingPathExtension().lastPathComponent)
-                    .font(.subheadline.weight(.medium))
+                    .font(.body.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(Text(verbatim: url.lastPathComponent))
                 let ext = url.pathExtension.uppercased()
@@ -224,61 +223,14 @@ struct ReceivedFileLabel: View {
 struct StorageFolderMotion: View {
     let hasBluetooth: Bool
     let settling: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var opened = false
-    @State private var started = Date()
-
-    private var paperColor: Color {
-        colorScheme == .dark
-            ? Color(red: 0.88, green: 0.97, blue: 0.94)
-            : Color(red: 0.95, green: 0.97, blue: 1)
-    }
-
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || scenePhase != .active)) { frame in
-            let t = max(0, frame.date.timeIntervalSince(started)).truncatingRemainder(dividingBy: 2.8)
-            // The sheet dips into the pocket, lifts, then rests between gestures.
-            let dip = bump(t, start: 0.20, duration: 0.32)
-            let lift = bump(t, start: 0.50, duration: 1.10)
-            let travel = reduceMotion ? 0 : 10 * lift - 2 * dip
-            ZStack(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(BridgePalette.accent.opacity(0.7))
-                    .frame(width: 33, height: 18)
-                    .offset(x: -23, y: -39)
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(BridgePalette.accent)
-                    .frame(width: 80, height: 50)
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(paperColor)
-                    .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(.black.opacity(0.22)) }
-                    .frame(width: 65, height: 40)
-                    .rotationEffect(.degrees(opened && !settling ? -4 : 0), anchor: .bottomLeading)
-                    .offset(y: (settling ? 8 : -(opened ? 11 : 6)) - travel)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: settling)
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(BridgePalette.accent)
-                    .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.primary.opacity(0.18)) }
-                    .frame(width: 80, height: 43)
-                    .rotation3DEffect(.degrees((opened && !settling ? -28 : -8) - travel * 0.9),
-                                      axis: (x: 1, y: 0, z: 0), anchor: .bottom, perspective: 0.36)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: settling)
-            }
-            .frame(width: 106, height: 90)
-        }
-        .onAppear { opened = hasBluetooth }
-        .onChange(of: hasBluetooth) { connected in
-            withAnimation(reduceMotion ? nil : .spring(response: 0.40, dampingFraction: 0.83)) { opened = connected }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func bump(_ time: Double, start: Double, duration: Double) -> Double {
-        guard time > start, time < start + duration else { return 0 }
-        let wave = sin(.pi * (time - start) / duration)
-        return wave * wave
+        // State changes update the symbol; no perpetual decorative animation.
+        Image(systemName: settling ? "checkmark.circle.fill" : (hasBluetooth ? "folder.fill" : "antenna.radiowaves.left.and.right"))
+            .font(.largeTitle.weight(.medium))
+            .foregroundStyle(WorkspaceStyle.action)
+            .frame(width: 80, height: 80)
+            .background(WorkspaceStyle.surface, in: RoundedRectangle(cornerRadius: WorkspaceStyle.radius, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
@@ -294,7 +246,7 @@ struct FileTransferMeter: View {
                 Label(failed ? LoxisL10n.tr("files.meter.failed") : LoxisL10n.tr("files.meter.verified"),
                       systemImage: failed ? "exclamationmark.circle" : "checkmark.circle.fill")
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(failed ? Color.orange : BridgePalette.accent)
+                    .foregroundStyle(failed ? Color.red : Color(uiColor: .systemGreen))
                     .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 4)))
             } else {
                 Group {

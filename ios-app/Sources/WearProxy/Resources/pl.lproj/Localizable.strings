@@ -1753,3 +1753,29 @@
 "health.field.yes" = "Tak";
 "health.field.no" = "Nie";
 "health.field.asleep" = "Sen";
+
+// Test52 dashboard and chart UI
+"health.sleep.signal.hr_short" = "HR";
+"health.dashboard.overview" = "Przegląd";
+"health.trend.totalKcal" = "Całkowita energia (w tym spoczynkowa)";
+"health.trend.wristTemp" = "Temperatura nadgarstka";
+"health.trend.lowQualityExcluded" = "Pomiary niskiej jakości są wyświetlane oddzielnie i nie są uwzględniane w statystykach.";
+"health.trend.tempBaselineMissing" = "Wartość bazowa wymaga siedmiu wcześniejszych nocy z temperaturą nadgarstka z tego samego źródła.";
+"health.trend.rangeHint" = "Każdy słupek obejmuje zakres od minimum do maksimum; kropka wskazuje średnią.";
+"health.trend.todayTotal" = "Dzisiejsza suma";
+"health.ecg.quality.artifact_fraction_unavailable" = "Udział sygnału niskiej jakości nie został oddzielnie zweryfikowany dla tego zapisu.";
+
+// Test52 Energy and privacy UI
+"health.energy.overnight.title" = "Wstępny indeks nocny";
+"health.energy.overnight.coverage" = "Czynniki nocne: %1$lld/3 · Potwierdzone noce: %2$lld";
+"health.energy.overnight.method" = "To orientacyjny wskaźnik samopoczucia oparty tylko na zmierzonych czynnikach. Wagi względne: rezerwa snu 37, tętno 31, HRV 13. Nie uwzględnia aktywności ani temperatury. Nie porównuj go z pełną oceną energii.";
+"health.energy.observations" = "Zarejestrowane sygnały";
+"health.energy.windows" = "Okna 30-sekundowe z sygnałem";
+"health.energy.median" = "Mediana zarejestrowanego tętna";
+"health.energy.full" = "Pełna ocena energii";
+"health.energy.recording_note" = "Te okna zawierają pomiary, niekoniecznie sen. Przerwy nie są wliczane.";
+"health.energy.missing_factors" = "Czynniki bez oceny";
+"health.energy.reserve" = "Rezerwa snu";
+"health.privacy.records_hidden" = "Dane zdrowotne ukryte";
+
+"health.trend.file" = "Zaimportowany plik";

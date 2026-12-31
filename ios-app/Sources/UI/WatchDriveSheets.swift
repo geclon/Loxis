@@ -50,14 +50,14 @@ struct WatchDriveCreateView: View {
                     TextEditor(text: $content)
                         .font(.body.monospaced()).frame(minHeight: 160)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
-                    Text(driveSize(Int64(content.utf8.count))).font(.caption)
+                    Text(driveSize(Int64(content.utf8.count))).font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
                 DriveConflictPicker(conflict: $conflict)
                 if busy { ProgressView() }
                 if let error { Text(error).foregroundStyle(.red) }
             }
             .disabled(busy)
-            .softTopScrollEdge()
+            .workspaceForm()
             .navigationTitle(LoxisL10n.tr("drive.new"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -132,7 +132,7 @@ struct WatchDrivePropertiesView: View {
                     LabeledContent(LoxisL10n.tr("drive.modified"), value: Date(timeIntervalSince1970: Double(modified) / 1000).formatted())
                 }
             }
-            .softTopScrollEdge()
+            .workspaceForm()
             .navigationTitle(LoxisL10n.tr("drive.properties"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button(LoxisL10n.tr("common.done")) { dismiss() } }
@@ -163,7 +163,7 @@ struct WatchDriveTrashView: View {
         NavigationStack {
             List {
                 DriveConflictPicker(conflict: $conflict)
-                if items.isEmpty, !busy, error == nil { Text(LoxisL10n.tr("watchfs.folder.empty")) }
+                if items.isEmpty, !busy, error == nil { DriveStateRow(title: LoxisL10n.tr("watchfs.folder.empty"), icon: "trash") }
                 ForEach(items) { item in
                     HStack {
                         VStack(alignment: .leading) {
@@ -187,10 +187,12 @@ struct WatchDriveTrashView: View {
                             }
                         } label: {
                             Label(LoxisL10n.tr("files.item.actions"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                                .frame(minWidth: 44, minHeight: 44)
                         }
                     }
                 }
             }
+            .workspaceForm()
             .disabled(busy)
             .safeAreaInset(edge: .bottom) {
                 if busy { ProgressView().padding() }

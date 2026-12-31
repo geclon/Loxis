@@ -27,7 +27,7 @@ struct HealthEnergyCard: View {
             }
         }
         .foregroundStyle(.primary)
-        .healthCard(tint: .cyan)
+        .healthCard()
         .accessibilityElement(children: .combine)
     }
 
@@ -85,9 +85,19 @@ struct HealthEnergyCard: View {
                     caption(insight.cardMessage)
                 }
             } else {
-                title
-                caption(statusProgress)
-                caption(day.availability.cardMessage)
+                if let estimate = day.overnightEstimate {
+                    Text(LoxisL10n.tr("health.energy.overnight.title"))
+                        .font(.headline)
+                    Text(estimate.value.formatted())
+                        .font(.title2.bold().monospacedDigit())
+                        .accessibilityLabel(LoxisL10n.tr("health.energy.accessibility.score", estimate.value.formatted()))
+                    caption(LoxisL10n.tr("health.energy.overnight.coverage", Int64(estimate.factorCount), Int64(estimate.nights)))
+                } else {
+                    title
+                    if day.recordedSignals != nil { caption(LoxisL10n.tr("health.energy.observations")) }
+                    else if day.sleepNights > 0 || day.activityDays > 0 { caption(statusProgress) }
+                    caption(day.availability.cardMessage)
+                }
             }
         }
     }
@@ -113,7 +123,7 @@ struct HealthEnergyCard: View {
 
     private var statusProgress: String {
         let progress: String
-        if day.availability == .buildingBaseline, day.sleepNights >= 7, day.activityDays < 28 {
+        if day.activityDays > 0 && (day.sleepNights == 0 || day.sleepNights >= 7) {
             progress = LoxisL10n.tr("health.energy.card.days", Int64(day.activityDays))
         } else {
             progress = LoxisL10n.tr("health.energy.card.nights", Int64(day.sleepNights))
@@ -133,9 +143,14 @@ struct EnergyUnavailableSummary: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            LabeledContent(LoxisL10n.tr("health.energy.sleep_history"),
-                           value: LoxisL10n.tr("health.energy.sleep_progress", Int64(day.sleepNights)))
-            LabeledContent(LoxisL10n.tr("health.energy.activity_history"), value: activityHistory)
+            if day.sleepNights > 0 {
+                LabeledContent(LoxisL10n.tr("health.energy.sleep_history"),
+                               value: LoxisL10n.tr("health.energy.sleep_progress", Int64(day.sleepNights)))
+            }
+            if day.activityDays > 0 {
+                LabeledContent(LoxisL10n.tr("health.energy.activity_history"),
+                               value: LoxisL10n.tr("health.energy.activity_progress", Int64(day.activityDays)))
+            }
             Text(day.availability.message)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -143,13 +158,7 @@ struct EnergyUnavailableSummary: View {
         .font(.subheadline)
     }
 
-    private var activityHistory: String {
-        if day.availability == .activityUnsupported
-            || day.factors.contains(where: { $0.id == .activity && $0.availability == .activityUnsupported }) {
-            return LoxisL10n.tr("health.score.unavailable")
-        }
-        return LoxisL10n.tr("health.energy.activity_progress", Int64(day.activityDays))
-    }
+
 }
 
 extension EnergyAvailability {
@@ -227,7 +236,7 @@ struct HealthEnergyCard_Previews: PreviewProvider {
 
     private static func placeholder(_ state: HealthSnapshotHost.State) -> some View {
         HealthSnapshotPlaceholder(state: state, emptyKey: "health.energy.reason.missingEvidence") {}
-            .healthCard(tint: .cyan)
+            .healthCard()
     }
 
     private static func fixture(

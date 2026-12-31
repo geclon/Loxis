@@ -1678,3 +1678,29 @@
 "health.field.yes" = "Ja";
 "health.field.no" = "Nee";
 "health.field.asleep" = "In slaap";
+
+// Test52 dashboard and chart UI
+"health.sleep.signal.hr_short" = "HF";
+"health.dashboard.overview" = "Overzicht";
+"health.trend.totalKcal" = "Totale energie (inclusief rust)";
+"health.trend.wristTemp" = "Polstemperatuur";
+"health.trend.lowQualityExcluded" = "Metingen van lage kwaliteit worden apart getoond en niet meegenomen in de statistieken.";
+"health.trend.tempBaselineMissing" = "Voor een basiswaarde zijn zeven eerdere nachten met polstemperatuur uit dezelfde bron nodig.";
+"health.trend.rangeHint" = "Elke staaf loopt van minimum tot maximum; de stip is het gemiddelde.";
+"health.trend.todayTotal" = "Totaal van vandaag";
+"health.ecg.quality.artifact_fraction_unavailable" = "Het aandeel signaal van lage kwaliteit is voor deze opname niet afzonderlijk geverifieerd.";
+
+// Test52 Energy and privacy UI
+"health.energy.overnight.title" = "Voorlopige nachtindex";
+"health.energy.overnight.coverage" = "Nachtfactoren: %1$lld/3 · Bevestigde nachten: %2$lld";
+"health.energy.overnight.method" = "Deze welzijnsschatting gebruikt alleen gemeten factoren. Relatieve gewichten: slaapreserve 37, hartslag 31, HRV 13. Activiteit en temperatuur tellen niet mee. Vergelijk deze index niet met de volledige energiescore.";
+"health.energy.observations" = "Vastgelegde signalen";
+"health.energy.windows" = "Vensters van 30 seconden met signaal";
+"health.energy.median" = "Mediane geregistreerde hartslag";
+"health.energy.full" = "Volledige energiescore";
+"health.energy.recording_note" = "Deze vensters bevatten metingen, niet noodzakelijk slaap. Onderbrekingen tellen niet mee.";
+"health.energy.missing_factors" = "Factoren zonder score";
+"health.energy.reserve" = "Slaapreserve";
+"health.privacy.records_hidden" = "Gezondheidsgegevens verborgen";
+
+"health.trend.file" = "Geïmporteerd bestand";

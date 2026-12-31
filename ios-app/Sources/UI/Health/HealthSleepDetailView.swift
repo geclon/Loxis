@@ -107,7 +107,6 @@ private struct SleepNightContent: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var colorScheme
 
     private var currentNight: HealthNightSummary { nights[currentIndex] }
     private var isLatestNight: Bool { currentIndex == nights.count - 1 }
@@ -125,8 +124,8 @@ private struct SleepNightContent: View {
                 ObservedPrefixScoreRows(night: currentNight)
             }
         }
-        .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+        .padding(WorkspaceStyle.inset)
+        .workspaceCard()
     }
 
     private var dateLabel: String {
@@ -138,7 +137,7 @@ private struct SleepNightContent: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 20) {
+            LazyVStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
                 dateSwitcher
                     .frame(maxWidth: .infinity)
                 heroCard
@@ -161,8 +160,8 @@ private struct SleepNightContent: View {
                     .padding(.horizontal, 4)
                     .padding(.bottom, 8)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
+            .padding(.horizontal, WorkspaceStyle.inset)
+            .padding(.top, WorkspaceStyle.gap)
             .padding(.bottom, 24)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
@@ -194,10 +193,9 @@ private struct SleepNightContent: View {
 
                     Text(dateLabel)
                         .font(.subheadline.weight(.semibold))
-                        .frame(minWidth: 124)
-                        .padding(.horizontal, 18)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
-                        .glassEffect(.regular, in: .capsule)
                         .accessibilityAddTraits(.isHeader)
 
                     chevronButton(systemName: "chevron.forward", label: LoxisL10n.tr("health.sleep.ui.next_night"), disabled: currentIndex >= nights.count - 1) {
@@ -225,11 +223,9 @@ private struct SleepNightContent: View {
 
             Text(dateLabel)
                 .font(.subheadline.weight(.semibold))
-                .frame(minWidth: 124)
-                .padding(.horizontal, 18)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
-                .background(dateMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
                 .accessibilityAddTraits(.isHeader)
 
             chevronButton(systemName: "chevron.right", label: LoxisL10n.tr("health.sleep.ui.next_night"), disabled: currentIndex >= nights.count - 1) {
@@ -276,7 +272,7 @@ private struct SleepNightContent: View {
 
     private var heroCard: some View {
         let m = metrics
-        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: WorkspaceStyle.radius, style: .continuous)
         return VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .center, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -286,7 +282,7 @@ private struct SleepNightContent: View {
                         .textCase(.uppercase)
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(m.headlineValue)
-                            .font(.system(size: 46, weight: .bold, design: .rounded))
+                            .font(.largeTitle.weight(.bold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
                         if let unit = m.headlineUnit {
@@ -345,23 +341,9 @@ private struct SleepNightContent: View {
                 }
             }
         }
-        .padding(18)
+        .padding(WorkspaceStyle.inset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
-            shape.fill(
-                RadialGradient(
-                    colors: [
-                        Color.indigo.opacity(colorScheme == .dark ? 0.24 : 0.11),
-                        Color.cyan.opacity(colorScheme == .dark ? 0.08 : 0.04),
-                        .clear
-                    ],
-                    center: UnitPoint(x: 0.92, y: 0.16),
-                    startRadius: 12,
-                    endRadius: 210
-                )
-            )
-        }
+        .background(WorkspaceStyle.surface, in: shape)
         .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75))
     }
 
@@ -419,7 +401,7 @@ private struct SleepNightContent: View {
     // MARK: - Sleep Factors Grid
 
     private var factorsSection: some View {
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: WorkspaceStyle.radius, style: .continuous)
         let columns = [
             GridItem(.flexible(), spacing: 12),
             GridItem(.flexible(), spacing: 12)
@@ -487,7 +469,7 @@ private struct SleepNightContent: View {
     // MARK: - Sleep Stages Hypnogram
 
     private var stagesSection: some View {
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: WorkspaceStyle.radius, style: .continuous)
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(LoxisL10n.tr("health.sleep.ui.stages"))
@@ -815,7 +797,7 @@ private struct SleepNapsSection: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: WorkspaceStyle.radius, style: .continuous))
     }
 
     private func stageTotals(_ windows: [HealthSleepStageWindow]) -> some View {
@@ -927,7 +909,7 @@ private struct SleepOvernightDetailsSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .softTopScrollEdge()
+            .workspaceForm()
             .navigationTitle(LoxisL10n.tr("health.sleep.ui.details_title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1239,6 +1221,9 @@ struct ImportedSleepSourcesView: View {
                     }
                 }
             }
-        }.navigationTitle(LoxisL10n.tr("health.import.apple.sleep")).privacySensitive().healthSnapshotLifecycle(host)
+        }
+        .workspaceForm()
+        .navigationTitle(LoxisL10n.tr("health.import.apple.sleep"))
+        .privacySensitive().healthSnapshotLifecycle(host)
     }
 }

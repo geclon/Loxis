@@ -9,6 +9,70 @@ enum EnergyDashboardAdapter {
         let ambiguous: Bool
         var incomplete = false
         var missingCompletion = false
+        var recordedSignals: EnergyRecordedSignals? = nil
+        // Median of actual watch BPM during staged sleep. Compare only with this identical statistic.
+        var stagedBPM: Double? = nil
+    }
+
+    /// Report only what was actually captured, even if the watch cannot prove a full night.
+    /// The partition already deduplicates exact replays and checks overlapping sessions.
+    /// Never mix partial peer grants or infer sleep/coverage from time between samples.
+    static func recordedSignals(session: SleepSessionPartition.Session, authorizedIDs: Set<String>,
+                                validatedIDs: Set<String>) -> EnergyRecordedSignals? {
+        guard !session.isAmbiguous, session.role == .main || session.role == .legacy,
+              !session.epochs.isEmpty, session.markers.count <= 1,
+              session.markers.allSatisfy({ authorizedIDs.contains($0.id) }),
+              session.epochs.allSatisfy({ $0.source == "wear" && authorizedIDs.contains($0.id) &&
+                  validatedIDs.contains($0.id) }) else { return nil }
+        var starts = Set<Int64>(), windows = 0, rates: [Double] = []
+        // Do not treat two row IDs for the same window as independent samples.
+        for row in session.epochs {
+            guard starts.insert(row.startMs).inserted else { return nil }
+            guard row.quality == "measured" else { continue }
+            let hr = row.values["hrMedianBpm"]
+            guard row.values["motionVariance"] != nil || hr != nil || row.payloadBase64 != nil
+            else { continue }
+            windows += 1
+            if let hr { rates.append(hr) }
+        }
+        guard windows > 0 else { return nil }
+        // A solitary measurement is not a representative recording median.
+        rates.sort()
+        let n = rates.count
+        let median = n >= 3 ? (rates[(n - 1) / 2] + rates[n / 2]) / 2 : nil
+        return .init(windows: windows, medianWindowBPM: median)
+    }
+
+    /// A watch need not provide inter-beat intervals to report real BPM. Use the
+    /// complete, authorized, already validated capture only for a descriptive overnight index;
+    /// never pass this alternative statistic into the full reference or its trend.
+    static func stagedBPM(session: SleepSessionPartition.Session, sleep: EnergySleepDay?,
+                          stages: [HealthSleepStageWindow]) -> Double? {
+        guard session.role == .main, !session.isAmbiguous, let zone = session.zone,
+              let sleep, sleep.evidence.isComplete(in: zone), sleep.evidence.timeZoneIdentifier == zone.identifier,
+              let main = sleep.episodes.first(where: { !$0.isNap }), session.markers.count == 1,
+              session.markers.first?.id == sleep.evidence.sessionID else { return nil }
+        let asleep = stages.filter { $0.isV2 && $0.start >= main.start && $0.end <= main.end &&
+            [.light, .deep, .rem].contains($0.stage) }
+        // Require at least an hour of staged sleep, HR in at least half of its windows,
+        // and observations in each third: one spot reading is not a sleeping-HR estimate.
+        guard asleep.count >= 120, Set(asleep.map(\.recordID)).count == asleep.count else { return nil }
+        let epochs = Dictionary(grouping: session.epochs, by: \.id)
+        var rates = [Double](), thirds = Set<Int>()
+        let duration = main.end.timeIntervalSince(main.start)
+        guard duration > 0 else { return nil }
+        for window in asleep {
+            guard let rows = epochs[window.recordID], rows.count == 1, let row = rows.first,
+                  row.source == "wear", row.quality == "measured",
+                  window.start == Date(timeIntervalSince1970: Double(row.startMs) / 1000),
+                  window.end == Date(timeIntervalSince1970: Double(row.endMs) / 1000),
+                  let value = row.values["hrMedianBpm"], (30...200).contains(value) else { continue }
+            rates.append(value)
+            thirds.insert(min(2, Int(3 * window.start.timeIntervalSince(main.start) / duration)))
+        }
+        guard rates.count * 2 >= asleep.count, thirds.count == 3 else { return nil }
+        rates.sort()
+        return (rates[(rates.count - 1) / 2] + rates[rates.count / 2]) / 2
     }
 
     static func activityDays(records: [HealthRecord], authorizedIDs: Set<String>, through now: Date) -> [EnergyActivityDay] {
@@ -76,13 +140,9 @@ enum EnergyDashboardAdapter {
             // the confirmed capture-zone baseline.
             let sleepCount = zone == nil ? 0 : history.sleeps(sleepWindow).count
             let activityCount = history.activities(activityWindow).count
-            let hasActivity = activities.contains {
-                guard let id = $0.evidence.timeZoneIdentifier, let captureZone = TimeZone(identifier: id) else { return false }
-                var capture = Calendar(identifier: .gregorian)
-                capture.timeZone = captureZone
-                guard let completed = capture.date(byAdding: .day, value: 1, to: $0.date), completed <= now else { return false }
-                return completed <= date || civilDay(completed, in: captureZone) == key
-            }
+            // An unrelated zone, a replay conflict or an old day cannot establish that
+            // usable active-duration history exists for the selected target.
+            let hasActivity = activityCount > 0
             var strict: EnergyScoreInput?
             if let zone, let profile, let sex, !ambiguous {
                 strict = EnergyAuthorizedHistoryAdapter.prepare(targetDate: date, captureTimeZone: zone,
@@ -95,6 +155,15 @@ enum EnergyDashboardAdapter {
             if !ambiguous { input.temperature = temperature(date, calendar, zone != nil) }
             let output = EnergyScoreEngine.calculate(input)
             let displayed = output.value.map { Int($0.rounded()) }
+            let estimate: EnergyOvernightEstimate?
+            if displayed == nil, !ambiguous, target?.missingCompletion == false, target?.incomplete == false,
+               let zone, let targetID = target?.sessionID {
+                let completed = Dictionary(grouping: nights.filter {
+                    $0.zone == zone && !$0.ambiguous && !$0.incomplete && !$0.missingCompletion && $0.sessionID != nil
+                }, by: { $0.sessionID ?? "" })
+                estimate = overnightEstimate(sleepDays: sleepWindow, history: history, zone: zone, targetID: targetID,
+                                             completed: completed, age: profile?.age, sex: sex)
+            } else { estimate = nil }
             let availability: EnergyAvailability
             if displayed != nil { availability = .available }
             else if ambiguous { availability = .ambiguousSession }
@@ -121,9 +190,77 @@ enum EnergyDashboardAdapter {
             result.append(.init(id: date, timeZoneIdentifier: zone?.identifier, result: output,
                 displayedScore: displayed, delta: delta, tier: displayed.map { EnergyTier(score: Double($0)) },
                 factors: factors, insight: insight(availability, factors: factors), availability: availability,
-                activityDays: activityCount, sleepNights: sleepCount, sleepSessionID: target?.sessionID))
+                activityDays: activityCount, sleepNights: sleepCount, sleepSessionID: target?.sessionID,
+                recordedSignals: ambiguous ? nil : target?.recordedSignals, overnightEstimate: estimate))
         }
         return result
+    }
+
+    /// Reuse the reference *component* scales, not its aggregate. Three consecutive complete
+    /// nights (including today) avoid one-day demographic priors. This UI-only, nonvalidated
+    /// sub-index cannot claim unmeasured daytime activity, temperature, or a nap bonus.
+    private static func overnightEstimate(sleepDays: [EnergySleepDay], history: EnergyHistory,
+                                          zone: TimeZone, targetID: String, completed: [String: [Night]],
+                                          age: Int?, sex: EnergyProfileSex?) -> EnergyOvernightEstimate? {
+        let candidates = history.sleeps(sleepDays)
+        guard let target = candidates.last, target.evidence.sessionID == targetID,
+              target.date == history.target else { return nil }
+        // A missing or unverifiable older night ends the recent baseline rather than
+        // contaminating it. Walk backwards only through contiguous matching nights.
+        var suffix: [EnergySleepDay] = []
+        var expected = history.target
+        for day in candidates.reversed() {
+            guard day.date == expected, completed[day.evidence.sessionID]?.count == 1,
+                  day.evidence.timeZoneIdentifier == zone.identifier, day.evidence.isComplete(in: zone),
+                  day.evidence.source == target.evidence.source, day.evidence.adapterVersion == target.evidence.adapterVersion,
+                  day.episodes.filter({ !$0.isNap }).count == 1,
+                  history.dayOffset(1, from: day.date)?.timeIntervalSince(day.date) == 86_400,
+                  let previous = history.dayOffset(-1, from: day.date) else { break }
+            suffix.append(day)
+            expected = previous
+        }
+        let nights = Array(suffix.reversed())
+        guard nights.count >= 3 else { return nil }
+        // Recalculate from the eligible suffix; the full/reference result and its
+        // factors retain exactly the history they used before.
+        let result = EnergyScoreEngine.calculate(EnergyScoreInput(targetDate: history.target, timeZone: zone,
+            age: age, sex: sex, sleepDays: nights, usesViewerTimeZone: false, allowsAggregate: false))
+        guard !result.usesViewerTimeZone,
+              let sleep = result.sleepReserve, sleep.baselineDays == nights.count,
+              let sleepRaw = EnergyScoreScale.d(sleep.value) else { return nil }
+        let stagedRates = completed.compactMapValues { entries in
+            entries.count == 1 ? entries.first?.stagedBPM : nil
+        }
+        func eligible(_ factor: EnergySleepingResult?, key: KeyPath<EnergySleepDay, EnergyMeasuredValue?>,
+                      statistic: EnergyStatistic) -> Double? {
+            guard let factor, factor.baselineDays >= 3, let current = target[keyPath: key] else { return nil }
+            let observations = nights.compactMap { day -> EnergyMeasuredValue? in
+                guard let v = day[keyPath: key] else { return nil }
+                return v.evidence.sessionID == day.evidence.sessionID && v.evidence.timeZoneIdentifier == zone.identifier &&
+                    v.evidence.source == current.evidence.source && v.evidence.adapterVersion == current.evidence.adapterVersion &&
+                    v.valid(statistic, in: zone) ? v : nil
+            }
+            guard observations.count == factor.baselineDays, observations.last == current else { return nil }
+            return EnergyScoreScale.d(factor.value)
+        }
+        var hr = eligible(result.sleepingHR, key: \.sleepingHR, statistic: .sleepingHeartRateBPM)
+        if hr == nil, let current = stagedRates[targetID] {
+            let values = nights.compactMap { stagedRates[$0.evidence.sessionID] }
+            if values.count >= 3, values.allSatisfy({ (30...200).contains($0) }) {
+                let baseline = values.reduce(0, +) / Double(values.count)
+                if let raw = EnergyScoreSleeping.rawHR(ratio: current / baseline) {
+                    hr = EnergyScoreScale.b(raw).flatMap(EnergyScoreScale.d)
+                }
+            }
+        }
+        let hrv = eligible(result.sleepingHRV, key: \.sleepingHRV, statistic: .sleepingHRVMeasuredMilliseconds)
+        guard hr != nil || hrv != nil else { return nil }
+        var weight = 37.0, weighted = 37 * sleepRaw
+        if let hr { weighted += 31 * hr; weight += 31 }
+        if let hrv { weighted += 13 * hrv; weight += 13 }
+        let raw = weighted / weight
+        guard let value = EnergyScoreScale.b(min(100, raw)) else { return nil }
+        return .init(value: Int(value.rounded()), nights: nights.count, includesHR: hr != nil, includesHRV: hrv != nil)
     }
 
     private static func civilDay(_ date: Date, in zone: TimeZone) -> DateComponents {

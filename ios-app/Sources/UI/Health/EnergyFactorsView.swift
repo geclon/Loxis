@@ -5,12 +5,18 @@ struct EnergyFactorsView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             Text(LoxisL10n.tr("health.energy.factors"))
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            ForEach(factors.filter { $0.id != .temperature || $0.score != nil }) { factor in
-                row(factor)
+            ForEach(factors.filter { $0.score != nil }) { factor in row(factor) }
+            let missing = factors.filter { $0.score == nil && $0.id != .regularity }
+            if !missing.isEmpty {
+                DisclosureGroup(LoxisL10n.tr("health.energy.missing_factors")) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(missing) { factor in row(factor) }
+                    }.padding(.top, 8)
+                }
             }
         }
         .healthCard()

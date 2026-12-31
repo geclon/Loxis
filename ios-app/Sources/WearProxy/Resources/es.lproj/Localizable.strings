@@ -1753,3 +1753,29 @@
 "health.field.yes" = "Sí";
 "health.field.no" = "No";
 "health.field.asleep" = "Dormido";
+
+// Test52 dashboard and chart UI
+"health.sleep.signal.hr_short" = "FC";
+"health.dashboard.overview" = "Resumen";
+"health.trend.totalKcal" = "Energía total (incluido el reposo)";
+"health.trend.wristTemp" = "Temperatura de la muñeca";
+"health.trend.lowQualityExcluded" = "Las mediciones de baja calidad se muestran por separado y no se incluyen en las estadísticas.";
+"health.trend.tempBaselineMissing" = "La referencia requiere siete noches anteriores con temperatura de la muñeca de la misma fuente.";
+"health.trend.rangeHint" = "Cada barra abarca el mínimo y el máximo; el punto indica el promedio.";
+"health.trend.todayTotal" = "Total de hoy";
+"health.ecg.quality.artifact_fraction_unavailable" = "La proporción de señal de baja calidad no se verificó por separado en este registro.";
+
+// Test52 Energy and privacy UI
+"health.energy.overnight.title" = "Índice nocturno preliminar";
+"health.energy.overnight.coverage" = "Factores nocturnos: %1$lld/3 · Noches verificadas: %2$lld";
+"health.energy.overnight.method" = "Esta estimación de bienestar usa solo factores medidos. Pesos relativos: reserva de sueño 37, frecuencia cardíaca 31, VFC 13. No incluye actividad ni temperatura. No la compares con la puntuación de energía completa.";
+"health.energy.observations" = "Señales registradas";
+"health.energy.windows" = "Intervalos de 30 segundos con señal";
+"health.energy.median" = "Mediana de la frecuencia cardíaca registrada";
+"health.energy.full" = "Puntuación de energía completa";
+"health.energy.recording_note" = "Estos intervalos contienen mediciones, no necesariamente sueño. No se cuentan los huecos.";
+"health.energy.missing_factors" = "Factores sin puntuación";
+"health.energy.reserve" = "Reserva de sueño";
+"health.privacy.records_hidden" = "Datos de salud ocultos";
+
+"health.trend.file" = "Archivo importado";

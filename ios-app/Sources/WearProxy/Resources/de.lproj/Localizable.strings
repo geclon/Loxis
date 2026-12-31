@@ -1753,3 +1753,29 @@
 "health.field.yes" = "Ja";
 "health.field.no" = "Nein";
 "health.field.asleep" = "Schlafend";
+
+// Test52 dashboard and chart UI
+"health.sleep.signal.hr_short" = "HF";
+"health.dashboard.overview" = "Übersicht";
+"health.trend.totalKcal" = "Gesamtenergie (inkl. Ruheumsatz)";
+"health.trend.wristTemp" = "Handgelenktemperatur";
+"health.trend.lowQualityExcluded" = "Messwerte mit geringer Qualität werden separat angezeigt und nicht in die Statistik einbezogen.";
+"health.trend.tempBaselineMissing" = "Für einen Basiswert sind sieben frühere Nächte mit Handgelenktemperatur aus derselben Quelle erforderlich.";
+"health.trend.rangeHint" = "Jeder Balken reicht vom Minimum bis zum Maximum; der Punkt zeigt den Durchschnitt.";
+"health.trend.todayTotal" = "Heutige Summe";
+"health.ecg.quality.artifact_fraction_unavailable" = "Der Anteil des Signals mit geringer Qualität wurde für diese Aufzeichnung nicht gesondert ermittelt.";
+
+// Test52 Energy and privacy UI
+"health.energy.overnight.title" = "Vorläufiger Nachtindex";
+"health.energy.overnight.coverage" = "Nachtfaktoren: %1$lld/3 · Bestätigte Nächte: %2$lld";
+"health.energy.overnight.method" = "Diese Schätzung zum Wohlbefinden nutzt nur gemessene Faktoren. Relative Gewichte: Schlafreserve 37, Herzfrequenz 31, HRV 13. Aktivität und Temperatur sind ausgeschlossen. Nicht mit dem vollständigen Energiewert vergleichen.";
+"health.energy.observations" = "Aufgezeichnete Signale";
+"health.energy.windows" = "30-Sekunden-Fenster mit Signal";
+"health.energy.median" = "Median der erfassten Herzfrequenz";
+"health.energy.full" = "Vollständiger Energiewert";
+"health.energy.recording_note" = "Diese Fenster enthalten Messungen, nicht unbedingt Schlaf. Lücken zählen nicht mit.";
+"health.energy.missing_factors" = "Faktoren ohne Bewertung";
+"health.energy.reserve" = "Schlafreserve";
+"health.privacy.records_hidden" = "Gesundheitsdaten ausgeblendet";
+
+"health.trend.file" = "Importierte Datei";

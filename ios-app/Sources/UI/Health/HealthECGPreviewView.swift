@@ -1,5 +1,5 @@
 import SwiftUI
-import CoreTransferable
+import UIKit
 import UniformTypeIdentifiers
 
 private func permitsECGSource(_ record: HealthRecord, googleNamespace: String?) -> Bool {
@@ -112,12 +112,38 @@ struct HealthECGStripPreview: View {
     }
 }
 
-private struct ECGShareDocument: Transferable {
-    let recordID: String
-    let data: Data
-    static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .pdf) { $0.data }
-            .suggestedFileName("Loxis-Wellness-ECG.pdf")
+/// Only the native chooser selects a destination. No temporary PDF, clipboard
+/// write, or preselected recipient; permission is checked again on each read.
+@MainActor
+private struct ECGPDFShareSheet: UIViewControllerRepresentable {
+    let export: ECGPDFExport
+    let finished: () -> Void
+
+    func makeCoordinator() -> ECGPDFExport { export }
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let item = NSItemProvider()
+        item.suggestedName = "Loxis-Wellness-ECG.pdf"
+        let payload = export
+        item.registerDataRepresentation(forTypeIdentifier: UTType.pdf.identifier, visibility: .all) { completion in
+            Task { @MainActor in
+                do { completion(try payload.read(), nil) }
+                catch { completion(nil, error) }
+            }
+            return nil
+        }
+        let sheet = UIActivityViewController(activityItemsConfiguration: UIActivityItemsConfiguration(itemProviders: [item]))
+        sheet.completionWithItemsHandler = { _, _, _, _ in
+            Task { @MainActor in finished() }
+        }
+        return sheet
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ controller: UIActivityViewController, coordinator: ECGPDFExport) {
+        coordinator.revoke()
+        controller.completionWithItemsHandler = nil
     }
 }
 
@@ -134,7 +160,9 @@ struct HealthECGPreviewView: View {
     @State private var error: String?
     @State private var confirmDelete = false
     @State private var busy = false
-    @State private var share: ECGShareDocument?
+    @State private var pdfFlow = ECGPDFShareFlow()
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var protectedDataLocked = !UIApplication.shared.isProtectedDataAvailable
 
     init(summary: HealthRecord, onDelete: (() -> Void)? = nil) {
         self.summary = summary
@@ -154,45 +182,46 @@ struct HealthECGPreviewView: View {
         !isGoogle || googleSettings.isCurrentNamespace(expectedGoogleNamespace)
     }
     private var waveformLoadID: String {
-        isGoogle ? summary.id + ":" + (googleSettings.verifiedNamespace ?? "-") : summary.id
+        summary.id + ":" + (isGoogle ? (googleSettings.verifiedNamespace ?? "-") : "local") + (protectedDataLocked ? ":locked" : ":unlocked")
     }
 
     var body: some View {
         ScrollView {
-            if accountVisible {
-            VStack(alignment: .leading, spacing: 18) {
-                summaryCard
-                if let trace {
-                    if trace.fromFileImport {
-                        if let fileRhythm {
-                            EcgRhythmCard(trace: trace, providedSummary: fileRhythm)
-                        }
-                    } else if !trace.fromGoogleHealth {
-                        EcgRhythmCard(trace: trace)
-                    } else {
-                        let rhythm = EcgRhythmSummary.analyze(trace: trace)
-                        if rhythm.band != .inconclusive && rhythm.meanBPM != nil {
-                            EcgRhythmCard(trace: trace, providedSummary: rhythm)
+            if protectedDataLocked {
+                Label(LoxisL10n.tr("health.history.unlock_retry"), systemImage: "lock")
+                    .foregroundStyle(.secondary).padding()
+            } else if accountVisible {
+                VStack(alignment: .leading, spacing: 12) {
+                    summaryCard
+                    waveformCard
+                    if let trace {
+                        if trace.fromFileImport {
+                            if let fileRhythm {
+                                EcgRhythmCard(trace: trace, providedSummary: fileRhythm)
+                            }
+                        } else if !trace.fromGoogleHealth {
+                            EcgRhythmCard(trace: trace)
+                        } else {
+                            let rhythm = EcgRhythmSummary.analyze(trace: trace)
+                            if rhythm.band != .inconclusive && rhythm.meanBPM != nil {
+                                EcgRhythmCard(trace: trace, providedSummary: rhythm)
+                            }
                         }
                     }
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .healthCard()
+                    }
+                    actionButtons
+                    Text(ECGWellnessPDF.disclaimer)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
                 }
-                waveformCard
-                if let error {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(.red)
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                actionButtons
-                Text(ECGWellnessPDF.disclaimer)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
-            }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text(LoxisL10n.tr("health.google.historyAccountScope"))
                     .font(.subheadline).foregroundStyle(.secondary).padding()
@@ -207,17 +236,17 @@ struct HealthECGPreviewView: View {
             trace = nil
             fileRhythm = nil
             error = nil
-            share = nil
+            cancelExport()
             strip = 0
             zoom = 1
-            guard accountVisible, accountStillVerified() else { return }
+            guard !protectedDataLocked, accountVisible, accountStillVerified() else { return }
             do {
                 let loaded = try await loadECG(summary.id, googleNamespace: expectedGoogleNamespace)
-                if !Task.isCancelled, accountStillVerified() {
+                if !Task.isCancelled, !protectedDataLocked, accountStillVerified() {
                     trace = loaded
                     if loaded.fromFileImport {
                         let estimate = await Task.detached(priority: .utility) { EcgRhythmSummary.analyze(trace: loaded) }.value
-                        if !Task.isCancelled { fileRhythm = estimate }
+                        if !Task.isCancelled, !protectedDataLocked, accountStillVerified() { fileRhythm = estimate }
                     }
                 }
             } catch {
@@ -226,9 +255,25 @@ struct HealthECGPreviewView: View {
         }
         .onChange(of: googleSettings.verifiedNamespace) { _ in
             if isGoogle && !accountVisible {
-                trace = nil; share = nil; error = nil; confirmDelete = false
+                trace = nil; fileRhythm = nil; cancelExport(); error = nil; confirmDelete = false
             }
         }
+        // A switch through another Google account must invalidate the old
+        // chooser even if a second switch restores the same namespace.
+        .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.googleAccountVisibilityDidChange)) { _ in
+            if isGoogle { cancelExport() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+            protectedDataLocked = true
+            trace = nil; fileRhythm = nil; cancelExport(); error = nil; confirmDelete = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            protectedDataLocked = false
+        }
+        .onDisappear { cancelExport() }
+        // Present the native chooser modally on iPhone; iPad attaches it
+        // to the export action using a popover rather than a full-screen sheet.
+        .sheet(item: shareBinding(forPad: false), content: shareChooser)
         .confirmationDialog(LoxisL10n.tr("health.ecg.delete_confirmation"), isPresented: $confirmDelete, titleVisibility: .visible) {
             Button(LoxisL10n.tr("common.delete"), role: .destructive) { deleteRecording() }
             Button(LoxisL10n.tr("common.cancel"), role: .cancel) {}
@@ -238,8 +283,7 @@ struct HealthECGPreviewView: View {
     }
 
     private var summaryCard: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        return VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 ZStack {
                     Circle().fill(Color.pink.opacity(0.12))
@@ -260,14 +304,10 @@ struct HealthECGPreviewView: View {
             }
             Divider()
             if let trace {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 16) {
-                        metricsItems(trace)
-                    }
-                    VStack(alignment: .leading, spacing: 12) {
-                        metricsItems(trace)
-                    }
-                }
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                    : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+                layout { metricsItems(trace) }
             } else if error == nil {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -287,10 +327,7 @@ struct HealthECGPreviewView: View {
                 signalQualityDetails
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
-        .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75))
+        .healthCard()
     }
 
     private var signalQualityDetails: some View {
@@ -301,9 +338,12 @@ struct HealthECGPreviewView: View {
                   systemImage: caution ? "exclamationmark.triangle.fill" : "waveform.path.ecg")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(caution ? Color.orange : Color.secondary)
-            if let percent = summary.ecgBadSqiPct {
-                Text(LoxisL10n.tr("health.ecg.quality.bad_windows",
-                                 (percent / 100).formatted(.percent.precision(.fractionLength(0...2)))))
+            if let percent = summary.ecgReportableBadSqiText {
+                Text(LoxisL10n.tr("health.ecg.quality.bad_windows", percent))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if summary.ecgBadSqiPct == 0 {
+                Text(LoxisL10n.tr("health.ecg.quality.artifact_fraction_unavailable"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -315,31 +355,28 @@ struct HealthECGPreviewView: View {
         if trace.fromFileImport, let estimate = fileRhythm?.meanBPM {
             metricColumn(title: LoxisL10n.tr("health.import.ecgEstimatedBpm"),
                          value: estimate.formatted(.number.precision(.fractionLength(0))),
-                         unit: "bpm", tint: .pink)
+                         unit: "bpm")
         }
         if let bpm = trace.bpm {
             metricColumn(
                 title: LoxisL10n.tr("health.feature.heart_rate"),
                 value: bpm.formatted(.number.precision(.fractionLength(0))),
-                unit: "bpm",
-                tint: .pink
+                unit: "bpm"
             )
         }
         metricColumn(
             title: LoxisL10n.tr("health.workout.duration"),
             value: trace.duration.formatted(.number.precision(.fractionLength(1))),
-            unit: "s",
-            tint: .primary
+            unit: "s"
         )
         metricColumn(
             title: LoxisL10n.tr("health.ecg.sample_rate"),
             value: trace.rate.formatted(.number.precision(.fractionLength(0...2))),
-            unit: "Hz",
-            tint: .primary
+            unit: "Hz"
         )
     }
 
-    private func metricColumn(title: String, value: String, unit: String, tint: Color) -> some View {
+    private func metricColumn(title: String, value: String, unit: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.caption.weight(.medium))
@@ -348,8 +385,8 @@ struct HealthECGPreviewView: View {
                 Text(value)
                     .font(.title3.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(tint)
-                Text(unit)
+                    .foregroundStyle(.primary)
+                Text(HealthVitalFormat.unit(unit))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
@@ -359,12 +396,14 @@ struct HealthECGPreviewView: View {
     }
 
     private var waveformCard: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
                 Text(LoxisL10n.tr("health.ecg.waveform"))
                     .font(.headline)
-                Spacer()
+                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                 if trace != nil {
                     Picker(LoxisL10n.tr("health.ecg.zoom"), selection: $zoom) {
                         Text("1×").tag(1)
@@ -406,10 +445,7 @@ struct HealthECGPreviewView: View {
                     .frame(maxWidth: .infinity, minHeight: 120)
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
-        .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75))
+        .healthCard()
     }
 
     private func waveform(_ trace: ECGTrace) -> some View {
@@ -425,7 +461,7 @@ struct HealthECGPreviewView: View {
                 Spacer()
                 VStack(spacing: 2) {
                     Text(LoxisL10n.tr("health.feature.strip_position", (index + 1).formatted(), count.formatted())).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    Text("\(Int(start))–\(end.formatted(.number.precision(.fractionLength(0...2)))) s")
+                    Text("\(Int(start))–\(end.formatted(.number.precision(.fractionLength(0...2)))) \(HealthVitalFormat.unit("s"))")
                         .font(.subheadline.monospacedDigit())
                 }
                 .accessibilityElement(children: .combine)
@@ -444,7 +480,7 @@ struct HealthECGPreviewView: View {
                         ZStack(alignment: .topLeading) {
                             ForEach(0...Int(floor(end - start)), id: \.self) { second in
                                 if zoom > 1 || second.isMultiple(of: 2) {
-                                    Text("\(Int(start) + second) s")
+                                    Text("\(Int(start) + second) \(HealthVitalFormat.unit("s"))")
                                         .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                                         .fixedSize()
                                         .position(x: min(max(CGFloat(second) / 10 * width, 14), width - 14), y: 9)
@@ -476,7 +512,7 @@ struct HealthECGPreviewView: View {
                         .buttonStyle(.glassProminent)
                         .buttonBorderShape(.capsule)
                         .controlSize(.large)
-                        .tint(.indigo)
+                        .tint(.blue)
                     deleteActionButton
                         .buttonStyle(.glass)
                         .buttonBorderShape(.capsule)
@@ -498,7 +534,7 @@ struct HealthECGPreviewView: View {
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
-                .tint(.indigo)
+                .tint(.blue)
             deleteActionButton
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
@@ -507,28 +543,36 @@ struct HealthECGPreviewView: View {
         }
     }
 
-    @ViewBuilder
     private var primaryActionButton: some View {
-        if let share, share.recordID == summary.id {
-            ShareLink(item: share, preview: SharePreview(LoxisL10n.tr("health.ecg.share_preview"))) {
-                Label(LoxisL10n.tr("health.ecg.share_pdf"), systemImage: "square.and.arrow.up")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-            }
-        } else {
-            Button { preparePDF() } label: {
-                HStack(spacing: 8) {
-                    if busy {
-                        ProgressView().controlSize(.small).tint(.white)
-                    } else {
-                        Image(systemName: "square.and.arrow.up")
-                    }
-                    Text(LoxisL10n.tr(busy ? "health.ecg.preparing_pdf" : "health.ecg.export_share_pdf"))
+        Button { preparePDF() } label: {
+            HStack(spacing: 8) {
+                if pdfFlow.pending != nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "square.and.arrow.up")
                 }
-                .font(.headline)
-                .frame(maxWidth: .infinity)
+                Text(LoxisL10n.tr(pdfFlow.pending != nil ? "health.ecg.preparing_pdf" : "health.ecg.share_pdf"))
             }
-            .disabled(trace == nil || busy)
+            .font(.headline)
+            .frame(maxWidth: .infinity)
+        }
+        .disabled(trace == nil || busy || pdfFlow.pending != nil || pdfFlow.ready != nil)
+        .popover(item: shareBinding(forPad: true), attachmentAnchor: .rect(.bounds), arrowEdge: .bottom, content: shareChooser)
+    }
+
+    private func shareBinding(forPad: Bool) -> Binding<ECGPDFExport?> {
+        Binding(
+            get: { (UIDevice.current.userInterfaceIdiom == .pad) == forPad ? pdfFlow.ready : nil },
+            set: { value in
+                if value == nil && (UIDevice.current.userInterfaceIdiom == .pad) == forPad { cancelExport() }
+            }
+        )
+    }
+
+    private func shareChooser(_ export: ECGPDFExport) -> some View {
+        ECGPDFShareSheet(export: export) {
+            // A late dismissal must not cancel a subsequent share request.
+            if pdfFlow.ready?.id == export.id { cancelExport() }
         }
     }
 
@@ -539,27 +583,38 @@ struct HealthECGPreviewView: View {
                 .foregroundStyle(.red)
                 .frame(maxWidth: .infinity)
         }
-        .disabled(busy)
+        .disabled(busy || pdfFlow.pending != nil || pdfFlow.ready != nil)
+    }
+
+    private func cancelExport() {
+        pdfFlow.cancel()
     }
 
     private func preparePDF() {
-        guard accountVisible, accountStillVerified() else { return }
-        busy = true
+        guard trace != nil, !busy,
+              !protectedDataLocked, accountVisible, accountStillVerified() else { return }
+        let id = summary.id, owner = expectedGoogleNamespace, google = isGoogle
+        let revision = HealthPhoneSync.shared.dashboardAuthorization
+        let permitted: @MainActor () -> Bool = {
+            UIApplication.shared.isProtectedDataAvailable &&
+            HealthPhoneSync.shared.isProtectedHealthDataAvailable &&
+            HealthPhoneSync.shared.dashboardAuthorization == revision &&
+            (!google || GoogleHealthSettingsModel.shared.isCurrentNamespace(owner))
+        }
+        guard permitted(), let request = pdfFlow.begin() else { return }
         error = nil
-        let id = summary.id
-        let owner = expectedGoogleNamespace
         Task {
-            defer { busy = false }
             do {
                 let data = try await Task.detached(priority: .userInitiated) {
-                    guard let full = try HealthPhoneSync.shared.record(id: id),
-                          permitsECGSource(full, googleNamespace: owner) else { throw CocoaError(.fileNoSuchFile) }
-                    return try ECGWellnessPDF.make(record: full)
+                    guard let record = try HealthPhoneSync.shared.record(id: id),
+                          permitsECGSource(record, googleNamespace: owner) else { throw CocoaError(.fileNoSuchFile) }
+                    return try ECGWellnessPDF.make(record: record)
                 }.value
-                guard accountStillVerified() else { return }
-                share = ECGShareDocument(recordID: id, data: data)
+                pdfFlow.finish(request, bytes: data, authorized: permitted)
             } catch {
-                if accountStillVerified() { self.error = LoxisL10n.tr("health.ecg.export_failure") }
+                guard pdfFlow.pending == request else { return }
+                cancelExport()
+                if !protectedDataLocked, permitted() { self.error = LoxisL10n.tr("health.ecg.export_failure") }
             }
         }
     }
@@ -574,7 +629,7 @@ struct HealthECGPreviewView: View {
                 try await Task.detached(priority: .userInitiated) {
                     try HealthPhoneSync.shared.deleteRecord(id: id)
                 }.value
-                share = nil
+                cancelExport()
                 trace = nil
                 onDelete?()
                 dismiss()

@@ -187,4 +187,131 @@ final class HealthTrendSeriesTests: XCTestCase {
         let day = try XCTUnwrap(HealthTrendSeries.slots(rows,metric:.heart,source:"samsung",period:.week,now:now,calendar:c).last)
         XCTAssertEqual(day.minimum,50); XCTAssertEqual(day.maximum,100); XCTAssertEqual(day.value,75)
     }
+
+    func testMeasuredOxygenLowQualityIsVisibleButNotAStatisticInAnyPeriod() throws {
+        let now = try instant("2026-02-03T18:00:00Z"), c = try calendar()
+        let end = Int64(now.timeIntervalSince1970 * 1_000)
+        func oxygen(_ offset: Int64, _ value: Double, _ accuracy: Double) -> HealthRecord {
+            .init(id: UUID().uuidString,kind:"spo2",startMs:end-offset,endMs:end-offset,
+                  values:["percent":value,"accuracy":accuracy],source:"samsung",quality:"measured")
+        }
+        let marked = oxygen(4000,97,0), good = oxygen(2000,98,2), error = oxygen(1000,96,-1)
+        for period in HealthTrendPeriod.allCases {
+            for samples in [[marked], [good, marked, marked, error]] {
+                let observations = HealthTrendSeries.observations(records:samples,nights:[],energy:[],
+                    metric:.oxygen,now:now,calendar:c)
+                let slots = HealthTrendSeries.slots(observations,metric:.oxygen,source:"samsung",period:period,now:now,calendar:c)
+                XCTAssertEqual(slots.flatMap(\.flagged).map(\.value), [97])
+                XCTAssertEqual(slots.compactMap(\.value), samples.count == 1 ? [] : [98])
+                XCTAssertEqual(slots.compactMap(\.minimum), samples.count == 1 ? [] : [98])
+            }
+        }
+    }
+    func testRecordedTemperatureAndEnergyDoNotImpersonateBaselinesOrActiveCalories() throws {
+        let now = try instant("2026-02-03T18:00:00Z"), c = try calendar()
+        let t = Int64(now.timeIntervalSince1970 * 1_000)
+        func row(_ k: String, _ values: [String:Double], _ q: String = "measured", _ offset: Int64 = 0) -> HealthRecord {
+            .init(id:UUID().uuidString,kind:k,startMs:t-10000-offset,endMs:t-offset,values:values,source:"wear",quality:q)
+        }
+        let total = row("calories",["kcal":24,"includesBmr":1],"estimated")
+        let records = [row("skinTemp",["celsius":32.9,"ambientCelsius":19]),
+                       row("skinTemp",["ambientCelsius":18]), total, total,
+                       row("calories",["kcal":8,"includesBmr":0],"estimated"),
+                       row("calories",["kcal":4,"active":1],"estimated",120000),
+                       row("calories",["kcal":19,"includesBmr":1,"active":1]),
+                       row("calories",["kcal":33])]
+        func plotted(_ m: HealthTrendMetric, _ p: HealthTrendPeriod) -> [Double] {
+            let obs = HealthTrendSeries.observations(records:records,nights:[],energy:[],metric:m,now:now,calendar:c)
+            return HealthTrendSeries.slots(obs,metric:m,source:"wear",period:p,now:now,calendar:c).compactMap(\.value)
+        }
+        for period in HealthTrendPeriod.allCases {
+            XCTAssertEqual(plotted(.wristTemp,period),[32.9])
+            XCTAssertEqual(plotted(.temp,period),[])
+            XCTAssertEqual(plotted(.totalKcal,period),[24])
+            XCTAssertEqual(plotted(.activeKcal,period),[12])
+        }
+        XCTAssertEqual(HealthTrendMetric.metrics(for:"skinTemp").first, .wristTemp)
+        XCTAssertEqual(HealthTrendMetric.metrics(for:"calories").first, .totalKcal)
+    }
+    func testVisibleSourcesFollowDisplayedPeriodAndDoNotMixImportedOrStaleSamsungData() throws {
+        let now = try instant("2026-02-03T18:00:00Z"), c = try calendar()
+        let rows: [HealthTrendObservation] = [.init(.steps,"wear",now,370,basis:.dayCounter),
+            .init(.steps,"apple:deviceA",now,125,basis:.delta),
+            .init(.steps,"samsung",now.addingTimeInterval(-20*86400),670,basis:.delta)]
+        XCTAssertEqual(HealthTrendSeries.visibleSources(rows,metric:.steps,period:.week,now:now,calendar:c),["wear","apple:deviceA"])
+        XCTAssertEqual(HealthTrendSeries.visibleSources(rows,metric:.steps,period:.day,now:now,calendar:c),["wear","apple:deviceA"])
+        XCTAssertEqual(HealthTrendSeries.visibleSources(rows,metric:.steps,period:.month,now:now,calendar:c),
+                       ["wear","apple:deviceA","samsung"])
+        for period in [HealthTrendPeriod.week,.month] {
+            let slots = HealthTrendSeries.slots(rows,metric:.steps,source:"wear",period:period,now:now,calendar:c)
+            let measured = try XCTUnwrap(slots.last)
+            XCTAssertEqual(measured.value,370)
+            XCTAssertEqual(measured.barInterval.duration, (measured.end.timeIntervalSince(measured.id)) * 0.66, accuracy:0.01)
+            XCTAssertTrue(measured.barInterval.contains(measured.midpoint))
+            XCTAssertTrue(slots.dropLast().allSatisfy { $0.value == nil })
+        }
+    }
+    func testSessionAndProviderSeriesUseTheirOwnUnitsAndCivilDays() throws {
+        let now = try instant("2026-02-03T18:00:00Z"), c = try calendar()
+        let t = Int64(now.timeIntervalSince1970 * 1_000)
+        func row(_ k: String,_ vals: [String:Double],_ source: String) -> HealthRecord {
+            .init(id: UUID().uuidString, kind: k, startMs:t, endMs:t, values:vals,
+                  source:source, quality:"measured", googleAccountNamespace:source == "googleHealth" ? "test" : nil)
+        }
+        let records = [row("respiratoryRate",["breathsPerMinute":16,"calendarYear":2026,
+                                              "calendarMonth":2,"calendarDay":3],"googleHealth"),
+                       row("vo2Max",["mlKgMin":41],"appleHealthImport"),
+                       row("breathing",["durationSec":180],"wear"), row("sweatLoss",["sweatLossMl":350],"samsung")]
+        let expected: [(HealthTrendMetric,String,Double)] = [
+            (.breathing,"wear",180), (.sweatLoss,"samsung",350), (.vo2Max,"apple",41), (.respiratoryRate,"google",16)]
+        for (m,src,val) in expected {
+            let obs = HealthTrendSeries.observations(records:records,nights:[],energy:[],metric:m,now:now,calendar:c)
+            for period in HealthTrendPeriod.allCases {
+                let vals = HealthTrendSeries.slots(obs,metric:m,source:src,period:period,now:now,calendar:c).compactMap(\.value)
+                XCTAssertEqual(vals, m == .respiratoryRate && period == .day ? [] : [val])
+            }
+        }
+    }
+    func testStressHRVAppearsWithoutDoubleCountingSameSourceReading() throws {
+        let now = try instant("2026-02-03T18:00:00Z"), c = try calendar()
+        let t = Int64(now.timeIntervalSince1970 * 1_000)
+        let stress = HealthRecord(id: UUID().uuidString.lowercased(), kind: "stress",
+            startMs: t-60_000, endMs:t,
+            values:["rmssdMs":42,"sdnnMs":55,"stressAutomaticHrvOnly":1,"stressBaselinePairs":0,"baselineSessions":0],
+            source:"wear",quality:"unknown")
+        let hrv = HealthRecord(id: UUID().uuidString.lowercased(), kind:"hrv",startMs:t-60_000,endMs:t,
+            values:["rmssdMs":44],source:"wear",quality:"measured")
+        let samsung = HealthRecord(id: UUID().uuidString.lowercased(), kind:"hrv",startMs:t-60_000,endMs:t,
+            values:["rmssdMs":60],source:"samsung",quality:"measured")
+        let isolated = HealthTrendSeries.observations(records:[stress,samsung],nights:[],energy:[],
+            metric:.rmssd,now:now,calendar:c)
+        XCTAssertEqual(isolated.filter{$0.source=="wear"}.map(\.value),[42])
+        let adjacent = HealthTrendSeries.observations(records:[stress,hrv,samsung],nights:[],energy:[],
+            metric:.rmssd,now:now,calendar:c)
+        XCTAssertEqual(adjacent.filter{$0.source=="wear"}.map(\.value),[44])
+        XCTAssertEqual(adjacent.filter{$0.source=="samsung"}.map(\.value),[60])
+        let sdnn = HealthTrendSeries.observations(records:[stress,hrv],nights:[],energy:[],
+            metric:.sdnn,now:now,calendar:c)
+        XCTAssertEqual(sdnn.map(\.value),[55])
+    }
+
+    func testValidatedArchivedVitalsRemainSeparatedByFileSource() throws {
+        let now = try instant("2026-02-03T18:00:00Z"), c = try calendar()
+        let t = Int64(now.timeIntervalSince1970 * 1_000)
+        let src = UUID().uuidString.lowercased()
+        func record(_ kind:String,_ values:[String:Double],_ archive:String?) -> HealthRecord {
+            .init(id:UUID().uuidString.lowercased(),kind:kind,startMs:t,endMs:t,
+                  values:values,source:"fileImport",quality:"measured",importSourceID:archive)
+        }
+        let samples = [record("spo2",["percent":97],src),record("spo2",["percent":82],nil),
+                       record("hrv",["sdnnMs":35],src),record("vo2Max",["mlKgMin":42],src)]
+        for (metric,value) in [(HealthTrendMetric.oxygen,97.0),(.sdnn,35.0),(.vo2Max,42.0)] {
+            let rows = HealthTrendSeries.observations(records:samples,nights:[],energy:[],metric:metric,now:now,calendar:c)
+            XCTAssertEqual(rows.map(\.source),["file:"+src])
+            XCTAssertEqual(rows.map(\.value),[value])
+            for period in HealthTrendPeriod.allCases {
+                XCTAssertEqual(HealthTrendSeries.slots(rows,metric:metric,source:"file:"+src,period:period,now:now,calendar:c).compactMap(\.value),[value])
+            }
+        }
+    }
 }

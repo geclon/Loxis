@@ -31,7 +31,7 @@ struct WatchDriveTools: View {
                     }
                 }
             }
-            .softTopScrollEdge()
+            .workspaceForm()
             .navigationTitle(LoxisL10n.tr("ldrive.tools"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

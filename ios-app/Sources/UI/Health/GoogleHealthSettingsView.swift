@@ -569,7 +569,7 @@ struct GoogleHealthSettingsView: View {
                     }
                 }
             }
-            .softTopScrollEdge()
+            .workspaceForm()
             .navigationTitle(LoxisL10n.tr("health.google.title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -105,7 +105,7 @@ struct WatchDriveSearchView: View {
                     Text(error).foregroundStyle(.red)
                 } else if let result {
                     let items = result.items.filter { includeHidden || !$0.path.split(separator: "/").contains { $0.hasPrefix(".") } }
-                    if items.isEmpty { Text(LoxisL10n.tr("watchfs.search.no_results")) }
+                    if items.isEmpty { DriveStateRow(title: LoxisL10n.tr("watchfs.search.no_results"), icon: "magnifyingglass") }
                     if result.truncated { Text(LoxisL10n.tr("drive.truncated")).foregroundStyle(.secondary) }
                     if result.partial == true { Text(LoxisL10n.tr("drive.partial")).foregroundStyle(.secondary) }
                     ForEach(items) { item in
@@ -116,7 +116,11 @@ struct WatchDriveSearchView: View {
                             } else { preview = item }
                         } label: {
                             VStack(alignment: .leading) {
-                                Label(item.name, systemImage: item.isDirectory ? "folder" : "doc")
+                                Label {
+                                    Text(verbatim: item.name).font(.body.weight(.medium)).foregroundStyle(.primary)
+                                } icon: {
+                                    Image(systemName: item.isDirectory ? "folder.fill" : "doc")
+                                }
                                 Text(item.path).font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -131,7 +135,7 @@ struct WatchDriveSearchView: View {
                     ProgressView()
                 }
             }
-            .softTopScrollEdge()
+            .workspaceForm()
             .navigationTitle(LoxisL10n.tr("drive.search"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button(LoxisL10n.tr("common.done")) { dismiss() } }
