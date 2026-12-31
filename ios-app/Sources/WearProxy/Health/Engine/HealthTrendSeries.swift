@@ -71,10 +71,11 @@ struct HealthTrendObservation: Hashable, Sendable {
     let end: Date
     let value: Double
     let basis: HealthTrendBasis
+    let captureDay: Date?
     init(_ metric: HealthTrendMetric, _ source: String, _ start: Date, _ value: Double,
-         end: Date? = nil, basis: HealthTrendBasis = .point) {
+         end: Date? = nil, basis: HealthTrendBasis = .point, captureDay: Date? = nil) {
         self.metric = metric; self.source = source; self.start = start
-        self.end = end ?? start; self.value = value; self.basis = basis
+        self.end = end ?? start; self.value = value; self.basis = basis; self.captureDay = captureDay
     }
 }
 struct HealthTrendSlot: Identifiable {
@@ -95,7 +96,7 @@ struct HealthTrendSlot: Identifiable {
 }
 enum HealthTrendSeries {
     /// Reconcile one source/bin; an overlapping conflict is unknown, not a partial total.
-    fileprivate static func additiveTotal(_ rows: [HealthTrendObservation]) -> Double? {
+    static func additiveTotal(_ rows: [HealthTrendObservation]) -> Double? {
         // Snapshots already include earlier deltas. Do not sum overlapping or replayed batches.
         let snapshots = rows.filter { $0.basis == .dayCounter && $0.value >= 0 }
         let baseline = snapshots.map(\.value).max(), latest = snapshots.map(\.end).max()
@@ -139,7 +140,7 @@ enum HealthTrendSeries {
     static func visibleSources(_ rows: [HealthTrendObservation], metric: HealthTrendMetric,
                                period: HealthTrendPeriod, now: Date, calendar: Calendar) -> [String] {
         guard let floor = intervals(period, now: now, calendar: calendar).first?.start else { return [] }
-        let candidates = Dictionary(grouping: rows.filter { $0.metric == metric && $0.end >= floor && $0.end <= now &&
+        let candidates = Dictionary(grouping: rows.filter { $0.metric == metric && ($0.captureDay ?? $0.end) >= floor && $0.end <= now &&
             $0.start <= $0.end && $0.value.isFinite }, by: \.source)
         return candidates.compactMap { (source, samples) -> String? in
             let plotted = slots(samples, metric: metric, source: source, period: period, now: now, calendar: calendar)
@@ -164,7 +165,7 @@ enum HealthTrendSeries {
         for o in observations where o.metric == metric && o.source == source && o.value.isFinite &&
             o.start <= o.end && o.end <= now {
             if period == .day && (o.basis == .dayCounter || o.basis == .dayValue) { continue }
-            let t = o.basis == .delta ? o.start : o.end
+            let t = o.basis == .delta ? o.start : (o.captureDay ?? o.end)
             guard let bin = calendar.dateInterval(of: period == .day ? .hour : .day, for: t),
                   let i = starts[bin.start], o.basis != .delta || o.end <= bins[i].end else { continue }
             groups[i].append(o)
@@ -287,13 +288,22 @@ extension HealthTrendSeries {
                 if r.endMs > r.startMs || r.values["dailyTotal"] == nil { emit("meters",0...1_000_000,.delta) }
                 emit("dailyTotal",0...1_000_000,.dayCounter)
             case (.totalKcal,"calories") where r.values["includesBmr"] == 1 && r.values["active"] != 1:
-                if r.endMs > r.startMs || r.values["dailyTotal"] == nil { emit("kcal",0...20_000,.delta) }
-                emit("dailyTotal",0...20_000,.dayCounter)
+                if HealthDailyTotals.isWearCalorieCounter(r), let count = r.values["dailyTotal"] {
+                    guard let day = HealthDailyTotals.day(for: r, calendar: calendar) else { continue }
+                    result.append(.init(metric, src, end, count, basis: .dayCounter, captureDay: day))
+                    // Only a measured, contained interval belongs on the hourly graph.
+                    if start < end && calendar.startOfDay(for: start) == day && calendar.startOfDay(for: end) == day {
+                        emit("kcal",0...20_000,.delta)
+                    }
+                } else if r.endMs > r.startMs || r.values["dailyTotal"] == nil {
+                    emit("kcal",0...20_000,.delta)
+                }
             case (.activeKcal,"calories"):
                 // An absent includesBmr is NOT proof that this is active-only energy.
                 if r.values["includesBmr"] == 0 || (r.values["includesBmr"] == nil && r.values["active"] == 1) {
-                    if r.endMs > r.startMs || r.values["dailyTotal"] == nil { emit("kcal",0...20_000,.delta) }
-                    emit("dailyTotal",0...20_000,.dayCounter)
+                    // WHS daily calories are total (including BMR). An active-only
+                    // sample proves its own kcal, never a WHS cumulative day value.
+                    emit("kcal",0...20_000,.delta)
                 }
             case (.floors,"floors"): emit("floors",0...10_000,.delta)
             case (.daylight,"daylight"): emit("daylightMinutes",0...1440,.delta)

@@ -1792,3 +1792,13 @@
 "health.tile.recent_range" = "Rango de las últimas mediciones";
 
 "health.tile.one_reading" = "Una medición registrada";
+
+"health.vital.no_today" = "Sin datos de hoy";
+
+"health.score.recorded_stage.scope" = "Se basa en el sueño profundo y REM de los intervalos registrados con datos de movimiento y pulso. No evalúa toda la noche ni el tiempo para conciliar el sueño.";
+"health.score.prefix.reason.recordedCoverage" = "La estimación requiere al menos una hora de sueño clasificado y datos de movimiento y pulso en al menos el 60 % del intervalo registrado.";
+
+"health.energy.interval.duration" = "Índice de duración del sueño registrado";
+"health.energy.interval.coverage" = "Sueño registrado: %1$lld min · Cobertura del intervalo: %2$lld%%";
+"health.energy.interval.duration_note" = "Solo se puntúa la duración del sueño registrado. No se estiman el sueño ni la actividad que faltan. No es una puntuación de energía completa.";
+"health.energy.interval.prior" = "Noches anteriores para comparar la frecuencia cardiaca: %lld";

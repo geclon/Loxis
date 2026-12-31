@@ -1792,3 +1792,13 @@
 "health.tile.recent_range" = "Plage des dernières mesures";
 
 "health.tile.one_reading" = "Une mesure enregistrée";
+
+"health.vital.no_today" = "Aucune donnée aujourd’hui";
+
+"health.score.recorded_stage.scope" = "Estimation basée sur le sommeil profond et paradoxal des intervalles enregistrés avec des données de mouvement et de fréquence cardiaque. Elle n’évalue ni la nuit entière ni le temps d’endormissement.";
+"health.score.prefix.reason.recordedCoverage" = "L’estimation nécessite au moins une heure de sommeil classé et des données de mouvement et de fréquence cardiaque sur au moins 60 % de l’intervalle enregistré.";
+
+"health.energy.interval.duration" = "Indice de durée du sommeil enregistré";
+"health.energy.interval.coverage" = "Sommeil enregistré : %1$lld min · Couverture de l’intervalle : %2$lld%%";
+"health.energy.interval.duration_note" = "Seule la durée du sommeil enregistré est évaluée. Le sommeil et l’activité manquants ne sont pas estimés. Ce n’est pas un score d’énergie complet.";
+"health.energy.interval.prior" = "Nuits précédentes utilisées pour comparer la fréquence cardiaque : %lld";

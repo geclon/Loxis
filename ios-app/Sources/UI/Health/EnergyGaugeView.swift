@@ -2,6 +2,7 @@ import SwiftUI
 
 struct EnergyGaugeView: View {
     let day: EnergyDashboardDay?
+    var estimate: EnergyOvernightEstimate? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -25,11 +26,11 @@ struct EnergyGaugeView: View {
     }
 
     private var arc: some View {
-        EnergyArcTrack(score: day?.displayedScore)
+        EnergyArcTrack(score: day?.displayedScore ?? estimate?.value)
             .aspectRatio(220.0 / 119, contentMode: .fit)
             .frame(maxWidth: 220)
             .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86),
-                       value: day?.displayedScore)
+                       value: day?.displayedScore ?? estimate?.value)
             .accessibilityHidden(true)
     }
 
@@ -50,6 +51,9 @@ struct EnergyGaugeView: View {
                     Text(tier.label)
                         .font(.subheadline.weight(.semibold))
                 }
+            } else if let estimate {
+                scoreText(estimate.value)
+                    .accessibilityLabel(estimate.presentationTitle + ": " + estimate.value.formatted())
             } else {
                 Image(systemName: "bolt.heart")
                     .font(.title2)

@@ -125,9 +125,20 @@ struct HealthEstimatedPrefixSleepScore: Sendable {
     let expectedEnd: Date
 }
 
+/// Based on qualified recorded intervals only. No bed, wake, expected end or
+/// missing-tail estimate is inferred. Never substitutes for scoreAssessment.
+struct HealthRecordedStageEstimate: Sendable {
+    let value: Int
+    let observedStart: Date
+    let observedEnd: Date
+    let observedMinutes: Double
+    let asleepMinutes: Double
+    let coverage: Double
+}
+
 enum HealthEstimatedPrefixReason: String, Sendable {
     case missingEvidence, invalidEvidence, multipleSessions, incompleteTransfer, missingProvenance, inboxReadIncomplete
-    case incompleteCoverage, missingTail, unobservedOnset, noSleep
+    case incompleteCoverage, missingTail, unobservedOnset, noSleep, recordedCoverage
 }
 
 struct HealthSleepCoverage {
@@ -159,6 +170,8 @@ struct HealthNightSummary {
     let legacySleepScore: Int?
     var estimatedPrefixScore: HealthEstimatedPrefixSleepScore? = nil
     var estimatedPrefixReason: HealthEstimatedPrefixReason? = nil
+    var recordedStageEstimate: HealthRecordedStageEstimate? = nil
+    var displayedPartialSleepScore: Int? { estimatedPrefixScore?.value ?? recordedStageEstimate?.value }
     var sleepScore: Int? { scoreAssessment.value }
     fileprivate let energySleepDay: EnergySleepDay?
     let stageWindows: [HealthSleepStageWindow]
@@ -457,13 +470,40 @@ enum HealthAnalytics {
                         ? EnergyBoundedObservation.capture(session: session, proofs: observations[key] ?? [],
                             boundaries: boundaries, grantIDs: grantIDs, stages: night.stageWindows) : nil
                 }
+                // The fallback uses only the actual, quality-checked stage interval
+                // already eligible for display. It is not a capture/wake confirmation.
+                // Do not reinterpret incomplete or untrusted external boundary evidence.
+                let stagedInterval = sole.flatMap { session -> EnergyRecordedStageInterval? in
+                    guard !ambiguous, !unresolved, signalObservation != nil, hydration?[session.startMs] == .loaded,
+                          (observations[key] ?? []).isEmpty else { return nil }
+                    // Legacy state rows are not inputs to the duration factor. They
+                    // cannot establish an original grant for a new HR comparison.
+                    let hrGrant: Set<String> = boundaries.contains(where: {
+                        $0.startMs >= session.startMs - 90_000 && $0.startMs <= session.endMs + 90_000 &&
+                            !grantIDs.contains($0.id)
+                    }) ? [] : grantIDs
+                    let interval: (start: Date, end: Date, sleep: Double, observed: Double, coverage: Double)
+                    let assessment = night.scoreAssessment
+                    if let staged = night.recordedStageEstimate {
+                        interval = (staged.observedStart, staged.observedEnd, staged.asleepMinutes,
+                                    staged.observedMinutes, staged.coverage)
+                    } else if assessment.completion == .explicit, let result = assessment.result,
+                              result.value != nil, let minutes = result.breakdown?.timeAsleepMinutes,
+                              let start = assessment.start, let end = assessment.end {
+                        interval = (start, end, minutes, Double(assessment.observedEpochs) / 2, result.coverage)
+                    } else { return nil }
+                    return EnergyRecordedStageInterval.capture(start: interval.start, end: interval.end,
+                        sleepMinutes: interval.sleep, observedMinutes: interval.observed, coverage: interval.coverage,
+                        session: session, stages: night.stageWindows, scoreIDs: eligibleScoreIDs, currentGrantIDs: hrGrant)
+                }
                 for session in completions {
                     dashboardNights.append(.init(end: session.end, zone: context != nil ? session.zone : nil,
                         sessionID: ambiguous ? nil : night.scoreAssessment.sessionID, evidence: evidence,
                         ambiguous: ambiguous, incomplete: unresolved,
                         missingCompletion: night.scoreAssessment.reason == .missingCompletion, recordedSignals: signalObservation,
                         stagedBPM: signalObservation == nil ? nil : EnergyDashboardAdapter.stagedBPM(session: session, sleep: evidence,
-                                                                                                    stages: night.stageWindows), boundedObservation: bounded))
+                                                                                                    stages: night.stageWindows), boundedObservation: bounded,
+                        stagedInterval: stagedInterval))
                 }
             }
             return night
@@ -1095,6 +1135,57 @@ enum HealthAnalytics {
             version: "loxis-observed-prefix-v1", observedStart: start, observedEnd: end, expectedEnd: expectedEnd), nil)
     }
 
+    /// Gate separately from strict whole-night and manually bounded prefix
+    /// estimates. Only verified, hydrated 30-second model epochs count. A
+    /// missing or motion-only epoch contributes to neither totals nor stages.
+    private static func recordedStageEstimate(session: CoreMLSleepStageV2.Session, stageWindows: [HealthSleepStageWindow],
+                                               authorizedIDs: Set<String>) -> (HealthRecordedStageEstimate?, HealthEstimatedPrefixReason?) {
+        guard session.records.allSatisfy({ authorizedIDs.contains($0.id) }),
+              session.completion != .explicit || authorizedIDs.contains(session.marker.id)
+        else { return (nil, .missingProvenance) }
+        let rows = session.records, marker = session.marker
+        let pre = Int(exactly: marker.values["preEpochs"] ?? 0) ?? -1
+        guard pre >= 0, pre < rows.count, rows.count == session.motion.count, rows.count == session.beats.count,
+              stageWindows.count == rows.count else { return (nil, .incompleteCoverage) }
+        let windows = Dictionary(grouping: stageWindows, by: \.recordID)
+        guard windows.count == rows.count else { return (nil, .incompleteCoverage) }
+        var first = pre
+        if let bed = marker.values["bedMs"] {
+            guard let ms = Int64(exactly: bed), ms >= marker.startMs, ms < marker.endMs else { return (nil, .invalidEvidence) }
+            first = max(first, Int((ms - marker.startMs + 29_999) / 30_000))
+        }
+        guard first < rows.count else { return (nil, .incompleteCoverage) }
+
+        var known = 0, asleep = 0, deep = 0, rem = 0
+        var firstObserved: Date?, lastObserved: Date?
+        for i in first..<rows.count {
+            let row = rows[i]
+            guard let matches = windows[row.id], matches.count == 1, let w = matches.first,
+                  w.start == Date(timeIntervalSince1970: Double(row.startMs) / 1000),
+                  w.end == Date(timeIntervalSince1970: Double(row.endMs) / 1000)
+            else { return (nil, .incompleteCoverage) }
+            guard w.stage != .unknown, supportsScoreEpoch(w, session: session, index: i) else { continue }
+            known += 1
+            if firstObserved == nil { firstObserved = w.start }
+            lastObserved = w.end
+            switch w.stage {
+            case .deep: deep += 1; asleep += 1
+            case .rem: rem += 1; asleep += 1
+            case .light: asleep += 1
+            case .awake, .unknown: break
+            }
+        }
+        let span = rows.count - first
+        // A presentation threshold over the actual capture, not a statement
+        // about how much of the person's night was recorded.
+        guard asleep >= 120, known * 5 >= span * 3, let start = firstObserved, let end = lastObserved,
+              let value = SleepScoreV1424.recordedStageMix(deep: deep, rem: rem, asleep: asleep, observed: known)
+        else { return (nil, .recordedCoverage) }
+        return (.init(value: value, observedStart: start, observedEnd: end,
+                      observedMinutes: Double(known) / 2, asleepMinutes: Double(asleep) / 2,
+                      coverage: Double(known) / Double(span)), nil)
+    }
+
     private static func summarize(_ records: [HealthRecord], markers: [HealthRecord], observations: [HealthRecord],
                                   overlappingProofs: Set<String>, nowMs: Int64?,
                                   classifier: any HealthWindowClassifying,
@@ -1236,6 +1327,19 @@ enum HealthAnalytics {
         } else if !observations.isEmpty {
             estimateReason = prefixReason
         }
+        var recordedEstimate: HealthRecordedStageEstimate?
+        // Never bypass a failed manual observation proof, a competing night,
+        // locked/unreadable data, or a failed authorization check.
+        if estimate == nil, observations.isEmpty, !inboxReadIncomplete, !classificationUnresolved,
+           originalPartitionCount == 1, originalSessionStarts.count == 1,
+           !records.contains(where: { $0.kind == "overnightWindow" }),
+           let strictReason = scoreAssessment.reason,
+           [.missingCompletion, .missingBed, .unobservedOnset, .incompleteCoverage].contains(strictReason),
+           let sessions = validation?.sessions, sessions.count == 1, let session = sessions.first,
+           session.records.count == allCapture.count {
+            (recordedEstimate, estimateReason) = recordedStageEstimate(session: session, stageWindows: stageWindows,
+                                                                       authorizedIDs: scoreEligibleIDs)
+        }
         let runs = chartRuns(stageWindows)
         let report = validation.flatMap {
             SleepNightReport(sessions: $0.sessions, runs: runs, v4Evidence: inference?.v4Sessions ?? [])
@@ -1247,7 +1351,7 @@ enum HealthAnalytics {
                      sleepEfficiencyPercent: stageCoverage.sufficientCoverage && duration > 0 ? 100 * sleeping / duration : nil,
                      stageCoverage: stageCoverage,
                      scoreAssessment: scoreAssessment, legacySleepScore: legacyScore,
-                     estimatedPrefixScore: estimate, estimatedPrefixReason: estimateReason,
+                     estimatedPrefixScore: estimate, estimatedPrefixReason: estimateReason, recordedStageEstimate: recordedEstimate,
                      energySleepDay: energySleepDay, stageWindows: stageWindows,
                      chartRuns: runs, hasV2Capture: hasV2,
                      motionOnlyEstimate: (inference?.motionOnlyRatio ?? 0) > 0.70,

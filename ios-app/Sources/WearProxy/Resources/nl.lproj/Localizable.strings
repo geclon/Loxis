@@ -1717,3 +1717,13 @@
 "health.tile.recent_range" = "Bereik van recente metingen";
 
 "health.tile.one_reading" = "Eén vastgelegde meting";
+
+"health.vital.no_today" = "Geen gegevens vandaag";
+
+"health.score.recorded_stage.scope" = "Gebaseerd op diepe slaap en remslaap in vastgelegde intervallen met bewegings- en hartslaggegevens. Dit beoordeelt niet de hele nacht of de tijd tot inslapen.";
+"health.score.prefix.reason.recordedCoverage" = "De schatting vereist minstens één uur herkende slaap en bewegings- en hartslaggegevens voor minstens 60% van de opname.";
+
+"health.energy.interval.duration" = "Index van geregistreerde slaapduur";
+"health.energy.interval.coverage" = "Geregistreerde slaap: %1$lld min · Intervaldekking: %2$lld%%";
+"health.energy.interval.duration_note" = "Alleen de geregistreerde slaapduur wordt beoordeeld. Ontbrekende slaap en activiteit worden niet geschat. Dit is geen volledige energiescore.";
+"health.energy.interval.prior" = "Eerdere nachten voor de hartslagvergelijking: %lld";

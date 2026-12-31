@@ -1792,3 +1792,13 @@
 "health.tile.recent_range" = "Recent range";
 
 "health.tile.one_reading" = "One recorded reading";
+
+"health.vital.no_today" = "No data today";
+
+"health.score.recorded_stage.scope" = "Based on deep and REM sleep in the recorded intervals with movement and heart data. This does not score the whole night or time to fall asleep.";
+"health.score.prefix.reason.recordedCoverage" = "The estimate needs at least 1 hour of classified sleep and movement plus heart data in at least 60% of the recorded interval.";
+
+"health.energy.interval.duration" = "Recorded sleep duration index";
+"health.energy.interval.coverage" = "Recorded sleep: %1$lld min · Interval coverage: %2$lld%%";
+"health.energy.interval.duration_note" = "Only the recorded sleep duration is scored. Missing sleep and activity are not estimated. This is not a full Energy Score.";
+"health.energy.interval.prior" = "Earlier nights used for the heart-rate comparison: %lld";

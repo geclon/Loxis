@@ -119,6 +119,119 @@ final class SleepScoreIntegrationTests: XCTestCase {
                      source: "wear", quality: "measured", timeZoneIdentifier: zone)
     }
 
+    func testRecordedStageEstimateFromAutomaticNightWithoutACompletionMarker() throws {
+        // Synthetic markerless night with mixed stages: no manual bedtime,
+        // completion marker, or expected end. No measurements from a user.
+        let f = fixture(firstSleepSlot: 82, count: 936)
+        let after = Date(timeIntervalSince1970: Double(f.marker.endMs) / 1000 + 3600)
+        let out = HealthAnalytics.dashboard(records: f.records, now: after, calendar: utc, profile: profile,
+            scoreEligibleIDs: Set(f.records.map(\.id)), hydration: [f.marker.startMs: .loaded]) { records, _ in
+                self.windows(f, records: records)
+            }
+        let night = try XCTUnwrap(out.latestNight)
+        let estimate = try XCTUnwrap(night.recordedStageEstimate)
+        XCTAssertEqual(estimate.asleepMinutes, 422)
+        XCTAssertEqual(estimate.observedMinutes, 468)
+        XCTAssertEqual(estimate.coverage, 1)
+        XCTAssertEqual(night.displayedPartialSleepScore, estimate.value)
+        XCTAssertTrue((1...100).contains(estimate.value))
+        XCTAssertNil(night.estimatedPrefixScore)
+        XCTAssertNil(night.sleepScore)
+        XCTAssertNil(night.scoreAssessment.boundary)
+        XCTAssertNil(night.scoreAssessment.latencyMinutes)
+        XCTAssertNil(night.scoreAssessment.sessionID)
+        XCTAssertEqual(night.scoreAssessment.reason, .missingCompletion)
+        XCTAssertFalse(night.usableForBaseline)
+        XCTAssertNil(out.readiness)
+    }
+
+    func testRestartedLegacyPeerPinnedInboxYieldsPartialSleepScoreWithoutObservationGrant() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let peer = UUID(), sync = HealthPhoneSync(defaults: defaults, root: root)
+        let now = Date()
+        let start = Date(timeIntervalSince1970: (floor(now.timeIntervalSince1970 / 30) - 190) * 30)
+        let f = fixture(startDate: start, count: 160)
+        sync.connected(peer)
+        XCTAssertTrue(sync.setEnabled(true, expectedPeerId: peer.uuidString))
+        XCTAssertTrue(sync.setSleepFeaturesEnabled(true, expectedPeerId: peer.uuidString))
+        struct Envelope: Encodable { let records: [HealthRecord]; let type = "records"; let v = 1 }
+        let token = try XCTUnwrap(sync.authorizationToken(peer))
+        sync.pullStarted(token)
+        for i in stride(from: 0, to: 160, by: 16) {
+            let done = expectation(description: "durable legacy sleep batch")
+            let bytes = try HealthWire.encode(Envelope(records: Array(f.records[i..<(i + 16)])))
+            sync.receiveBatch(bytes, from: peer, expectedAuthorization: token, negotiatedSleep: true,
+                              negotiatedObservation: false) { delivery in
+                XCTAssertEqual(delivery, .savedBatch); done.fulfill()
+            }
+            wait(for: [done], timeout: 15)
+        }
+        sync.pullFinished(token, success: true)
+        let reopened = HealthPhoneSync(defaults: defaults, root: root)
+        reopened.connected(peer)
+        let snap = try reopened.dashboardSnapshotWithDiagnostics(now: now)
+        XCTAssertTrue(snap.provenance.boundedObservationIDs.isEmpty)
+        XCTAssertEqual(snap.scoreEligibleIDs, Set(f.records.map(\.id)))
+        XCTAssertEqual(snap.hydration[f.marker.startMs], .loaded)
+        let out = HealthAnalytics.dashboard(records: snap.analyticsRecords, now: now, calendar: utc,
+            allowMarkerlessRecovery: reopened.allowMarkerlessRecovery, scoreEligibleIDs: snap.scoreEligibleIDs,
+            boundedObservationIDs: snap.provenance.boundedObservationIDs, hydration: snap.hydration,
+            unreadableHeaderCount: snap.unreadableHeaderCount) { rows, _ in self.windows(f, records: rows) }
+        XCTAssertNotNil(out.latestNight?.recordedStageEstimate)
+        XCTAssertNil(out.latestNight?.sleepScore)
+        XCTAssertTrue(reopened.setSleepFeaturesEnabled(false, expectedPeerId: nil))
+        let revoked = try reopened.dashboardSnapshotWithDiagnostics(now: now)
+        XCTAssertTrue(revoked.scoreEligibleIDs.isEmpty)
+        XCTAssertFalse(revoked.analyticsRecords.contains(where: \.isSleepFeature))
+    }
+
+    func testPortableRecordedStageEstimateNeedsMotionAndRealHeartEvidenceNotManufacturerOrIBI() throws {
+        let f = fixture(count: 400)
+        func view(_ valid: Int) -> HealthNightSummary? {
+            let rows = f.records.enumerated().map { i, r -> HealthRecord in
+                var fields = r.values
+                fields.removeValue(forKey: "sdnnMs")
+                if i >= valid { fields.removeValue(forKey: "hrMedianBpm"); fields.removeValue(forKey: "hrMinBpm") }
+                return .init(id: r.id, kind: r.kind, startMs: r.startMs, endMs: r.endMs, values: fields,
+                             source: r.source, quality: r.quality)
+            }
+            return HealthAnalytics.dashboard(records: rows, now: f.now, calendar: utc,
+                scoreEligibleIDs: Set(rows.map(\.id)), hydration: [f.marker.startMs: .loaded]) { records, _ in
+                self.windows(f, records: records).map { w in
+                    var w = w
+                    w.stageModelVersion = CoreMLSleepStageV2.v4Label
+                    return w
+                }
+            }.latestNight
+        }
+        let limit = try XCTUnwrap(view(240)?.recordedStageEstimate)
+        XCTAssertEqual(limit.observedMinutes, 120)
+        XCTAssertEqual(limit.asleepMinutes, 115)
+        XCTAssertEqual(limit.coverage, 0.60, accuracy: 1e-12)
+        XCTAssertEqual(limit.observedEnd, Date(timeIntervalSince1970: Double(f.records[239].endMs) / 1000))
+        XCTAssertNil(view(239)?.recordedStageEstimate)
+        XCTAssertEqual(view(0)?.estimatedPrefixReason, .recordedCoverage)
+    }
+
+    func testObservedStageMixNeverRecoversAuthorizationGapsOrUntrustedNight() {
+        let f = fixture()
+        XCTAssertNil(dashboard(f, rows: f.records, ids: f.ids.subtracting([f.records[50].id])).latestNight?.recordedStageEstimate)
+        XCTAssertNil(dashboard(f, rows: f.records, duplicateWindow: true).latestNight?.recordedStageEstimate)
+        XCTAssertNil(dashboard(f, rows: f.records.filter { $0.id != f.records[50].id }).latestNight?.recordedStageEstimate)
+        let short = fixture(count: 100)
+        XCTAssertNil(dashboard(short, rows: short.records).latestNight?.recordedStageEstimate)
+        XCTAssertNil(prefixDashboard(f, proof: observation(f), includeProofGrant: false).latestNight?.recordedStageEstimate)
+        for hydration in [SleepV2Hydration.notAttempted, .readError] {
+            let out = HealthAnalytics.dashboard(records: f.records, now: f.now, calendar: utc,
+                scoreEligibleIDs: f.ids, hydration: [f.marker.startMs: hydration]) { rows, _ in self.windows(f, records: rows) }
+            XCTAssertNil(out.latestNight?.recordedStageEstimate)
+        }
+        XCTAssertNil(dashboard(f).latestNight?.recordedStageEstimate) // authoritative result wins
+    }
+
     func testSettledDiagnosticDoesNotInvalidateVerifiedMain() throws {
         let main = fixture()
         let fragmentStart = Date(timeIntervalSince1970: Double(main.marker.startMs) / 1000 - 3 * 3600)

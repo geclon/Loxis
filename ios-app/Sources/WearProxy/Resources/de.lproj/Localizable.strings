@@ -1792,3 +1792,13 @@
 "health.tile.recent_range" = "Bereich der letzten Messungen";
 
 "health.tile.one_reading" = "Ein aufgezeichneter Messwert";
+
+"health.vital.no_today" = "Heute keine Daten";
+
+"health.score.recorded_stage.scope" = "Berücksichtigt Tief- und REM-Schlaf nur in aufgezeichneten Intervallen mit Bewegungs- und Herzdaten. Keine Bewertung der ganzen Nacht oder der Einschlafzeit.";
+"health.score.prefix.reason.recordedCoverage" = "Die Schätzung erfordert mindestens eine Stunde erkannten Schlaf und für mindestens 60 % der Aufzeichnung Bewegungs- und Herzdaten.";
+
+"health.energy.interval.duration" = "Index der aufgezeichneten Schlafdauer";
+"health.energy.interval.coverage" = "Aufgezeichneter Schlaf: %1$lld Min. · Intervallabdeckung: %2$lld%%";
+"health.energy.interval.duration_note" = "Nur die aufgezeichnete Schlafdauer wird bewertet. Fehlender Schlaf und Aktivität werden nicht geschätzt. Dies ist kein vollständiger Energiewert.";
+"health.energy.interval.prior" = "Frühere Nächte für den Herzfrequenzvergleich: %lld";

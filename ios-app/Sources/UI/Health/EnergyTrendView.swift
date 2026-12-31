@@ -55,10 +55,32 @@ struct EnergyTrendView: View {
         var id: Int { slot.id }
     }
 
+    // Never join a duration factor, a preliminary overnight index and a full
+    // Energy value in the same series. With no full scores, display isolated
+    // observations of ONE named quantity rather than an empty or misleading line.
+    private var intervalSeries: EnergyOvernightEstimate? {
+        guard !slots.contains(where: { $0.day?.displayedScore != nil }) else { return nil }
+        let intervals = slots.compactMap { $0.day?.visibleEstimate }
+        // The selected date determines the quantity. Other dates with the same
+        // calculation can be shown beside it; incompatible dates remain gaps.
+        return slots.first(where: { $0.index == selection })?.day?.visibleEstimate ??
+            intervals.last(where: { $0.includesHR || $0.includesHRV }) ?? intervals.last
+    }
+
+    private func chartScore(_ slot: EnergyTrendSlot, series: EnergyOvernightEstimate?) -> Int? {
+        if let series {
+            guard let sample = slot.day?.visibleEstimate, sample.chartMethod == series.chartMethod,
+                  sample.includesHR == series.includesHR, sample.includesHRV == series.includesHRV else { return nil }
+            return sample.value
+        }
+        return slot.day?.displayedScore
+    }
+
     private var plotted: [ScoredSlot] {
+        let scope = intervalSeries
         var segment = 0
         return slots.compactMap { slot in
-            guard let score = slot.day?.displayedScore else {
+            guard let score = chartScore(slot, series: scope) else {
                 segment += 1
                 return nil
             }
@@ -73,6 +95,9 @@ struct EnergyTrendView: View {
             Text(LoxisL10n.tr("health.energy.trend"))
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
+            if let scope = intervalSeries {
+                Text(scope.presentationTitle).font(.subheadline).foregroundStyle(.secondary)
+            }
             chart
             if plotted.isEmpty {
                 Text(LoxisL10n.tr("health.energy.trend.empty"))
@@ -90,11 +115,13 @@ struct EnergyTrendView: View {
             RuleMark(x: .value(LoxisL10n.tr("health.trend.day"), 0.0))
                 .foregroundStyle(Color.clear)
             ForEach(plotted) { point in
-                LineMark(x: .value(LoxisL10n.tr("health.trend.day"), Double(point.slot.index)),
-                         y: .value(LoxisL10n.tr("health.sleep.ui.score"), point.score),
-                         series: .value(LoxisL10n.tr("health.energy.chart.segment"), point.series))
-                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                    .foregroundStyle(Color.blue.opacity(0.7))
+                if intervalSeries == nil {
+                    LineMark(x: .value(LoxisL10n.tr("health.trend.day"), Double(point.slot.index)),
+                             y: .value(LoxisL10n.tr("health.sleep.ui.score"), point.score),
+                             series: .value(LoxisL10n.tr("health.energy.chart.segment"), point.series))
+                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                        .foregroundStyle(Color.blue.opacity(0.7))
+                }
                 PointMark(x: .value(LoxisL10n.tr("health.trend.day"), Double(point.slot.index)),
                           y: .value(LoxisL10n.tr("health.sleep.ui.score"), point.score))
                     .symbolSize(point.slot.index == highlighted ? 88 : 30)
@@ -110,6 +137,8 @@ struct EnergyTrendView: View {
                     AxisValueLabel {
                         Text(slot.formatted(.dateTime.day()))
                             .font(.caption2.monospacedDigit())
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .fontWeight(slot.index == highlighted ? .bold : .regular)
                             .foregroundStyle(slot.index == highlighted ? Color.primary : Color.secondary)
                             .padding(.horizontal, 4)
@@ -171,10 +200,12 @@ struct EnergyTrendView: View {
     private var selectionDescription: String {
         guard let slot = slots.first(where: { $0.index == selection }) else { return "" }
         let date = slot.formatted(.dateTime.weekday(.wide).month(.wide).day())
-        let score = slot.day?.displayedScore.map {
-            LoxisL10n.tr("health.energy.accessibility.score", $0.formatted())
-        } ?? LoxisL10n.tr("health.score.unavailable")
-        return LoxisL10n.tr("health.energy.accessibility.day", date, score)
+        let scope = intervalSeries
+        let reading = chartScore(slot, series: scope).map { value in
+            (scope.map { $0.presentationTitle + ": " } ?? "") + LoxisL10n.tr("health.energy.accessibility.score", value.formatted())
+        } ?? (slot.day?.visibleEstimate.map { $0.presentationTitle + ": " + $0.value.formatted() }
+            ?? LoxisL10n.tr("health.score.unavailable"))
+        return LoxisL10n.tr("health.energy.accessibility.day", date, reading)
     }
 }
 

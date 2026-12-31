@@ -119,7 +119,7 @@ private struct SleepNightContent: View {
                 Text(LoxisL10n.tr("health.score.sleep_reason." + reason.rawValue))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if currentNight.estimatedPrefixScore != nil || currentNight.estimatedPrefixReason != nil {
+            if currentNight.displayedPartialSleepScore != nil || currentNight.estimatedPrefixReason != nil {
                 Divider()
                 ObservedPrefixScoreRows(night: currentNight)
             }
@@ -554,6 +554,14 @@ private struct ObservedPrefixScoreRows: View {
                      .formatted(.number.precision(.fractionLength(0...3)))))
                 LabeledContent(LoxisL10n.tr("health.score.adapter"), value: estimate.version)
                 Text(text("reason_ambiguous_drain")).font(.footnote).foregroundStyle(.secondary)
+            } else if let estimate = night.recordedStageEstimate {
+                LabeledContent(text("incomplete"), value: "\(estimate.value)/100")
+                    .font(.subheadline.weight(.semibold))
+                LabeledContent(LoxisL10n.tr("health.sleep.ui.recorded_coverage"),
+                               value: SleepFormat.duration(estimate.observedMinutes))
+                LabeledContent(LoxisL10n.tr("health.sleep.ui.stage_coverage"),
+                               value: estimate.coverage.formatted(.percent.precision(.fractionLength(0))))
+                Text(LoxisL10n.tr("health.score.recorded_stage.scope")).font(.footnote).foregroundStyle(.secondary)
             } else if let reason = night.estimatedPrefixReason {
                 LabeledContent(text("incomplete"), value: LoxisL10n.tr("health.score.unavailable"))
                 Text(text("reason." + reason.rawValue)).font(.footnote).foregroundStyle(.secondary)
@@ -881,7 +889,7 @@ private struct SleepOvernightDetailsSheet: View {
                     }
                     Text(LoxisL10n.tr("health.score.sleep_scope")).font(.footnote).foregroundStyle(.secondary)
                 }
-                if night.estimatedPrefixScore != nil || night.estimatedPrefixReason != nil {
+                if night.displayedPartialSleepScore != nil || night.estimatedPrefixReason != nil {
                     Section(LoxisL10n.tr("health.score.prefix.title")) {
                         ObservedPrefixScoreRows(night: night, includesTitle: false)
                     }
@@ -987,11 +995,11 @@ private struct SleepNightMetrics {
             self.headlineProgress = Double(sleepScore) / 100.0
             self.headlineBadge = Self.scoreBadge(for: sleepScore)
             self.isProvisionalReadiness = false
-        } else if let estimate = night.estimatedPrefixScore {
+        } else if let estimate = night.displayedPartialSleepScore {
             self.headlineTitle = LoxisL10n.tr("health.score.prefix.title")
-            self.headlineValue = "\(estimate.value)"
+            self.headlineValue = "\(estimate)"
             self.headlineUnit = nil
-            self.headlineProgress = Double(estimate.value) / 100.0
+            self.headlineProgress = Double(estimate) / 100.0
             self.headlineBadge = SleepStatusBadge(text: LoxisL10n.tr("health.score.prefix.incomplete"), tint: .orange)
             self.isProvisionalReadiness = false
         } else if isLatest, let readiness = dashboard.readiness {

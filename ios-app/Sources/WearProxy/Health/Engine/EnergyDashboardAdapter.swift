@@ -13,6 +13,7 @@ enum EnergyDashboardAdapter {
         // Median of actual watch BPM during staged sleep. Compare only with this identical statistic.
         var stagedBPM: Double? = nil
         var boundedObservation: EnergyBoundedObservation? = nil
+        var stagedInterval: EnergyRecordedStageInterval? = nil
     }
 
     /// Report only what was actually captured, even if the watch cannot prove a full night.
@@ -180,6 +181,34 @@ enum EnergyDashboardAdapter {
                 }
                 estimate = observed.estimate(previousNewestFirst: history)
             } else { estimate = nil }
+            // No interpolation or population average. Missing dates simply have no
+            // sample; ambiguous dates are excluded entirely. Compare only one
+            // session per civil day and similarly timed/long observed intervals.
+            let intervalEstimate: EnergyOvernightEstimate?
+            if displayed == nil, estimate == nil, !ambiguous, let target, !target.incomplete,
+               let current = target.stagedInterval,
+               civilDay(current.end, in: calendar.timeZone) == key {
+                let earlier: [EnergyRecordedStageInterval] = (1...6).compactMap { back in
+                    guard let date = calendar.date(byAdding: .day, value: -back, to: date) else { return nil }
+                    let previousKey = civilDay(date, in: calendar.timeZone)
+                    guard let candidates = nightsByDate[previousKey], candidates.count == 1, let previous = candidates.first,
+                          !previous.ambiguous, !previous.incomplete, previous.zone == target.zone,
+                          let sample = previous.stagedInterval, civilDay(sample.end, in: calendar.timeZone) == previousKey,
+                          abs(current.end.timeIntervalSince(sample.end) - Double(back) * 86_400) <= 4 * 3600
+                    else { return nil }
+                    return sample
+                }
+                intervalEstimate = current.estimate(previous: earlier)
+            } else if displayed == nil, estimate == nil, !ambiguous, target?.incomplete == false,
+                      let sample = target?.boundedObservation,
+                      civilDay(Date(timeIntervalSince1970: Double(sample.endMs) / 1000), in: calendar.timeZone) == key,
+                      let score = EnergyScoreSleepReserve.durationFactor(sample.stagedSleepMinutes) {
+                // A newly bounded interval can show the duration component before
+                // there are prior nights for an actual personal HR comparison.
+                intervalEstimate = .init(value: Int(score.rounded()), nights: 1, includesHR: false, includesHRV: false,
+                    observedCoveragePercent: sample.coveredPercent, recordedSleepMinutes: Int(sample.stagedSleepMinutes.rounded()),
+                    chartMethod: "bounded.duration." + sample.method.rawValue)
+            } else { intervalEstimate = nil }
             let availability: EnergyAvailability
             if displayed != nil { availability = .available }
             else if ambiguous { availability = .ambiguousSession }
@@ -207,7 +236,8 @@ enum EnergyDashboardAdapter {
                 displayedScore: displayed, delta: delta, tier: displayed.map { EnergyTier(score: Double($0)) },
                 factors: factors, insight: insight(availability, factors: factors), availability: availability,
                 activityDays: activityCount, sleepNights: sleepCount, sleepSessionID: target?.sessionID,
-                recordedSignals: ambiguous ? nil : target?.recordedSignals, overnightEstimate: estimate))
+                recordedSignals: ambiguous ? nil : target?.recordedSignals, overnightEstimate: estimate,
+                recordedIntervalEstimate: intervalEstimate))
         }
         return result
     }
@@ -259,6 +289,7 @@ enum EnergyDashboardAdapter {
             guard observations.count == factor.baselineDays, observations.last == current else { return nil }
             return EnergyScoreScale.d(factor.value)
         }
+        var usedStagedBPM = false
         var hr = eligible(result.sleepingHR, key: \.sleepingHR, statistic: .sleepingHeartRateBPM)
         if hr == nil, let current = stagedRates[targetID] {
             let values = nights.compactMap { stagedRates[$0.evidence.sessionID] }
@@ -266,6 +297,7 @@ enum EnergyDashboardAdapter {
                 let baseline = values.reduce(0, +) / Double(values.count)
                 if let raw = EnergyScoreSleeping.rawHR(ratio: current / baseline) {
                     hr = EnergyScoreScale.b(raw).flatMap(EnergyScoreScale.d)
+                    usedStagedBPM = hr != nil
                 }
             }
         }
@@ -276,7 +308,8 @@ enum EnergyDashboardAdapter {
         if let hrv { weighted += 13 * hrv; weight += 13 }
         let raw = weighted / weight
         guard let value = EnergyScoreScale.b(min(100, raw)) else { return nil }
-        return .init(value: Int(value.rounded()), nights: nights.count, includesHR: hr != nil, includesHRV: hrv != nil)
+        return .init(value: Int(value.rounded()), nights: nights.count, includesHR: hr != nil, includesHRV: hrv != nil,
+                     chartMethod: usedStagedBPM ? "complete.stagedBPM" : "complete")
     }
 
     private static func civilDay(_ date: Date, in zone: TimeZone) -> DateComponents {

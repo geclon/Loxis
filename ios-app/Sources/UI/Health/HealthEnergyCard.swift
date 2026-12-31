@@ -85,8 +85,8 @@ struct HealthEnergyCard: View {
                     caption(insight.cardMessage)
                 }
             } else {
-                if let estimate = day.overnightEstimate {
-                    Text(LoxisL10n.tr("health.energy.overnight.title"))
+                if let estimate = day.visibleEstimate {
+                    Text(estimate.presentationTitle)
                         .font(.headline)
                     Text(estimate.value.formatted())
                         .font(.title2.bold().monospacedDigit())
@@ -164,7 +164,15 @@ struct EnergyUnavailableSummary: View {
 // Shared by the tile, card, and detail. An observed interval never grants a
 // confirmed night, and its coverage percentage is not a probability/confidence.
 extension EnergyOvernightEstimate {
+    var presentationTitle: String {
+        LoxisL10n.tr(recordedSleepMinutes != nil && !includesHR ? "health.energy.interval.duration" :
+            "health.energy.overnight.title")
+    }
+
     var coverageMessage: String {
+        if let minutes = recordedSleepMinutes, let percent = observedCoveragePercent {
+            return LoxisL10n.tr("health.energy.interval.coverage", Int64(minutes), Int64(percent))
+        }
         if let percent = observedCoveragePercent {
             return LoxisL10n.tr("health.energy.overnight.observedCoverage", Int64(percent), Int64(nights))
         }

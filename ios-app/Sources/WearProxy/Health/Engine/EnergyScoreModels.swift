@@ -212,6 +212,11 @@ struct EnergyOvernightEstimate: Equatable, Sendable {
     let includesHR: Bool
     let includesHRV: Bool
     var observedCoveragePercent: Int? = nil // Observed interval coverage, not confidence.
+    // Set only on the separate display estimate computed from a model-staged interval.
+    // A duration-only component must never be presented as a composite energy score.
+    var recordedSleepMinutes: Int? = nil
+    // UI-only chart series identity; never compare different methods or factor sets.
+    var chartMethod: String = "complete"
     var factorCount: Int { 1 + (includesHR ? 1 : 0) + (includesHRV ? 1 : 0) }
 }
 
@@ -230,6 +235,10 @@ struct EnergyDashboardDay: Identifiable, Equatable, Sendable {
     let sleepSessionID: String?
     var recordedSignals: EnergyRecordedSignals? = nil
     var overnightEstimate: EnergyOvernightEstimate? = nil
+    var recordedIntervalEstimate: EnergyOvernightEstimate? = nil
+    var visibleEstimate: EnergyOvernightEstimate? {
+        displayedScore == nil ? (overnightEstimate ?? recordedIntervalEstimate) : nil
+    }
     var hasPartialEvidence: Bool {
         recordedSignals != nil || factors.contains { $0.score != nil } || sleepNights > 0 || activityDays > 0
     }

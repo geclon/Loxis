@@ -55,8 +55,7 @@ struct HealthEnergyDetailView: View {
     @ViewBuilder
     private func cards(selection: EnergyTrendSlot?, dashboard: HealthDashboardSummary) -> some View {
         let day = selection?.day
-        // Full Energy is plotted and gauged on its own. A distinct preliminary
-        // index can be useful, but is not an interchangeable reference score.
+        // Lead with the best available result and label its actual scope.
         let gauge = VStack(spacing: 10) {
             if let selection {
                 Text(selection.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
@@ -64,15 +63,36 @@ struct HealthEnergyDetailView: View {
                     .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
             }
-            if day?.overnightEstimate != nil {
-                Text(LoxisL10n.tr("health.energy.full"))
-                    .font(.headline)
+            if let estimate = day?.visibleEstimate {
+                Text(estimate.presentationTitle).font(.headline)
             }
-            EnergyGaugeView(day: day)
+            EnergyGaugeView(day: day, estimate: day?.visibleEstimate)
             if let day, day.displayedScore == nil {
-                Divider()
-                EnergyUnavailableSummary(day: day)
+                if let estimate = day.visibleEstimate {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(estimate.coverageMessage).font(.subheadline.weight(.medium))
+                        if estimate.recordedSleepMinutes != nil, !estimate.includesHR {
+                            Text(LoxisL10n.tr("health.energy.interval.duration_note"))
+                        } else if estimate.observedCoveragePercent != nil {
+                            Text(LoxisL10n.tr("health.energy.overnight.observedMethod"))
+                            if estimate.recordedSleepMinutes != nil {
+                                Text(LoxisL10n.tr("health.energy.interval.prior", Int64(estimate.nights - 1)))
+                            }
+                        } else {
+                            Text(LoxisL10n.tr("health.energy.overnight.method"))
+                        }
+                    }
+                    .font(.footnote).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    if day.visibleEstimate != nil {
+                        Text(LoxisL10n.tr("health.energy.full")).font(.subheadline.weight(.semibold))
+                    }
+                    EnergyUnavailableSummary(day: day)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             } else if day == nil {
                 Text(LoxisL10n.tr("health.energy.reason.missingEvidence"))
                     .font(.footnote).foregroundStyle(.secondary)
@@ -98,26 +118,6 @@ struct HealthEnergyDetailView: View {
                 }.healthCard()
             }
         } else if let day {
-            if let estimate = day.overnightEstimate {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(LoxisL10n.tr("health.energy.overnight.title"), systemImage: "moon.stars")
-                        .font(.headline).accessibilityAddTraits(.isHeader)
-                    Text(estimate.value.formatted()).font(.largeTitle.bold().monospacedDigit())
-                        .accessibilityLabel(LoxisL10n.tr("health.energy.accessibility.score", estimate.value.formatted()))
-                    Text(estimate.coverageMessage)
-                        .font(.subheadline.weight(.medium))
-                    if estimate.observedCoveragePercent != nil {
-                        Text(LoxisL10n.tr("health.energy.overnight.observedMethod"))
-                            .font(.footnote).foregroundStyle(.secondary)
-                    } else {
-                        Text(([LoxisL10n.tr("health.energy.reserve")] +
-                            (estimate.includesHR ? [LoxisL10n.tr("health.energy.factor.hr")] : []) +
-                            (estimate.includesHRV ? [LoxisL10n.tr("health.energy.factor.hrv")] : [])).joined(separator: " · "))
-                            .font(.subheadline)
-                        Text(LoxisL10n.tr("health.energy.overnight.method")).font(.footnote).foregroundStyle(.secondary)
-                    }
-                }.healthCard()
-            }
             if let signals = day.recordedSignals {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(LoxisL10n.tr("health.energy.observations")).font(.headline).accessibilityAddTraits(.isHeader)

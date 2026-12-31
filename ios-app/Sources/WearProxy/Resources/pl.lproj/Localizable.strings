@@ -1792,3 +1792,13 @@
 "health.tile.recent_range" = "Zakres ostatnich pomiarów";
 
 "health.tile.one_reading" = "Jeden zarejestrowany pomiar";
+
+"health.vital.no_today" = "Brak danych z dzisiaj";
+
+"health.score.recorded_stage.scope" = "Ocena uwzględnia sen głęboki i REM tylko w zarejestrowanych przedziałach z danymi o ruchu i tętnie. Nie ocenia całej nocy ani czasu zasypiania.";
+"health.score.prefix.reason.recordedCoverage" = "Do oszacowania potrzeba co najmniej godziny sklasyfikowanego snu oraz danych o ruchu i tętnie z przynajmniej 60% nagrania.";
+
+"health.energy.interval.duration" = "Wskaźnik zarejestrowanego czasu snu";
+"health.energy.interval.coverage" = "Zarejestrowany sen: %1$lld min · Pokrycie przedziału: %2$lld%%";
+"health.energy.interval.duration_note" = "Oceniany jest tylko zarejestrowany czas snu. Brakujący sen i aktywność nie są szacowane. To nie jest pełny wynik energii.";
+"health.energy.interval.prior" = "Poprzednie noce do porównania tętna: %lld";

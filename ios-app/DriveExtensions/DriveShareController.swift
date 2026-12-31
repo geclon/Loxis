@@ -6,13 +6,13 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
     private enum Route { case bluetooth, wifi }
     private enum Phase { case idle, loading, working, failed, queued, delivered }
     private let table = UITableView(frame: .zero, style: .insetGrouped)
-    private let bar = UINavigationBar()
-    private let nav = UINavigationItem(title: "L Drop")
+    private let bar = UIView()
+    private let closeButton = UIButton(type: .close)
+    private let backButton = UIButton(type: .system)
     private let action = UIButton(type: .system)
     private let meter = UIProgressView(progressViewStyle: .default)
     private let meterLabel = UILabel()
     private weak var receipt: UIImageView?
-    private var tableContentHeight: NSLayoutConstraint!
     private var stagedMetadata: [Int: (name: String, bytes: Int64?)] = [:]
     private lazy var languageBundle = DriveAppGroup.shareLanguageBundle
     private func tr(_ key: String, _ args: CVarArg...) -> String {
@@ -43,16 +43,7 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
         preferredContentSize = CGSize(width: 440, height: 360)
-        bar.prefersLargeTitles = false
-        nav.largeTitleDisplayMode = .never
-        nav.title = "L Drop"
-        let look = UINavigationBarAppearance()
-        look.configureWithOpaqueBackground()
-        look.backgroundColor = .systemGroupedBackground
-        look.shadowColor = .clear
-        bar.standardAppearance = look
-        bar.scrollEdgeAppearance = look
-        bar.items = [nav]
+        configureHeader()
         table.dataSource = self
         table.delegate = self
         table.rowHeight = UITableView.automaticDimension
@@ -67,18 +58,17 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
         meter.isAccessibilityElement = false // The label speaks the item, phase and percentage.
         table.separatorInsetReference = .fromCellEdges
         table.sectionHeaderTopPadding = 0
+        table.contentInsetAdjustmentBehavior = .never
+        table.estimatedSectionHeaderHeight = 26
         table.cellLayoutMarginsFollowReadableWidth = true
         table.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
         table.accessibilityIdentifier = "ldrop.share.sheet"
         action.accessibilityIdentifier = "ldrop.share.action"
         [bar, table, action].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0) }
         let g = view.safeAreaLayoutGuide
-        tableContentHeight = table.heightAnchor.constraint(equalToConstant: 230)
-        tableContentHeight.priority = .defaultHigh
         action.setContentCompressionResistancePriority(.required, for: .vertical)
         NSLayoutConstraint.activate([
-            tableContentHeight,
-            bar.topAnchor.constraint(equalTo: g.topAnchor), bar.leadingAnchor.constraint(equalTo: g.leadingAnchor),
+            bar.topAnchor.constraint(equalTo: g.topAnchor, constant: 4), bar.leadingAnchor.constraint(equalTo: g.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: g.trailingAnchor),
             table.topAnchor.constraint(equalTo: bar.bottomAnchor), table.leadingAnchor.constraint(equalTo: g.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: g.trailingAnchor),
@@ -86,7 +76,7 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
             action.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 20),
             action.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -20),
             action.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
-            action.bottomAnchor.constraint(lessThanOrEqualTo: g.bottomAnchor, constant: -12)
+            action.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -12)
         ])
         attachments = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
         if let target = try? DriveBluetoothOutbox.target(),
@@ -97,15 +87,59 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
         loadDestination()
     }
 
-    // The system owns presentation; request the measured height, but if a host keeps a
-    // full-height sheet the action still follows its content rather than the screen bottom.
+    private func configureHeader() {
+        let title = label("L Drop", style: .headline)
+        title.textAlignment = .center
+        title.accessibilityTraits.insert(.header)
+        title.setContentCompressionResistancePriority(.required, for: .vertical)
+        let compactHeight = bar.heightAnchor.constraint(equalToConstant: 52)
+        compactHeight.priority = .defaultHigh
+        // Let UIKit supply the close glyph, its material and contrast variants.
+        // Both header controls keep a 44-point target independently of glyph size.
+        closeButton.accessibilityLabel = tr("common.close")
+        closeButton.accessibilityIdentifier = "ldrop.share.close"
+        closeButton.addTarget(self, action: #selector(close), for: .touchUpInside)
+        var back = UIButton.Configuration.plain()
+        let symbol = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        back.image = UIImage(systemName: "chevron.backward", withConfiguration: symbol)
+        back.baseForegroundColor = .label
+        backButton.configuration = back
+        backButton.accessibilityLabel = tr("drive.parent")
+        backButton.addTarget(self, action: #selector(up), for: .touchUpInside)
+        [backButton, title, closeButton].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            bar.addSubview($0)
+        }
+        NSLayoutConstraint.activate([
+            compactHeight,
+            bar.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
+            backButton.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
+            closeButton.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -16),
+            backButton.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            closeButton.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            backButton.widthAnchor.constraint(equalToConstant: 44),
+            backButton.heightAnchor.constraint(equalToConstant: 44),
+            closeButton.widthAnchor.constraint(equalToConstant: 44),
+            closeButton.heightAnchor.constraint(equalToConstant: 44),
+            title.centerXAnchor.constraint(equalTo: bar.centerXAnchor),
+            title.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            title.leadingAnchor.constraint(greaterThanOrEqualTo: backButton.trailingAnchor, constant: 8),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -8),
+            title.topAnchor.constraint(greaterThanOrEqualTo: bar.topAnchor, constant: 5),
+            title.bottomAnchor.constraint(lessThanOrEqualTo: bar.bottomAnchor, constant: -5)
+        ])
+    }
+
+    // The host owns sheet presentation. Request a compact height, but always pin
+    // the action to the actual safe area and let the table scroll if content grows.
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        guard table.contentSize.height > 0 else { return }
-        let bodyHeight = ceil(table.contentSize.height + table.contentInset.bottom)
-        if abs(tableContentHeight.constant - bodyHeight) > 1 { tableContentHeight.constant = bodyHeight }
-        let height = min(660, ceil(bar.bounds.height + bodyHeight + max(48, action.bounds.height)
-                                   + 16 + view.safeAreaInsets.top + view.safeAreaInsets.bottom))
+        guard table.bounds.height > 0, table.contentSize.height > 0 else { return }
+        // Measure chrome the host actually allocated: safe areas, scaled header,
+        // footer and spacing. Don't add guessed safe-area or button heights.
+        let chrome = view.bounds.height - table.bounds.height
+        let body = table.contentSize.height + table.adjustedContentInset.top + table.adjustedContentInset.bottom
+        let height = min(660, ceil(chrome + body))
         guard abs(preferredContentSize.height - height) > 1 else { return }
         preferredContentSize = CGSize(width: 440, height: height)
     }
@@ -115,16 +149,14 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
     private var locked: Bool { phase == .working || phase == .queued || phase == .delivered || completed > 0 || staged != nil }
 
     private func render() {
-        nav.leftBarButtonItem = route == .wifi && !history.isEmpty && !locked
-            ? UIBarButtonItem(image: UIImage(systemName: "chevron.backward"), style: .plain, target: self, action: #selector(up)) : nil
-        nav.leftBarButtonItem?.accessibilityLabel = tr("drive.parent")
-        nav.rightBarButtonItem = terminal ? nil :
-            UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(close))
+        backButton.isHidden = !(route == .wifi && !history.isEmpty && !locked)
+        closeButton.isHidden = terminal
         if phase != .working { meter.isHidden = true }
         meterLabel.isHidden = phase != .working
         let caption: String
         let icon: String
-        if terminal { caption = tr("common.done"); icon = phase == .delivered ? "checkmark" : "tray.full" }
+        if !validCount { caption = tr("common.close"); icon = "xmark" }
+        else if terminal { caption = tr("common.done"); icon = phase == .delivered ? "checkmark" : "tray.full" }
         else if phase == .working { caption = tr(route == .bluetooth || queuedWiFiFallback ? "share.ui.prepare" : "share.ui.send"); icon = "hourglass" }
         else if phase == .loading { caption = tr("share.ui.browse"); icon = "hourglass" }
         else if phase == .failed { caption = tr(completed > 0 ? "share.ui.remaining" : "common.retry"); icon = "arrow.clockwise" }
@@ -142,10 +174,10 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
         c.cornerStyle = .large
         c.buttonSize = .large
         action.configuration = c
-        action.isEnabled = !closed && validCount && phase != .working && phase != .loading
-            && (terminal || queuedWiFiFallback || browseFailed || (route == .bluetooth ? paired != nil : deviceID != nil))
+        action.isEnabled = !closed && phase != .working && phase != .loading
+            && (!validCount || terminal || queuedWiFiFallback || browseFailed || (route == .bluetooth ? paired != nil : deviceID != nil))
         table.reloadData()
-        if terminal { table.setContentOffset(.zero, animated: false) }
+        if terminal || phase == .failed { table.setContentOffset(.zero, animated: false) }
         view.setNeedsLayout()
     }
 
@@ -309,17 +341,29 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
 
     private enum Section { case file, transport, destination }
     private var sections: [Section] {
-        terminal || phase == .working ? [.file, .destination] : [.file, .transport, .destination]
+        if !validCount || locked { return [.file, .destination] }
+        // A short host must present the failure before the optional route picker;
+        // a Retry button with its reason below the fold is not actionable.
+        if phase == .failed { return [.file, .destination, .transport] }
+        return [.file, .transport, .destination]
     }
 
     func numberOfSections(in tableView: UITableView) -> Int { sections.count }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        sections[section] == .destination && !terminal && phase == .idle ? 1 + folders.count : 1
+        switch sections[section] {
+        case .transport: return 2
+        case .destination where !terminal && phase == .idle: return 1 + folders.count
+        default: return 1
+        }
     }
 
     func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        section == 0 ? 10 : 2
+        sections[section] == .transport ? UITableView.automaticDimension : (section == 0 ? 6 : 2)
+    }
+
+    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        sections[section] == .transport ? tr("share.ui.route") : nil
     }
 
     func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat { 8 }
@@ -350,7 +394,7 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
     }
 
     private func summary(symbol: String, title: String, detail: String?, tint: UIColor,
-                         symbolView provided: UIImageView? = nil) -> UIView {
+                         titleLineLimit: Int = 0, detailLineLimit: Int = 0, symbolView provided: UIImageView? = nil) -> UIView {
         let symbolView = provided ?? UIImageView()
         let badge = UIView()
         badge.backgroundColor = tint.withAlphaComponent(0.12)
@@ -366,8 +410,15 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
             symbolView.widthAnchor.constraint(equalToConstant: 25), symbolView.heightAnchor.constraint(equalToConstant: 25)
         ])
         let titleLabel = label(title, style: .headline)
+        titleLabel.numberOfLines = titleLineLimit
+        if titleLineLimit > 0 { titleLabel.lineBreakMode = .byTruncatingMiddle }
         let parts = stack([titleLabel], spacing: 3)
-        if let detail, !detail.isEmpty { parts.addArrangedSubview(label(detail, style: .subheadline, color: .secondaryLabel)) }
+        if let detail, !detail.isEmpty {
+            let detailLabel = label(detail, style: .subheadline, color: .secondaryLabel)
+            detailLabel.numberOfLines = detailLineLimit
+            if detailLineLimit > 0 { detailLabel.lineBreakMode = .byTruncatingMiddle }
+            parts.addArrangedSubview(detailLabel)
+        }
         let row = UIStackView(arrangedSubviews: [badge, parts])
         row.alignment = .center; row.spacing = 12
         row.isAccessibilityElement = true
@@ -396,11 +447,11 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
                 let format = ByteCountFormatStyle(style: .file, locale: displayLocale)
                 details.append(format.format(bytes))
             }
-            return summary(symbol: icon, title: filename ?? tr(key), detail: details.joined(separator: " · "), tint: .systemBlue)
+            return summary(symbol: icon, title: filename ?? tr(key), detail: details.joined(separator: " · "), tint: .systemBlue, titleLineLimit: 2)
         }
         let names = attachments.indices.prefix(2).compactMap(name)
         return summary(symbol: "doc.on.doc", title: tr("share.ui.items", attachments.count),
-                       detail: names.joined(separator: ", "), tint: .systemBlue)
+                       detail: names.joined(separator: ", "), tint: .systemBlue, detailLineLimit: 2)
     }
 
     private var displayLocale: Locale {
@@ -431,13 +482,24 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
         case .file:
             place(fileSummary(), in: cell)
         case .transport:
-            let picker = UISegmentedControl(items: ["Bluetooth", "Wi-Fi"])
-            picker.selectedSegmentIndex = route == .bluetooth ? 0 : 1
-            picker.accessibilityLabel = tr("share.ui.route"); picker.isEnabled = !locked
-            picker.addTarget(self, action: #selector(changeRoute(_:)), for: .valueChanged)
-            picker.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-            let hint = label(tr(route == .bluetooth ? "share.ui.bt" : "share.ui.wifi"), style: .footnote, color: .secondaryLabel)
-            place(stack([label(tr("share.ui.route"), style: .headline), picker, hint], spacing: 8), in: cell)
+            let bluetooth = indexPath.row == 0
+            let selected = bluetooth ? route == .bluetooth : route == .wifi
+            let title = bluetooth ? "Bluetooth" : "Wi-Fi"
+            let hint = tr(bluetooth ? "share.ui.bt" : "share.ui.wifi")
+            var row = UIListContentConfiguration.subtitleCell()
+            row.image = UIImage(systemName: bluetooth ? "antenna.radiowaves.left.and.right" : "wifi")
+            row.imageProperties.tintColor = .systemBlue
+            row.text = title
+            row.secondaryText = hint
+            row.secondaryTextProperties.numberOfLines = 0
+            row.secondaryTextProperties.color = .secondaryLabel
+            cell.contentConfiguration = row
+            cell.accessoryType = selected ? .checkmark : .none
+            cell.selectionStyle = locked ? .none : .default
+            cell.isAccessibilityElement = true
+            cell.accessibilityLabel = title + ", " + hint
+            cell.accessibilityTraits = locked ? [.notEnabled] : [.button]
+            if selected { cell.accessibilityTraits.insert(.selected) }
         case .destination:
             let title: String, symbol: String, tint: UIColor
             switch phase {
@@ -462,21 +524,25 @@ final class DriveShareController: UIViewController, UITableViewDataSource, UITab
         return cell
     }
 
-    @objc private func changeRoute(_ sender: UISegmentedControl) {
+    private func changeRoute(_ selected: Route) {
         guard !locked else { return }
-        let selected: Route = sender.selectedSegmentIndex == 0 ? .bluetooth : .wifi
         guard route != selected else { return }
         preferredDirectRoute = false; route = selected; history = []; deviceID = nil; loadDestination()
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+        if sections[indexPath.section] == .transport {
+            changeRoute(indexPath.row == 0 ? .bluetooth : .wifi)
+            return
+        }
         guard !locked, phase == .idle, sections[indexPath.section] == .destination,
               indexPath.row > 0, route == .wifi, folders.indices.contains(indexPath.row - 1) else { return }
         history.append(folders[indexPath.row - 1]); loadDestination()
     }
 
     @objc private func performAction() {
+        guard validCount else { close(); return }
         if phase == .queued || phase == .delivered {
             guard !closed else { return }
             closed = true

@@ -54,12 +54,8 @@ enum SleepScoreV1424 {
         let wl = 100 * longW / accounted
 
         let kt = efficiency * durationFactor(tst)
-        let kd = efficiency * min(logistic(d, 1.8, 5),
-                                  0.3 * (1 - logistic(d, 10, 34)) + 0.7,
-                                  0.94) / 0.94
-        let kr = efficiency * min(logistic(r, 4, 11.3),
-                                  0.77 * (1 - logistic(r, 15, 58.5)) + 0.23,
-                                  0.90) / 0.90
+        let kd = efficiency * deepKernel(d) / 0.94
+        let kr = efficiency * remKernel(r) / 0.90
         let kw = (wakeKernel(w) + wakeKernel(wl)) / 2
         let kl = latency == 0 ? 100 : 100 * min(logistic(latency, 2, 0) - 0.425,
                                                  1 - logistic(latency, 30, 30),
@@ -83,6 +79,25 @@ enum SleepScoreV1424 {
         )
         return SleepScoreResult(value: points, breakdown: breakdown, reason: nil,
                                 coverage: input.coverage, version: version)
+    }
+
+    private static func deepKernel(_ percent: Double) -> Double {
+        min(logistic(percent, 1.8, 5), 0.3 * (1 - logistic(percent, 10, 34)) + 0.7, 0.94)
+    }
+
+    private static func remKernel(_ percent: Double) -> Double {
+        min(logistic(percent, 4, 11.3), 0.77 * (1 - logistic(percent, 15, 58.5)) + 0.23, 0.90)
+    }
+
+    /// UI-only stage-mix estimate, not the v1.4.24 full-night score. Duration,
+    /// latency and wake-run contributions require boundaries we do not have.
+    /// Normalize the two available factors, without granting unobserved points.
+    static func recordedStageMix(deep: Int, rem: Int, asleep: Int, observed: Int) -> Int? {
+        guard asleep > 0, observed >= asleep, deep >= 0, rem >= 0, deep + rem <= asleep else { return nil }
+        let observedAsleepPercent = 100 * Double(asleep) / Double(observed)
+        let d = 100 * Double(deep) / Double(asleep), r = 100 * Double(rem) / Double(asleep)
+        let deepFactor = deepKernel(d) / 0.94, remFactor = remKernel(r) / 0.90
+        return max(1, min(100, Int((observedAsleepPercent * (18 * deepFactor + 26 * remFactor) / 44).rounded())))
     }
 
     static func logistic(_ x: Double, _ k: Double, _ center: Double) -> Double {

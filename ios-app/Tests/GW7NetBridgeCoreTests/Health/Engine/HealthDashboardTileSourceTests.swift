@@ -59,4 +59,75 @@ final class HealthDashboardTileSourceTests: XCTestCase {
         XCTAssertEqual(HealthDailyTotals.todayTotal(for: "steps", in: selection.records, now: now, calendar: calendar)?.value, 100)
         XCTAssertEqual(HealthDailyTotals.todayTotal(for: "distance", in: selection.records, now: now, calendar: calendar)?.value, 75)
     }
+    func testWHSCalorieCounterReconcilesWithIntervalsInDashboardAndChart() throws {
+        let midnight = Int64(calendar.startOfDay(for: now).timeIntervalSince1970) * 1000
+        func cal(_ a: Int64, _ b: Int64, _ values: [String:Double], _ source: String = "wear") -> HealthRecord {
+            .init(id: UUID().uuidString.lowercased(), kind: "calories", startMs: midnight + a, endMs: midnight + b,
+                  values: values, source: source, quality: "estimated")
+        }
+        let yesterday = cal(-70_000, -10_000, ["kcal": 515, "includesBmr": 1])
+        let prior = cal(0, 60_000, ["kcal": 12, "includesBmr": 1])
+        let absolute = cal(-3_600_000, 120_000, ["kcal": 75, "dailyTotal": 400, "includesBmr": 1, "dailyUtcOffsetMinutes": 0])
+        let received = try XCTUnwrap(HealthWire.decodeRecords(try HealthWire.records(absolute)).first)
+        XCTAssertEqual(received, absolute)
+        let latest = cal(120_000, 180_000, ["kcal": 15, "includesBmr": 1])
+        let active = cal(180_000, 240_000, ["kcal": 50, "active": 1])
+        let unknown = cal(240_000, 300_000, ["kcal": 800])
+        let sourceB = cal(300_000, 360_000, ["kcal": 900, "includesBmr": 1], "samsung")
+        let rows = [latest, yesterday, active, sourceB, prior, received, unknown, received, latest]
+        let selected = try XCTUnwrap(HealthDashboardTileSources.select(kind: "calories", in: rows, now: now, calendar: calendar))
+        XCTAssertEqual(selected.identity.family, "wear")
+        let total = try XCTUnwrap(HealthDailyTotals.todayTotal(for: "calories", in: selected.records, now: now, calendar: calendar))
+        XCTAssertEqual(total.value, 415)
+        XCTAssertEqual(total.lastDate, Date(timeIntervalSince1970: Double(latest.endMs) / 1000))
+        XCTAssertEqual(HealthDailyTotals.calorieTotal(on: now, in: rows, asOf: now, calendar: calendar)?.includesBMR, true)
+        let yesterdayDate = calendar.date(byAdding: .day, value: -1, to: now)!
+        XCTAssertEqual(HealthDailyTotals.calorieTotal(on: yesterdayDate, in: rows, asOf: now, calendar: calendar)?.value, 515)
+        let observations = HealthTrendSeries.observations(records: rows, nights: [], energy: [], metric: .totalKcal, now: now, calendar: calendar)
+        let slots = HealthTrendSeries.slots(observations, metric: .totalKcal, source: "wear", period: .week, now: now, calendar: calendar)
+        XCTAssertEqual(slots.compactMap(\.value), [515, 415])
+    }
+
+    func testWatchCalorieCaptureDateAfterTravelAndFutureRowsAreNotToday() throws {
+        let midnight = calendar.startOfDay(for: now)
+        let endpoint = midnight.addingTimeInterval(1800)
+        func snapshot(at date: Date, offset: Double) -> HealthRecord {
+            let ms = Int64(date.timeIntervalSince1970 * 1000)
+            return .init(id: UUID().uuidString, kind: "calories", startMs: ms, endMs: ms,
+                         values: ["kcal": 250, "dailyTotal": 250, "includesBmr": 1, "dailyUtcOffsetMinutes": offset],
+                         source: "wear", quality: "estimated")
+        }
+        let previousWatchDay = snapshot(at: endpoint, offset: -300)
+        let future = snapshot(at: now.addingTimeInterval(300), offset: 0)
+        let invalid = snapshot(at: endpoint, offset: 900)
+        let rows = [previousWatchDay, invalid, future]
+        let yesterday = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: midnight))
+        XCTAssertNil(HealthDailyTotals.todayTotal(for: "calories", in: rows, now: now, calendar: calendar))
+        XCTAssertEqual(HealthDailyTotals.calorieTotal(on: yesterday, in: rows, asOf: now, calendar: calendar)?.value, 250)
+        let obs = HealthTrendSeries.observations(records: rows, nights: [], energy: [], metric: .totalKcal, now: now, calendar: calendar)
+        XCTAssertEqual(HealthTrendSeries.slots(obs, metric: .totalKcal, source: "wear", period: .week, now: now, calendar: calendar)
+            .filter { $0.value != nil }.map(\.id), [yesterday])
+        XCTAssertTrue(HealthTrendSeries.visibleSources(obs, metric: .totalKcal, period: .day, now: now, calendar: calendar).isEmpty)
+    }
+
+    func testConflictingCalorieReplayIsNotSummedOrChosenByArrivalOrder() {
+        let original = record("calories", "wear", ["kcal": 40, "includesBmr": 1], secondsAgo: 80)
+        let conflict = HealthRecord(id: original.id, kind: "calories", startMs: original.startMs, endMs: original.endMs,
+                                    values: ["kcal": 90, "includesBmr": 1], source: "wear", quality: "measured")
+        for rows in [[original, conflict], [conflict, original]] {
+            XCTAssertNil(HealthDailyTotals.todayTotal(for: "calories", in: rows, now: now, calendar: calendar))
+        }
+    }
+
+    func testNoCalorieCounterInventedFromLegacyOrActiveRows() throws {
+        let previousDay = record("calories", "wear", ["kcal": 300, "includesBmr": 1], secondsAgo: 90_000)
+        let active = record("calories", "wear", ["kcal": 25, "includesBmr": 0, "dailyTotal": 800], secondsAgo: 60)
+        XCTAssertNil(HealthDailyTotals.todayTotal(for: "calories", in: [previousDay], now: now, calendar: calendar))
+        let reading = try XCTUnwrap(HealthDailyTotals.calorieTotal(on: now, in: [active, previousDay], asOf: now, calendar: calendar))
+        XCTAssertEqual(reading.value, 25)
+        XCTAssertFalse(reading.includesBMR)
+        let zero = record("calories", "wear", ["kcal": 0, "dailyTotal": 0, "includesBmr": 1], secondsAgo: 60)
+        XCTAssertEqual(HealthDailyTotals.todayTotal(for: "calories", in: [zero], now: now, calendar: calendar)?.value, 0)
+    }
+
 }

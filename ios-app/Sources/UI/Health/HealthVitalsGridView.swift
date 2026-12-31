@@ -6,9 +6,9 @@
 //
 
 import Foundation
+import QuartzCore
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 // MARK: - Vital and summary tile catalog
 
@@ -105,10 +105,7 @@ enum HealthVitalCatalog {
     }
 
     static func caloriesIncludeBmr(in records: [HealthRecord], now: Date = Date(), calendar: Calendar = .current) -> Bool {
-        records.contains {
-            $0.kind == "calories" && $0.values["includesBmr"] == 1 &&
-                calendar.isDate(Date(timeIntervalSince1970: Double($0.startMs) / 1000), inSameDayAs: now)
-        }
+        HealthDailyTotals.calorieTotal(on: now, in: records, asOf: now, calendar: calendar)?.includesBMR == true
     }
 
     /// A clustered walking/activity bout derived from consecutive `steps` interval records.
@@ -429,6 +426,13 @@ private enum HealthVitalBreakdown {
         }
         var rows: [(label: String, value: String)] = []
         var seen = Set<String>()
+        if kind == "calories" {
+            // Capture offset anchors the counter to a date; it is not a measurement.
+            seen.formUnion(["dailyUtcOffsetMinutes", "dailyTotal"])
+            if HealthDailyTotals.isWearCalorieCounter(record), let value = record.values["dailyTotal"] {
+                rows.append((LoxisL10n.tr("health.vital.total"), HealthVitalFormat.joined(value, "kcal")))
+            }
+        }
         if kind == "ecg" {
             rows.append((LoxisL10n.tr("health.ecg.quality.title"), record.ecgSignalQualityLabel))
             if let text = record.ecgReportableBadSqiText {
@@ -478,50 +482,268 @@ struct HealthVitalSelection: Identifiable, Equatable {
     var id: String { kind }
 }
 
-/// Reorders the persisted tile list while a long-pressed tile is dragged over siblings.
-struct VitalTileDropDelegate: DropDelegate {
-    let targetKind: String
-    let order: Binding<[String]>
-    // The source is part of this drag, not view state. Canceled drags have nothing to clear.
-    static let dragTypes = HealthVitalCatalog.allKinds.reduce(into: [String: UTType]()) { types, kind in
-        types[kind] = UTType(mimeType: "application/x-loxis-vital-\(kind.lowercased())", conformingTo: .data)
+/// All tiles are siblings even when changing rows. Layout, rather than structural
+/// identity, controls their positions: SwiftUI can interpolate size and placement.
+private struct VitalWideKey: LayoutValueKey {
+    static let defaultValue = false
+}
+
+private struct VitalTileLayout: Layout {
+    let singleColumn: Bool
+    let spacing: CGFloat = 12
+
+    private func arrangement(width: CGFloat, subviews: Subviews) -> (frames: [CGRect], height: CGFloat) {
+        let fullWidth = max(0, width)
+        let half = max(0, (fullWidth - spacing) / 2)
+        var frames: [CGRect] = []
+        var y: CGFloat = 0
+        var pending = false
+        var rowHeight: CGFloat = 0
+        for child in subviews {
+            let wide = singleColumn || child[VitalWideKey.self]
+            if wide && pending {
+                y += rowHeight + spacing
+                pending = false
+                rowHeight = 0
+            }
+            let w = wide ? fullWidth : half
+            let h = child.sizeThatFits(ProposedViewSize(width: w, height: nil)).height
+            frames.append(CGRect(x: pending ? half + spacing : 0, y: y, width: w, height: h))
+            rowHeight = max(rowHeight, h)
+            if wide || pending {
+                y += rowHeight + spacing
+                rowHeight = 0
+                pending = false
+            } else {
+                pending = true
+            }
+        }
+        let height = pending ? y + rowHeight : max(0, y - spacing)
+        return (frames, height)
     }
 
-    static func provider(for kind: String) -> NSItemProvider {
-        let item = NSItemProvider()
-        if let type = dragTypes[kind] {
-            item.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .ownProcess) { complete in
-                complete(Data(), nil)
-                return nil
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 320
+        return CGSize(width: width, height: arrangement(width: width, subviews: subviews).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = arrangement(width: bounds.width, subviews: subviews).frames
+        for (child, frame) in zip(subviews, frames) {
+            child.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                        anchor: .topLeading,
+                        proposal: ProposedViewSize(width: frame.width, height: frame.height))
+        }
+    }
+}
+
+private struct VitalTileFramesKey: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+/// The destination covers the actual scroll viewport, including the header and
+/// gaps between rows. Replacing per-tile destinations avoids losing a stationary
+/// finger when the grid itself scrolls away. No measurements enter the drag item.
+@MainActor
+private final class VitalDragScrollAssist: NSObject, ObservableObject, UIDropInteractionDelegate {
+    static let gridSpace = "loxis.health.tile-grid"
+    var frames: [String: CGRect] = [:]
+    weak var probe: UIView?
+    private weak var scroll: UIScrollView?
+    private var interaction: UIDropInteraction?
+    private var displayLink: CADisplayLink?
+    var editing: Binding<Bool>?
+    var order: Binding<[String]>?
+    var reduceMotion = false
+    private var source: String?
+    private var token: String?
+    private var pointer: CGPoint?
+    private var lastInsertionPoint: CGPoint?
+    private var lastInsertionSlot: CGRect?
+
+    func attach(probe view: UIView) {
+        guard view.window != nil else { return }
+        var ancestor = view.superview
+        while let found = ancestor {
+            if let viewport = found as? UIScrollView {
+                probe = view
+                guard scroll !== viewport else { return }
+                if let interaction { scroll?.removeInteraction(interaction) }
+                scroll = viewport
+                let drop = UIDropInteraction(delegate: self)
+                viewport.addInteraction(drop)
+                interaction = drop
+                return
             }
+            ancestor = found.superview
+        }
+    }
+
+    func detach(_ view: UIView) {
+        guard probe === view else { return }
+        stop()
+        if let interaction { scroll?.removeInteraction(interaction) }
+        interaction = nil
+        scroll = nil
+        probe = nil
+    }
+
+    func provider(for kind: String) -> NSItemProvider {
+        stop()
+        // Only this specific drag from this dashboard instance may mutate its order.
+        // The provider has own-process visibility and contains no user data.
+        let type = "com.loxis.health-tile." + UUID().uuidString.lowercased()
+        token = type
+        source = kind
+        let item = NSItemProvider()
+        item.registerDataRepresentation(forTypeIdentifier: type, visibility: .ownProcess) { done in
+            done(Data(), nil)
+            return nil
         }
         return item
     }
 
-    let onReorder: () -> Void
+    private func owns(_ session: UIDropSession) -> Bool {
+        guard session.localDragSession != nil, session.items.count == 1, let token else { return false }
+        return session.items[0].itemProvider.registeredTypeIdentifiers.contains(token)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        owns(session) && editing?.wrappedValue == true
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        guard owns(session), editing?.wrappedValue == true, let scroll, let window = scroll.window else {
+            return UIDropProposal(operation: .cancel)
+        }
+        pointer = session.location(in: window)
+        let speed = velocity(in: scroll, window: window)
+        reorder(direction: speed)
+        if speed != 0 && displayLink == nil {
+            let link = CADisplayLink(target: self, selector: #selector(step(_:)))
+            displayLink = link
+            link.add(to: .main, forMode: .common)
+        } else if speed == 0 {
+            stopClock()
+        }
+        // The native SwiftUI drag source may advertise copy-only. The dummy
+        // provider does not represent a file; the actual local move is ours.
+        return UIDropProposal(operation: session.allowsMoveOperation ? .move : .copy)
+    }
+
+    private func velocity(in scroll: UIScrollView, window: UIWindow) -> CGFloat {
+        guard let pointer else { return 0 }
+        let visible = scroll.convert(scroll.bounds.inset(by: scroll.safeAreaInsets), to: window)
+        return CGFloat(HealthDashboardTileLayout.dragScrollVelocity(position: Double(pointer.y),
+                       top: Double(visible.minY), bottom: Double(visible.maxY)))
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        guard editing?.wrappedValue == true, let scroll, let window = scroll.window, pointer != nil else {
+            stop(); return
+        }
+        let speed = velocity(in: scroll, window: window)
+        let start = scroll.contentOffset.y
+        let next = CGFloat(HealthDashboardTileLayout.scrollOffset(
+            current: Double(start), velocity: Double(speed),
+            elapsed: link.targetTimestamp - link.timestamp,
+            minimum: Double(-scroll.adjustedContentInset.top),
+            maximum: Double(scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)))
+        if next != start {
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: next), animated: false)
+        }
+        reorder(direction: speed)
+        // Keep following the edge while the drag is active. A live layout
+        // update (for example a reordered wide tile) can extend the content.
+        if speed == 0 { stopClock() }
+    }
+
+    private func reorder(direction: CGFloat) {
+        guard editing?.wrappedValue == true, let pointer, let probe, let window = probe.window,
+              let source, let order, let index = order.wrappedValue.firstIndex(of: source) else { return }
+        // The pointer stays in window coordinates, and the current offset converts it
+        // to the grid's coordinates even without new SwiftUI geometry notifications.
+        let point = probe.convert(pointer, from: window)
+        let visible = order.wrappedValue.filter { frames[$0] != nil }
+        guard let target = HealthDashboardTileLayout.hoveredTile(point: point, frames: frames, visible: visible),
+              target != source, let to = order.wrappedValue.firstIndex(of: target),
+              direction == 0 || (direction < 0 ? to < index : to > index) else { return }
+        // A layout-only change under a still finger must never swap the same two
+        // tiles back. Moving back across their boundary, however, is always allowed.
+        guard HealthDashboardTileLayout.mayInsert(at: point, after: lastInsertionPoint,
+                                                 previousSlot: lastInsertionSlot) else { return }
+        lastInsertionPoint = point
+        lastInsertionSlot = frames[target]
+        let next = HealthDashboardTileLayout.orderMoving(source, onto: target, in: order.wrappedValue)
+        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.90)) {
+            order.wrappedValue = next
+        }
+        HealthVitalCatalog.saveOrder(next)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
+        guard owns(session) else { return }
+        pointer = nil
+        lastInsertionPoint = nil
+        lastInsertionSlot = nil
+        stopClock()
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        guard owns(session) else { return }
+        stop()
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
+        if owns(session) { stop() }
+    }
+
+    func stop() {
+        stopClock()
+        source = nil
+        token = nil
+        pointer = nil
+        lastInsertionPoint = nil
+        lastInsertionSlot = nil
+    }
+
+    private func stopClock() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+}
+
+private struct VitalScrollProbe: UIViewRepresentable {
+    let assist: VitalDragScrollAssist
+    @Binding var editing: Bool
+    @Binding var order: [String]
     let reduceMotion: Bool
 
-    func dropEntered(info: DropInfo) {
-        guard let from = order.wrappedValue.firstIndex(where: { kind in
-                  guard let type = Self.dragTypes[kind] else { return false }
-                  return info.hasItemsConforming(to: [type])
-              }),
-              let to = order.wrappedValue.firstIndex(of: targetKind),
-              from != to else { return }
-        let animation: Animation? = reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.82)
-        withAnimation(animation) {
-            order.wrappedValue.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+    final class Probe: UIView {
+        weak var assist: VitalDragScrollAssist?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { assist?.attach(probe: self) } else { assist?.detach(self) }
         }
-        onReorder()
+        override func layoutSubviews() { super.layoutSubviews(); assist?.attach(probe: self) }
     }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.isUserInteractionEnabled = false
+        view.assist = assist
+        return view
     }
-
-    func performDrop(info: DropInfo) -> Bool {
-        true // The hover move already persisted the order.
+    func updateUIView(_ view: Probe, context: Context) {
+        assist.editing = $editing
+        assist.order = $order
+        assist.reduceMotion = reduceMotion
+        view.assist = assist
+        assist.attach(probe: view)
     }
+    static func dismantleUIView(_ view: Probe, coordinator: ()) { view.assist?.detach(view) }
 }
 
 /// Tactile spring press for vital tiles and capsule buttons.
@@ -535,15 +757,76 @@ private struct VitalTilePressStyle: ButtonStyle {
     }
 }
 
-private struct ActiveResizeState: Equatable {
+/// Translation is gesture-local: a finger moving one point redraws only this
+/// ornament, not every tile's snapshot, chart and date formatting. A cancelled
+/// drag automatically returns to rest without changing the persisted width.
+private struct VitalEditableTile<Face: View, Remove: View>: View {
+    let face: Face
+    let remove: Remove
     let kind: String
-    let dx: CGFloat
-    let willToggle: Bool
-}
+    let isWide: Bool
+    let tint: Color
+    let onFinish: () -> Void
+    let onResize: () -> Void
+    let onTracking: (Bool) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @GestureState private var dx: CGFloat? = nil
+    private let threshold: CGFloat = 32
 
-private struct VitalGridRow: Identifiable {
-    let kinds: [String]
-    var id: String { kinds.joined(separator: "-") }
+    private func crosses(_ offset: CGFloat) -> Bool { isWide ? offset < -threshold : offset > threshold }
+    private var willToggle: Bool { dx.map { crosses($0) } ?? false }
+    private var scaleX: CGFloat {
+        guard let dx, !reduceMotion else { return 1 }
+        return 1 + (isWide ? min(0.025, max(-0.14, dx / 340)) : min(0.14, max(-0.025, dx / 340)))
+    }
+
+    private var handle: some View {
+        ResizeCornerHandle(tint: tint, isActive: dx != nil, willToggle: willToggle, reduceMotion: reduceMotion)
+            .onTapGesture { UIImpactFeedbackGenerator(style: .medium).impactOccurred(); onResize() }
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .updating($dx) { sample, offset, transaction in
+                        transaction.animation = nil
+                        offset = sample.translation.width
+                    }
+                    .onEnded { sample in
+                        if crosses(sample.translation.width) { onResize() }
+                    }
+            )
+            .accessibilityLabel(isWide
+                ? LoxisL10n.tr("health.vital.shrink_accessibility", HealthVitalCatalog.metricTitle(for: kind))
+                : LoxisL10n.tr("health.vital.expand_accessibility", HealthVitalCatalog.metricTitle(for: kind)))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onResize() }
+    }
+
+    var body: some View {
+        face
+            .onTapGesture { if dx == nil { onFinish() } }
+            .accessibilityAction(named: Text(LoxisL10n.tr("common.done"))) { onFinish() }
+            .overlay {
+                if let dx {
+                    VitalResizePreviewOverlay(isWide: isWide, dx: dx, willToggle: willToggle,
+                                              threshold: threshold, tint: tint)
+                }
+            }
+            .overlay(alignment: .topLeading) { remove.allowsHitTesting(dx == nil) }
+            .overlay(alignment: .bottomTrailing) {
+                if !typeSize.isAccessibilitySize {
+                    handle
+                }
+            }
+            .scaleEffect(x: scaleX, y: dx != nil && !reduceMotion ? 1.02 : 1, anchor: .topLeading)
+            .shadow(color: dx != nil && !reduceMotion ? Color.primary.opacity(0.10) : .clear,
+                    radius: 8, y: 3)
+            .modifier(VitalJiggleModifier(active: true, paused: dx != nil, isWide: isWide,
+                                          seed: kind.hashValue, reduceMotion: reduceMotion))
+            .onChange(of: dx != nil) { tracking in onTracking(tracking) }
+            .onChange(of: willToggle) { crossed in
+                if crossed { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+            }
+    }
 }
 
 // MARK: - Latest vitals grid
@@ -568,14 +851,13 @@ struct HealthVitalsGridView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Namespace private var gridNamespace
+    @StateObject private var scrollAssist = VitalDragScrollAssist()
     @State private var order: [String] = HealthVitalCatalog.loadOrder()
     @State private var wideKinds: Set<String> = HealthVitalCatalog.loadWideKinds()
     @State private var showAddSheet = false
     @State private var selectedVital: HealthVitalSelection? = nil
-    @State private var activeResize: ActiveResizeState? = nil
+    @State private var activeResizeKind: String?
 
-    private let resizeThreshold: CGFloat = 32
     private var motion: Animation? { reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.82) }
     private var resizeSpring: Animation? { reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.78) }
 
@@ -610,11 +892,7 @@ struct HealthVitalsGridView: View {
     // Keep the user's stored tile sizes; only the presentation reflows.
     private var singleColumn: Bool { typeSize >= .xxLarge }
 
-    private var packedRows: [VitalGridRow] {
-        HealthDashboardTileLayout.rows(visible: order.filter(isKindVisible),
-                                       expanded: wideKinds, singleColumn: singleColumn)
-            .map { VitalGridRow(kinds: $0) }
-    }
+    private var visibleKinds: [String] { order.filter(isKindVisible) }
 
     private var latestWorkout: WorkoutSessionSummary? {
         // The dashboard supplies a local, privacy-filtered snapshot.
@@ -635,33 +913,33 @@ struct HealthVitalsGridView: View {
                     .foregroundStyle(.secondary)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            if packedRows.isEmpty {
+            if visibleKinds.isEmpty {
                 emptyState
             } else {
-                VStack(spacing: 12) {
-                    ForEach(packedRows) { row in
-                        let rowActive = activeResize.map { row.kinds.contains($0.kind) } ?? false
-                        HStack(alignment: .top, spacing: 12) {
-                            ForEach(row.kinds, id: \.self) { kind in
-                                tile(for: kind)
-                                    .id(kind)
-                                    .matchedGeometryEffect(id: kind, in: gridNamespace)
-                                    .transition(.scale(scale: 0.96).combined(with: .opacity))
-                                    .zIndex(activeResize?.kind == kind ? 10 : 0)
+                VitalTileLayout(singleColumn: singleColumn) {
+                    ForEach(visibleKinds, id: \.self) { kind in
+                        tile(for: kind)
+                            .background {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(key: VitalTileFramesKey.self,
+                                        value: [kind: geometry.frame(in: .named(VitalDragScrollAssist.gridSpace))])
+                                }
                             }
-                            if row.kinds.count == 1 && !singleColumn && !wideKinds.contains(row.kinds[0]) {
-                                Color.clear.frame(maxWidth: .infinity).allowsHitTesting(false)
-                            }
-                        }
-                        .zIndex(rowActive ? 10 : 0)
+                            .zIndex(activeResizeKind == kind ? 10 : 0)
+                            .layoutValue(key: VitalWideKey.self, value: wideKinds.contains(kind))
                     }
                 }
-                .animation(resizeSpring, value: wideKinds)
+                .coordinateSpace(name: VitalDragScrollAssist.gridSpace)
+                .background(VitalScrollProbe(assist: scrollAssist, editing: $isEditing, order: $order,
+                                            reduceMotion: reduceMotion)
+                                .allowsHitTesting(false))
+                .onPreferenceChange(VitalTileFramesKey.self) { scrollAssist.frames = $0 }
             }
         }
         .onChange(of: isEditing) { editing in
-            if !editing { activeResize = nil }
+            if !editing { activeResizeKind = nil; scrollAssist.stop() }
         }
+        .onDisappear { scrollAssist.stop() }
         .sheet(item: $selectedVital) { selection in
             let source = sourceSelection(for: selection.kind)
             HealthVitalDetailSheet(kind: selection.kind, records: source?.records ?? [], canMeasure: canMeasureKind(selection.kind), sending: sending, onMeasure: onMeasure, onDelete: onDelete,
@@ -752,62 +1030,19 @@ struct HealthVitalsGridView: View {
 
     @ViewBuilder
     private func tile(for kind: String) -> some View {
-        Group {
+        // Keep the native drag source alive when a long press switches its face
+        // from navigation to editing. Group would distribute onDrag to its branches.
+        ZStack(alignment: .topLeading) {
             if isEditing {
-                let drag = activeResize?.kind == kind ? activeResize : nil
-                let isWide = wideKinds.contains(kind)
-                let tint = HealthVitalCatalog.metricTint(for: kind)
-                let previewScale = resizePreviewScale(isWide: isWide, drag: drag)
-                ZStack {
-                    tileContent(for: kind, editing: true)
-                        // A short tap on the tile face ends editing; the separate
-                        // controls above it own remove/resize, and a drag is not a tap.
-                        .onTapGesture { if activeResize == nil { setEditing(false) } }
-                        .accessibilityAction(named: Text(LoxisL10n.tr("common.done"))) { setEditing(false) }
-                        .overlay {
-                            if let drag {
-                                VitalResizePreviewOverlay(
-                                    isWide: isWide,
-                                    dx: drag.dx,
-                                    willToggle: drag.willToggle,
-                                    threshold: resizeThreshold,
-                                    tint: tint
-                                )
-                            }
-                        }
-                    VStack {
-                        HStack {
-                            removeButton(for: kind)
-                            Spacer()
-                        }
-                        Spacer()
-                    }
-                    .allowsHitTesting(drag == nil)
-                    if !typeSize.isAccessibilitySize {
-                        VStack {
-                            Spacer()
-                            HStack {
-                                Spacer()
-                                resizeHandle(for: kind, drag: drag)
-                            }
-                        }
-                    }
-                }
-                .scaleEffect(x: previewScale.width, y: previewScale.height, anchor: .topLeading)
-                .shadow(
-                    color: drag.map { Color.primary.opacity($0.willToggle ? 0.16 : 0.08) } ?? .clear,
-                    radius: drag?.willToggle == true ? 14 : 8,
-                    x: 0,
-                    y: drag == nil ? 0 : 4
-                )
-                .animation(reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.82), value: drag)
-                .modifier(VitalJiggleModifier(
-                    active: isEditing,
-                    paused: drag != nil,
-                    isWide: isWide,
-                    seed: kind.hashValue,
-                    reduceMotion: reduceMotion
-                ))
+                VitalEditableTile(
+                    face: tileContent(for: kind, editing: true), remove: removeButton(for: kind),
+                    kind: kind, isWide: wideKinds.contains(kind), tint: HealthVitalCatalog.metricTint(for: kind),
+                    onFinish: { setEditing(false) },
+                    onResize: { toggleWide(kind) },
+                    onTracking: { tracking in
+                        if tracking { activeResizeKind = kind }
+                        else if activeResizeKind == kind { activeResizeKind = nil }
+                    })
             } else if let route = specializedRoute(for: kind) {
                 NavigationLink(value: route) {
                     tileContent(for: kind, editing: false)
@@ -823,21 +1058,13 @@ struct HealthVitalsGridView: View {
             }
         }
         .onDrag {
+            guard activeResizeKind == nil else { return NSItemProvider() }
             if !isEditing {
-                Task { @MainActor in
-                    guard !isEditing else { return }
-                    triggerResizeHaptic()
-                    setEditing(true)
-                }
+                triggerResizeHaptic()
+                setEditing(true)
             }
-            return VitalTileDropDelegate.provider(for: kind)
+            return scrollAssist.provider(for: kind)
         }
-        .onDrop(of: Array(VitalTileDropDelegate.dragTypes.values), delegate: VitalTileDropDelegate(
-            targetKind: kind,
-            order: $order,
-            onReorder: persistOrder,
-            reduceMotion: reduceMotion
-        ))
         .contextMenu { contextMenu(for: kind) }
     }
 
@@ -850,60 +1077,6 @@ struct HealthVitalsGridView: View {
             return .workoutList
         default: return nil
         }
-    }
-
-    private func resizePreviewScale(isWide: Bool, drag: ActiveResizeState?) -> CGSize {
-        guard !reduceMotion, let drag else { return CGSize(width: 1, height: 1) }
-        let dx = drag.dx
-        let horizontalDelta: CGFloat
-        if isWide {
-            let clamped = min(14, max(dx, -96))
-            horizontalDelta = clamped <= 0 ? max(-0.14, clamped / 340.0) : min(0.03, clamped / 340.0)
-        } else {
-            let clamped = max(-14, min(dx, 96))
-            horizontalDelta = clamped >= 0 ? min(0.14, clamped / 340.0) : max(-0.04, clamped / 300.0)
-        }
-        return CGSize(width: 1 + horizontalDelta, height: 1.02)
-    }
-
-    private func resizeHandle(for kind: String, drag: ActiveResizeState?) -> some View {
-        let isWide = wideKinds.contains(kind)
-        let tint = HealthVitalCatalog.metricTint(for: kind)
-        let isActive = drag != nil
-        let willToggle = drag?.willToggle ?? false
-        return ResizeCornerHandle(
-            tint: tint,
-            isActive: isActive,
-            willToggle: willToggle,
-            reduceMotion: reduceMotion
-        )
-        .onTapGesture {
-            triggerResizeHaptic()
-            toggleWide(kind)
-        }
-        .highPriorityGesture(
-            DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                .onChanged { value in
-                    let dx = value.translation.width
-                    let shouldToggle = isWide ? (dx < -resizeThreshold) : (dx > resizeThreshold)
-                    let previouslyToggling = activeResize?.kind == kind ? (activeResize?.willToggle ?? false) : false
-                    if shouldToggle && !previouslyToggling {
-                        triggerResizeHaptic()
-                    }
-                    activeResize = ActiveResizeState(kind: kind, dx: dx, willToggle: shouldToggle)
-                }
-                .onEnded { value in
-                    let dx = value.translation.width
-                    let shouldToggle = isWide ? (dx < -resizeThreshold) : (dx > resizeThreshold)
-                    withAnimation(resizeSpring) {
-                        activeResize = nil
-                    }
-                    if shouldToggle {
-                        toggleWide(kind)
-                    }
-                }
-        )
-        .accessibilityLabel(isWide ? LoxisL10n.tr("health.vital.shrink_accessibility", HealthVitalCatalog.metricTitle(for: kind)) : LoxisL10n.tr("health.vital.expand_accessibility", HealthVitalCatalog.metricTitle(for: kind)))
     }
 
     private func triggerResizeHaptic() {
@@ -968,9 +1141,9 @@ struct HealthVitalsGridView: View {
                         VitalTileCaption(insight.message)
                     }
                 }
-            } else if let estimate = energyDay?.overnightEstimate {
+            } else if let estimate = energyDay?.visibleEstimate {
                 VitalReading("≈" + estimate.value.formatted())
-                VitalTileCaption(LoxisL10n.tr("health.energy.overnight.title"))
+                VitalTileCaption(estimate.presentationTitle)
                 if expanded {
                     VitalTileCaption(estimate.coverageMessage)
                 }
@@ -1168,7 +1341,7 @@ struct HealthVitalsGridView: View {
     private func setEditing(_ editing: Bool) {
         withAnimation(motion) {
             isEditing = editing
-            if !editing { activeResize = nil }
+            if !editing { activeResizeKind = nil; scrollAssist.stop() }
         }
     }
 
@@ -1243,6 +1416,9 @@ struct HealthVitalDetailSheet: View {
     }
 
     private func isLowQuality(_ record: HealthRecord) -> Bool {
+        // Passive totals (especially calories and distance) are estimates by design,
+        // not a wrist measurement that can be repeated while motionless.
+        if HealthVitalCatalog.dailyTotalKinds.contains(record.kind) { return false }
         if record.source == "googleHealth" { return false } // provider quality is not a Loxis retake decision
         if record.quality != "measured" && record.kind != "stress" { return true }
         if record.kind == "spo2" {
@@ -1326,7 +1502,10 @@ struct HealthVitalDetailSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(HealthVitalCatalog.metricTitle(for: kind)).font(.headline)
                 if snapshot.date == nil {
-                    Text(kind == "stress" ? LoxisL10n.tr("health.feature.no_manual_reading") : LoxisL10n.tr("health.feature.no_readings")).font(.title3.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(LoxisL10n.tr(kind == "stress" ? "health.feature.no_manual_reading"
+                        : HealthVitalCatalog.dailyTotalKinds.contains(kind) ? "health.vital.no_today"
+                        : "health.feature.no_readings"))
+                        .font(.title3.weight(.semibold)).foregroundStyle(.secondary)
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text(snapshot.valueText)
@@ -1576,15 +1755,18 @@ struct HealthVitalDetailSheet: View {
     }
 
     private func dailyHistory(for kind: String) -> [DailyHistoryEntry] {
-        let calendar = Calendar.current
-        let uniqueDays = Set(records.filter { $0.kind == kind }.map { record in
-            let ts = kind == "steps" && record.values["dailyTotal"] != nil ? record.endMs : record.startMs
-            return calendar.startOfDay(for: Date(timeIntervalSince1970: Double(ts) / 1000))
-        })
-        return uniqueDays.sorted(by: >).prefix(7).compactMap { day in
-            guard let total = HealthVitalCatalog.todayTotal(for: kind, in: records, now: day, calendar: calendar) else { return nil }
-            return DailyHistoryEntry(day: day, value: total.value)
+        let calendar = Calendar.current, asOf = Date()
+        let byDay = Dictionary(grouping: records.filter { $0.kind == kind && Double($0.endMs) <= asOf.timeIntervalSince1970 * 1000 }) {
+            HealthDailyTotals.day(for: $0, calendar: calendar)
         }
+        let days = byDay.keys.compactMap { $0 }.filter { $0 <= calendar.startOfDay(for: asOf) }.sorted(by: >)
+        return Array(days.lazy.compactMap { day -> DailyHistoryEntry? in
+            let rows = byDay[day] ?? []
+            let value = kind == "calories"
+                ? HealthDailyTotals.calorieTotal(on: day, in: rows, asOf: asOf, calendar: calendar)?.value
+                : HealthVitalCatalog.todayTotal(for: kind, in: rows, now: day, calendar: calendar)?.value
+            return value.map { DailyHistoryEntry(day: day, value: $0) }
+        }.prefix(7))
     }
 
     private func formatDailyTotal(_ value: Double) -> String {
@@ -1818,8 +2000,8 @@ private struct SleepVitalTileView: View {
 
     private var badgeText: String? {
         if let score = latestNight?.sleepScore { return LoxisL10n.tr("health.score.sleep_title") + " \(score)" }
-        if let estimate = latestNight?.estimatedPrefixScore {
-            return LoxisL10n.tr("health.score.prefix.title") + " " + estimate.value.formatted()
+        if let value = latestNight?.displayedPartialSleepScore {
+            return LoxisL10n.tr("health.score.prefix.title") + " " + value.formatted()
         }
         if let readiness { return LoxisL10n.tr("health.score.legacy_readiness") + " \(readiness)" }
         if let eff = latestNight?.sleepEfficiencyPercent { return LoxisL10n.tr("health.vital.asleep_percent", Int(eff.rounded()).formatted()) }
@@ -2114,7 +2296,7 @@ private struct VitalJiggleModifier: ViewModifier {
                         wobblePhase = true
                     }
                 } else {
-                    withAnimation(.easeOut(duration: 0.15)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                         wobblePhase = false
                     }
                 }
@@ -2149,6 +2331,8 @@ private struct VitalResizePreviewOverlay: View {
     let threshold: CGFloat
     let tint: Color
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private var label: String {
         isWide ? LoxisL10n.tr("health.vital.compact_target") : LoxisL10n.tr("health.vital.wide_target")
     }
@@ -2178,7 +2362,7 @@ private struct VitalResizePreviewOverlay: View {
                 tint: tint,
                 willToggle: willToggle
             )
-            .scaleEffect(willToggle ? 1.06 : CGFloat(0.9 + 0.1 * progress))
+            .scaleEffect(reduceMotion ? 1 : (willToggle ? 1.06 : CGFloat(0.9 + 0.1 * progress)))
             .opacity(max(0.55, 0.55 + 0.45 * progress))
         }
         .allowsHitTesting(false)

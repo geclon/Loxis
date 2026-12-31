@@ -4,8 +4,8 @@ import Foundation
 /// not a sensor-tail acknowledgment. This type cannot be passed to full Energy,
 /// Sleep Score, Readiness, exports, widgets or their historical baselines.
 struct EnergyBoundedObservation {
-    enum Method: Equatable { case manual, passive }
-    enum CardiacStatistic: Equatable { case directBPM, measuredBeatIntervals }
+    enum Method: String, Equatable { case manual, passive }
+    enum CardiacStatistic: String, Equatable { case directBPM, measuredBeatIntervals }
     let method: Method
     let cardiac: CardiacStatistic
     let endMs: Int64
@@ -137,6 +137,103 @@ struct EnergyBoundedObservation {
         guard let hr = EnergyScoreSleeping.rawHR(ratio: medianBPM / baseline),
               let value = EnergyScoreScale.b((37 * duration + 31 * hr) / 68) else { return nil }
         return .init(value: Int(value.rounded()), nights: n + 1, includesHR: true,
-                     includesHRV: false, observedCoveragePercent: coveredPercent)
+                     includesHRV: false, observedCoveragePercent: coveredPercent,
+                     chartMethod: "bounded." + method.rawValue + "." + cardiac.rawValue)
+    }
+}
+
+// A separately labelled duration factor for the already-authorized, model-staged
+// recording. No estimated bed/wake time, disposition of gaps, or reference score.
+// A cardiac comparison additionally requires current-grant rows from the same
+// pipeline, measured sleeping BPM of the same kind, and two actual earlier nights.
+struct EnergyRecordedStageInterval {
+    struct Cardiac {
+        let model: String
+        let statistic: EnergyBoundedObservation.CardiacStatistic
+        let medianBPM: Double
+    }
+    let start: Date
+    let end: Date
+    let sleepMinutes: Double
+    let coveragePercent: Int
+    let cardiac: Cardiac?
+
+    static func capture(start: Date, end: Date, sleepMinutes: Double, observedMinutes: Double, coverage: Double,
+                        session: SleepSessionPartition.Session, stages: [HealthSleepStageWindow],
+                        scoreIDs: Set<String>, currentGrantIDs: Set<String>) -> Self? {
+        let span = end.timeIntervalSince(start)
+        guard span.isFinite, (3600...43200).contains(span), sleepMinutes.isFinite, observedMinutes.isFinite,
+              sleepMinutes >= 60, sleepMinutes <= observedMinutes, observedMinutes <= span / 60 + 0.001,
+              coverage.isFinite, (0.60...1).contains(coverage), !session.isAmbiguous,
+              session.role == .main || session.role == .legacy, session.start <= start, session.end >= end,
+              !session.epochs.isEmpty, session.epochs.allSatisfy({ scoreIDs.contains($0.id) && $0.source == "wear" })
+        else { return nil }
+        let cardiac = session.epochs.allSatisfy { currentGrantIDs.contains($0.id) }
+            ? sleepingCardiac(session: session, stages: stages, start: start, end: end, sleepMinutes: sleepMinutes) : nil
+        return .init(start: start, end: end, sleepMinutes: sleepMinutes,
+                     coveragePercent: Int((coverage * 100).rounded(.down)), cardiac: cardiac)
+    }
+
+    private static func sleepingCardiac(session: SleepSessionPartition.Session, stages: [HealthSleepStageWindow],
+                                        start: Date, end: Date, sleepMinutes: Double) -> Cardiac? {
+        let epochs = Dictionary(grouping: session.epochs, by: \.id)
+        var direct = [Double](), ibi = [Double](), directThirds = Set<Int>(), ibiThirds = Set<Int>()
+        var ids = Set<String>(), models = Set<String>()
+        let span = end.timeIntervalSince(start)
+        for stage in stages where stage.start >= start && stage.end <= end &&
+            [.light, .deep, .rem].contains(stage.stage) {
+            guard ids.insert(stage.recordID).inserted, stage.isV2, let model = stage.stageModelVersion,
+                  let rows = epochs[stage.recordID], rows.count == 1, let row = rows.first,
+                  stage.start == Date(timeIntervalSince1970: Double(row.startMs) / 1000),
+                  stage.end == Date(timeIntervalSince1970: Double(row.endMs) / 1000),
+                  row.endMs - row.startMs == 30_000 else { return nil }
+            guard row.quality == "measured", let acc = row.values["accSamples"], (675...750).contains(acc),
+                  let variance = row.values["motionVariance"], variance.isFinite, variance >= 0 else { continue }
+            models.insert(model)
+            let third = min(2, Int(3 * stage.start.timeIntervalSince(start) / span))
+            if let bins = row.values["hrBins"], (1...6).contains(bins), bins == bins.rounded(),
+               let value = SleepStageComparison.qualifiedBPM(row) {
+                direct.append(value); directThirds.insert(third)
+            } else if row.values["hrBins"] == nil, let value = SleepHeartRateDisplay.ibiRate(row),
+                      (35...190).contains(value) {
+                ibi.append(value); ibiThirds.insert(third)
+            }
+        }
+        guard models.count == 1, let model = models.first else { return nil }
+        // At least half of all model-labelled sleeping epochs (not half of only
+        // the successful HR readings), with evidence spread across this interval.
+        let minimum = max(sleepMinutes, Double(ids.count) / 2)
+        let values: [Double], statistic: EnergyBoundedObservation.CardiacStatistic
+        if Double(direct.count) >= minimum, directThirds.count == 3 {
+            values = direct.sorted(); statistic = .directBPM
+        } else if Double(ibi.count) >= minimum, ibiThirds.count == 3 {
+            values = ibi.sorted(); statistic = .measuredBeatIntervals
+        } else { return nil }
+        return .init(model: model, statistic: statistic,
+                     medianBPM: (values[(values.count - 1) / 2] + values[values.count / 2]) / 2)
+    }
+
+    func estimate(previous: [Self]) -> EnergyOvernightEstimate? {
+        guard sleepMinutes.isFinite, (60...720).contains(sleepMinutes), (60...100).contains(coveragePercent),
+              let shownDuration = EnergyScoreSleepReserve.durationFactor(sleepMinutes) else { return nil }
+        let onlyDuration = EnergyOvernightEstimate(value: Int(shownDuration.rounded()), nights: 1,
+            includesHR: false, includesHRV: false, observedCoveragePercent: coveragePercent,
+            recordedSleepMinutes: Int(sleepMinutes.rounded()), chartMethod: "recorded.duration")
+        guard let cardiac, let duration = EnergyScoreScale.d(shownDuration) else { return onlyDuration }
+        let span = end.timeIntervalSince(start)
+        let prior = previous.prefix(6).compactMap { sample -> Double? in
+            let ratio = sample.end.timeIntervalSince(sample.start) / span
+            guard sample.end < start, (0.75...1.33334).contains(ratio),
+                  let other = sample.cardiac, other.model == cardiac.model, other.statistic == cardiac.statistic
+            else { return nil }
+            return other.medianBPM
+        }.sorted()
+        guard prior.count >= 2 else { return onlyDuration }
+        let baseline = (prior[(prior.count - 1) / 2] + prior[prior.count / 2]) / 2
+        guard let hr = EnergyScoreSleeping.rawHR(ratio: cardiac.medianBPM / baseline),
+              let value = EnergyScoreScale.b((37 * duration + 31 * hr) / 68) else { return onlyDuration }
+        return .init(value: Int(value.rounded()), nights: prior.count + 1, includesHR: true, includesHRV: false,
+                     observedCoveragePercent: coveragePercent, recordedSleepMinutes: Int(sleepMinutes.rounded()),
+                     chartMethod: "recorded." + cardiac.statistic.rawValue + "." + cardiac.model)
     }
 }

@@ -77,6 +77,30 @@ class DriveSourceContracts(unittest.TestCase):
         self.assertRegex(session, r"info\.driveDeviceId\s*==\s*deviceID")
         self.assertRegex(session, r"(?:current|active\(\))\.token\s*==\s*token")
 
+    def test_share_action_uses_actual_container_height(self):
+        ui = read(EXT / "DriveShareController.swift")
+        self.assertIn("action.bottomAnchor.constraint(equalTo: g.bottomAnchor", ui)
+        self.assertIn("action.topAnchor.constraint(equalTo: table.bottomAnchor", ui)
+        self.assertNotIn("tableContentHeight", ui)
+        self.assertNotIn("UISegmentedControl", ui)
+        self.assertIn("let closeButton = UIButton(type: .close)", ui)
+        self.assertIn("closeButton.heightAnchor.constraint(equalToConstant: 44)", ui)
+        self.assertIn("closeButton.widthAnchor.constraint(equalToConstant: 44)", ui)
+        self.assertIn("title.centerXAnchor.constraint(equalTo: bar.centerXAnchor)", ui)
+        self.assertIn("case .transport: return 2", ui)
+
+    def test_share_states_explain_failure_before_offering_another_route(self):
+        ui = read(EXT / "DriveShareController.swift")
+        # The host may ignore a compact preferredContentSize. The error must
+        # precede alternative routes in actual accessibility and scroll order.
+        self.assertIn("if phase == .failed { return [.file, .destination, .transport] }", ui)
+        self.assertIn("if !validCount || locked { return [.file, .destination] }", ui)
+        self.assertIn("guard validCount else { close(); return }", ui)
+        self.assertIn("var row = UIListContentConfiguration.subtitleCell()", ui)
+        self.assertIn("row.secondaryTextProperties.numberOfLines = 0", ui)
+        self.assertIn("cell.accessoryType = selected ? .checkmark : .none", ui)
+        self.assertIn("let chrome = view.bounds.height - table.bounds.height", ui)
+
     def test_bluetooth_is_queued_from_share_and_drained_by_host(self):
         share = read(EXT / "DriveShareController.swift")
         self.assertRegex(share, r"DriveBluetoothOutbox\s*\.\s*enqueue")

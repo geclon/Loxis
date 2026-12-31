@@ -119,6 +119,84 @@ final class EnergyBoundedObservationTests: XCTestCase {
         XCTAssertNil(later.estimate(previousNewestFirst: [earlier, oldest]))
     }
 
+    // Full dashboard entry point with genuinely timed synthetic Wear samples but
+    // no completion marker, profile, HRV, measured bed time, or passive flags.
+    // Only the stage predictor is deterministic; no private device data.
+    private func automaticDashboard(days: [Int], grant: Bool, authorized: Bool = true,
+                                    loaded: Bool = true, directBPM: Bool = true,
+                                    unknown: Bool = false, legacyBoundaries: Bool = false) throws -> EnergyDashboardDay {
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let origin = try XCTUnwrap(calendar.date(from: .init(year: 2024, month: 3, day: 10, hour: 21, minute: 15)))
+        var rows = [HealthRecord](), hydration = [Int64: SleepV2Hydration]()
+        for day in days {
+            let begin = Int64(origin.timeIntervalSince1970 * 1000) + Int64(day) * 86_400_000
+            hydration[begin] = loaded ? .loaded : .notAttempted
+            for i in 0..<940 {
+                let at = begin + Int64(i) * 30_000
+                var values: [String: Double] = ["sessionMs": Double(begin), "accSamples": 720, "motionVariance": 0.1,
+                    "hrMedianBpm": day == days.last ? 62 : 67]
+                if directBPM { values["hrBins"] = 5 }
+                rows.append(.init(id: UUID().uuidString.lowercased(), kind: "sleepEpoch", startMs: at, endMs: at + 30_000,
+                                  values: values, source: "wear", quality: "measured"))
+            }
+            if legacyBoundaries {
+                rows.append(event(begin, 1))
+                rows.append(event(begin + 940 * 30_000, 0))
+            }
+        }
+        let end = try XCTUnwrap(rows.map(\.endMs).max())
+        let ids = Set(rows.filter { $0.kind == "sleepEpoch" }.map(\.id))
+        let dashboard = HealthAnalytics.dashboard(records: rows, now: Date(timeIntervalSince1970: Double(end) / 1000 + 3600),
+            calendar: calendar, scoreEligibleIDs: authorized ? ids : [], boundedObservationIDs: grant ? ids : [],
+            hydration: hydration) { records, _ in
+                records.map { row in
+                    let i = (row.startMs - Int64(row.values["sessionMs"]!)) / 30_000
+                    let stage: HealthSleepStage = unknown ? .unknown :
+                        (i < 75 || i >= 915 ? .awake : (i % 5 == 0 ? .deep : i % 5 == 1 ? .rem : .light))
+                    return .init(recordID: row.id, start: Date(timeIntervalSince1970: Double(row.startMs) / 1000),
+                                 end: Date(timeIntervalSince1970: Double(row.endMs) / 1000),
+                                 stage: stage, isV2: true, stageModelVersion: CoreMLSleepStageV2.v4Label)
+                }
+            }
+        XCTAssertNil(dashboard.energyScore?.value); XCTAssertNil(dashboard.readiness)
+        return try XCTUnwrap(dashboard.energyDays.last)
+    }
+
+    func testFirstMarkerlessNightShowsObservedDurationWithoutInventingAnEnergyScore() throws {
+        let day = try automaticDashboard(days: [0], grant: false)
+        let sample = try XCTUnwrap(day.visibleEstimate)
+        XCTAssertEqual(sample.recordedSleepMinutes, 420); XCTAssertEqual(sample.observedCoveragePercent, 100)
+        XCTAssertEqual(sample.value, Int(try XCTUnwrap(EnergyScoreSleepReserve.durationFactor(420)).rounded()))
+        XCTAssertEqual(sample.factorCount, 1); XCTAssertFalse(sample.includesHR)
+        XCTAssertNil(day.displayedScore); XCTAssertNil(day.overnightEstimate); XCTAssertNil(day.delta)
+        XCTAssertEqual(day.sleepNights, 0); XCTAssertEqual(day.availability, .missingCompletion)
+    }
+
+    func testTwoComparableActualPriorNightsNeedNotBeConsecutive() throws {
+        let day = try automaticDashboard(days: [0, 2, 5], grant: true)
+        let sample = try XCTUnwrap(day.recordedIntervalEstimate)
+        XCTAssertTrue(sample.includesHR); XCTAssertFalse(sample.includesHRV); XCTAssertEqual(sample.nights, 3)
+        XCTAssertEqual(sample.recordedSleepMinutes, 420); XCTAssertNil(day.displayedScore); XCTAssertNil(day.result?.value)
+        let raw = try XCTUnwrap(EnergyScoreSleepReserve.durationFactor(420).flatMap(EnergyScoreScale.d))
+        let hr = try XCTUnwrap(EnergyScoreSleeping.rawHR(ratio: 62.0 / 67))
+        XCTAssertEqual(sample.value, Int(try XCTUnwrap(EnergyScoreScale.b((37 * raw + 31 * hr) / 68)).rounded()))
+    }
+
+    func testOlderSleepStatesAreNotConsentOrAVetoForAuthorizedIndependentDuration() throws {
+        let day = try automaticDashboard(days: [0, 2, 5], grant: true, legacyBoundaries: true)
+        XCTAssertEqual(day.visibleEstimate?.recordedSleepMinutes, 420)
+        XCTAssertEqual(day.visibleEstimate?.factorCount, 1)
+        XCTAssertNil(day.overnightEstimate); XCTAssertNil(day.displayedScore)
+    }
+
+    func testIntervalEstimateCannotFabricateBaselineStagesOrPeerAuthorization() throws {
+        XCTAssertEqual(try automaticDashboard(days: [0, 2, 4], grant: false).visibleEstimate?.factorCount, 1)
+        XCTAssertEqual(try automaticDashboard(days: [0, 2, 4], grant: true, directBPM: false).visibleEstimate?.factorCount, 1)
+        XCTAssertNil(try automaticDashboard(days: [0], grant: true, authorized: false).visibleEstimate)
+        XCTAssertNil(try automaticDashboard(days: [0], grant: true, loaded: false).visibleEstimate)
+        XCTAssertNil(try automaticDashboard(days: [0], grant: true, unknown: true).visibleEstimate)
+    }
+
     func testPassiveProvenanceIsImmutableAcrossReplayRestartAndPeerOrGrantChange() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
