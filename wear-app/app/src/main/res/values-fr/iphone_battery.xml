@@ -1,0 +1,10 @@
+<resources>
+    <string name="iphone_battery">Batterie de l’iPhone</string>
+    <string name="iphone_battery_low">Seuil bas</string>
+    <string name="iphone_battery_high">Seuil haut</string>
+    <string name="iphone_battery_low_alert">Batterie faible · %1$d %%</string>
+    <string name="iphone_battery_high_alert">Charge à %1$d %%</string>
+    <string name="iphone_battery_reset" formatted="false">Rétablir 20 % et 100 %</string>
+    <string name="wear_iphone_battery">iPhone · %1$d%%</string>
+    <string name="wear_iphone_battery_charging">En charge</string>
+</resources>

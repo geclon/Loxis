@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="health_nav_health">Salud</string>
+    <string name="health_nav_today">Hoy</string>
+    <string name="health_nav_steps_today">Pasos de hoy</string>
+    <string name="health_nav_steps_unavailable">Aún no hay datos de pasos</string>
+    <string name="health_nav_workout">Entrenamiento</string>
+    <string name="health_nav_measure">Medir</string>
+    <string name="health_nav_sleep">Sueño</string>
+    <string name="health_nav_sleep_settings">Ajustes de sueño</string>
+    <string name="health_nav_settings">Ajustes</string>
+    <string name="health_nav_heart">Frecuencia cardíaca</string>
+    <string name="health_nav_stress">Estrés</string>
+    <string name="health_nav_advanced">Avanzado</string>
+    <string name="health_nav_sync">Sincronizar con iPhone</string>
+    <string name="health_nav_privacy">Privacidad y datos</string>
+    <string name="health_nav_profile">Perfil físico</string>
+    <string name="health_nav_request">Solicitud del iPhone</string>
+    <string name="health_nav_review_request">Revisar solicitud del iPhone</string>
+    <string name="health_nav_no_request">No hay solicitudes pendientes</string>
+    <string name="health_nav_delete_profile">Eliminar perfil</string>
+    <string name="health_nav_profile_erase_detail">Elimina tu perfil físico de este reloj.</string>
+    <string name="health_nav_profile_deleted">Perfil eliminado.</string>
+    <string name="health_nav_profile_delete_failed">No se pudo eliminar el perfil.</string>
+    <string name="health_nav_erase_health">Desactivar Salud</string>
+    <string name="health_nav_erase_detail">Detén la recopilación y borra los datos de Salud de este reloj.</string>
+    <string name="health_nav_confirm_erase">Detener y borrar</string>
+    <string name="health_nav_cancel">Cancelar</string>
+    <string name="health_nav_back">Atrás</string>
+    <string name="health_nav_on">Activado</string>
+    <string name="health_nav_off">Desactivado</string>
+    <string name="health_nav_allow_steps">Permitir el recuento de pasos</string>
+    <string name="health_nav_allow_steps_detail">Permite el reconocimiento de actividad para recibir el recuento de pasos.</string>
+    <string name="health_nav_enable_activity">Activar el historial de actividad</string>
+    <string name="health_nav_activity_required">El historial de actividad permite ver los pasos diarios.</string>
+    <string name="health_nav_sensor_access">Revisar acceso a sensores</string>
+</resources>

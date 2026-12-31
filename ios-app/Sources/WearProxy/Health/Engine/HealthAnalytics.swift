@@ -155,7 +155,16 @@ struct HealthSleepCoverage {
     var unobservedSeconds: Double { max(0, expectedSeconds - observedSeconds) }
 }
 
+/// A session-bound observation of a wake cue, not proof of delivered sensor
+/// data, physiological wake time, or a complete scoreable night.
+struct HealthObservedRecordingEnd: Sendable {
+    enum Source: Int, Sendable { case manual = 1, behavior = 2, system = 3 }
+    let date: Date
+    let source: Source
+}
+
 struct HealthNightSummary {
+    var observedRecordingEnd: HealthObservedRecordingEnd? = nil
     let end: Date
     let windows: [HealthActivityWindow]
     let coverageMinutes: Double
@@ -333,6 +342,7 @@ enum HealthAnalytics {
         let startMs = Int64(lower.timeIntervalSince1970 * 1000), endMs = Int64(now.timeIntervalSince1970 * 1000)
         let grantIDs = unreadableHeaderCount == 0 ? boundedObservationIDs.subtracting(conflicting) : []
         let boundaries = records.filter { $0.kind == "sleepState" && $0.startMs >= startMs && $0.endMs <= endMs }
+        let wakeEvidence = Dictionary(grouping: records.filter { $0.isObservedRecordingEnd }, by: \.startMs)
         let temperatures = temperatureIndex(records: records, scoreEligibleIDs: eligibleScoreIDs, through: endMs)
         let partition = SleepSessionPartition(records: records.filter { row in
             guard let start = SleepSessionPartition.sessionStart(row), start >= max(0, startMs),
@@ -431,6 +441,21 @@ enum HealthAnalytics {
                       temperatures: temperatures, inboxReadIncomplete: unreadableHeaderCount > 0,
                       originalPartitionCount: ambiguous ? max(2, sessions.count) : sessions.count,
                       captureContext: context, classificationUnresolved: unresolved)
+            // Join only display metadata. Keep the independent recording endpoint
+            // out of partitioning, hydration, score inputs, exports and coverage.
+            if let sole, !ambiguous, !unresolved, !sole.epochs.isEmpty,
+               let rows = wakeEvidence[sole.startMs], let evidence = rows.first,
+               rows.allSatisfy({ $0 == evidence }), grantIDs.contains(evidence.id),
+               sole.epochs.allSatisfy({ grantIDs.contains($0.id) }),
+               evidence.endMs <= endMs, (try? evidence.validate()) != nil,
+               !partition.sessions.contains(where: { other in
+                   other.startMs != sole.startMs && other.startMs < evidence.endMs && other.endMs > sole.startMs
+               }),
+               let raw = evidence.values["wakeSource"].flatMap(Int.init(exactly:)),
+               let source = HealthObservedRecordingEnd.Source(rawValue: raw) {
+                night.observedRecordingEnd = .init(date: Date(timeIntervalSince1970: Double(evidence.endMs) / 1000),
+                                                   source: source)
+            }
             // A verified legacy night's embedded values remain display-only. For Samsung,
             // use the very same selected main episode and authorized minutes as the Energy adapter.
             if !night.usableForBaseline || ambiguous || unresolved { night.trendWristMedians.removeAll() }

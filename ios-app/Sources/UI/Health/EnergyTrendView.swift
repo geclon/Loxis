@@ -55,25 +55,13 @@ struct EnergyTrendView: View {
         var id: Int { slot.id }
     }
 
-    // Never join a duration factor, a preliminary overnight index and a full
-    // Energy value in the same series. With no full scores, display isolated
-    // observations of ONE named quantity rather than an empty or misleading line.
     private var intervalSeries: EnergyOvernightEstimate? {
-        guard !slots.contains(where: { $0.day?.displayedScore != nil }) else { return nil }
-        let intervals = slots.compactMap { $0.day?.visibleEstimate }
-        // The selected date determines the quantity. Other dates with the same
-        // calculation can be shown beside it; incompatible dates remain gaps.
-        return slots.first(where: { $0.index == selection })?.day?.visibleEstimate ??
-            intervals.last(where: { $0.includesHR || $0.includesHRV }) ?? intervals.last
+        EnergyDashboardDay.trendEstimate(selected: slots.first { $0.index == selection }?.day,
+                                         days: slots.compactMap { $0.day })
     }
 
     private func chartScore(_ slot: EnergyTrendSlot, series: EnergyOvernightEstimate?) -> Int? {
-        if let series {
-            guard let sample = slot.day?.visibleEstimate, sample.chartMethod == series.chartMethod,
-                  sample.includesHR == series.includesHR, sample.includesHRV == series.includesHRV else { return nil }
-            return sample.value
-        }
-        return slot.day?.displayedScore
+        slot.day?.trendValue(for: series)
     }
 
     private var plotted: [ScoredSlot] {
@@ -203,8 +191,7 @@ struct EnergyTrendView: View {
         let scope = intervalSeries
         let reading = chartScore(slot, series: scope).map { value in
             (scope.map { $0.presentationTitle + ": " } ?? "") + LoxisL10n.tr("health.energy.accessibility.score", value.formatted())
-        } ?? (slot.day?.visibleEstimate.map { $0.presentationTitle + ": " + $0.value.formatted() }
-            ?? LoxisL10n.tr("health.score.unavailable"))
+        } ?? LoxisL10n.tr("health.score.unavailable")
         return LoxisL10n.tr("health.energy.accessibility.day", date, reading)
     }
 }

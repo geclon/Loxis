@@ -1,0 +1,6 @@
+<resources>
+    <string name="ancs_action_unavailable">Mitteilung nicht mehr verfügbar</string>
+    <string name="ancs_action_confirm">Auf dem iPhone ausführen?</string>
+    <string name="ancs_action_sent">An das iPhone gesendet</string>
+    <string name="ancs_action_received">Empfangen um %1$s</string>
+</resources>

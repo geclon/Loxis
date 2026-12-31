@@ -1802,3 +1802,7 @@
 "health.energy.interval.coverage" = "Aufgezeichneter Schlaf: %1$lld Min. · Intervallabdeckung: %2$lld%%";
 "health.energy.interval.duration_note" = "Nur die aufgezeichnete Schlafdauer wird bewertet. Fehlender Schlaf und Aktivität werden nicht geschätzt. Dies ist kein vollständiger Energiewert.";
 "health.energy.interval.prior" = "Frühere Nächte für den Herzfrequenzvergleich: %lld";
+"health.sleep.ui.summary_explanation" = "Vollständige Schlafbewertung: berücksichtigt Dauer, Schlafphasen, Wachzeit und Einschlafzeit.\nDauer: geschätzte Schlafzeit.\nEffizienz: geschätzter Schlafanteil an der Zeit im Bett.";
+"health.sleep.ui.partial_score_short" = "Teilweise Schlafbewertung";
+"health.sleep.ui.wake_manually_marked" = "Aufwachen manuell markiert";
+"health.sleep.ui.wake_signal_observed" = "Aufwachsignal erkannt";

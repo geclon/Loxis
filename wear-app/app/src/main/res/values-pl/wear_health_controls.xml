@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wear_body_profile_title">Profil ciała</string>
+    <string name="wear_body_profile_height_fmt">Wzrost %1$d cm</string>
+    <string name="wear_body_profile_weight_fmt">Waga %1$d kg</string>
+    <string name="wear_body_profile_age_fmt">Wiek %1$d</string>
+    <string name="wear_body_profile_sex">Płeć</string>
+    <string name="wear_body_profile_male_switch">Mężczyzna · dotknij, aby zmienić</string>
+    <string name="wear_body_profile_female_switch">Kobieta · dotknij, aby zmienić</string>
+    <string name="wear_body_profile_save_failed">Nie udało się zapisać profilu. Sprawdź lokalne ustawienia Zdrowia.</string>
+    <string name="wear_body_profile_save_start">Zapisz i rozpocznij</string>
+    <string name="wear_body_profile_save">Zapisz</string>
+    <string name="wear_body_profile_cancel">Anuluj</string>
+    <string name="wear_pixel_diag_title">Diagnostyka czujników Pixel</string>
+    <string name="wear_pixel_diag_run">Uruchom test 15 s</string>
+    <string name="wear_pixel_diag_copy_summary">Kopiuj podsumowanie</string>
+    <string name="wear_pixel_diag_no_values">Brak wartości czujników</string>
+    <string name="wear_pixel_diag_preview_raw">Podgląd surowych próbek</string>
+    <string name="wear_pixel_diag_confirm_raw">Potwierdź kopiowanie próbek</string>
+    <string name="wear_pixel_diag_cancel_copy">Anuluj kopiowanie</string>
+    <string name="wear_pixel_diag_clear_report">Wyczyść raport</string>
+    <string name="wear_ppg_title">Optyczne PPG</string>
+</resources>

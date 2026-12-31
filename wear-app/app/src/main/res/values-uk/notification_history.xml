@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nh_title">Історія сповіщень</string>
+    <string name="nh_notice">Тут зберігаються лише назва програми й час отримання сповіщення годинником, щонайдовше 48 годин. Текст повідомлень не зберігається.</string>
+    <string name="nh_enable">Увімкнути історію</string>
+    <string name="nh_disable">Вимкнути історію</string>
+    <string name="nh_clear">Очистити історію</string>
+    <string name="nh_confirm_disable">Припинити запис і видалити з годинника історію цього iPhone?</string>
+    <string name="nh_confirm_clear">Видалити з годинника історію цього iPhone? Нові сповіщення записуватимуться й далі.</string>
+    <string name="nh_cancel">Скасувати</string>
+    <string name="nh_loading">Завантаження…</string>
+    <string name="nh_peer">Розблокуйте годинник і підключіть спарений iPhone, щоб налаштувати чи переглянути його історію.</string>
+    <string name="nh_unavailable">Історія поки недоступна. Спробуйте ще раз після розблокування годинника.</string>
+    <string name="nh_error">Не вдалося зберегти зміну. Спробуйте ще раз.</string>
+    <string name="nh_empty">Нових сповіщень поки не записано.</string>
+    <string name="nh_received">Отримано о %1$s</string>
+</resources>

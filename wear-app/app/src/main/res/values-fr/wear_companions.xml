@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wear_contacts_no_results">Aucun contact correspondant</string>
+    <string name="wear_contacts_no_calls">Aucun appel récent</string>
+    <string name="wear_notification_history_settings">Paramètres de l’historique</string>
+</resources>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nh_title">Historique des notifications</string>
+    <string name="nh_notice">Seuls le nom de l’appli et l’heure de réception sur la montre sont conservés ici pendant 48 heures maximum. Le texte des messages n’est jamais enregistré.</string>
+    <string name="nh_enable">Activer l’historique</string>
+    <string name="nh_disable">Désactiver l’historique</string>
+    <string name="nh_clear">Effacer l’historique</string>
+    <string name="nh_confirm_disable">Arrêter l’enregistrement et effacer de la montre l’historique de cet iPhone ?</string>
+    <string name="nh_confirm_clear">Effacer de la montre l’historique de cet iPhone ? Les nouvelles notifications seront toujours enregistrées.</string>
+    <string name="nh_cancel">Annuler</string>
+    <string name="nh_loading">Chargement…</string>
+    <string name="nh_peer">Déverrouillez la montre et connectez votre iPhone jumelé pour configurer ou consulter son historique.</string>
+    <string name="nh_unavailable">Historique indisponible. Réessayez après avoir déverrouillé la montre.</string>
+    <string name="nh_error">Impossible d’enregistrer la modification. Réessayez.</string>
+    <string name="nh_empty">Aucune nouvelle notification enregistrée.</string>
+    <string name="nh_received">Reçue à %1$s</string>
+</resources>

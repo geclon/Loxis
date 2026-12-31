@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nh_title">Notification history</string>
+    <string name="nh_notice">Only the app name and the time your watch received each notification are saved here, for up to 48 hours. Message text is never saved.</string>
+    <string name="nh_enable">Turn on history</string>
+    <string name="nh_disable">Turn off history</string>
+    <string name="nh_clear">Clear history</string>
+    <string name="nh_confirm_disable">Stop saving new entries and erase this iPhone’s history from your watch?</string>
+    <string name="nh_confirm_clear">Erase this iPhone’s history from your watch? New notifications will still be recorded.</string>
+    <string name="nh_cancel">Cancel</string>
+    <string name="nh_loading">Loading…</string>
+    <string name="nh_peer">Unlock your watch and connect your paired iPhone to set up or view its history.</string>
+    <string name="nh_unavailable">History is unavailable right now. Try again after unlocking the watch.</string>
+    <string name="nh_error">Could not save the change. Try again.</string>
+    <string name="nh_empty">No new notifications recorded yet.</string>
+    <string name="nh_received">Received at %1$s</string>
+</resources>

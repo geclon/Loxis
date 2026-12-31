@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pixel sensor diagnostics -->
+    <string name="wear_pixel_status_none">Aún no hay ningún diagnóstico.</string>
+    <string name="wear_pixel_status_perm_granted">Permiso concedido. Toca Ejecutar cuando estés listo.</string>
+    <string name="wear_pixel_status_perm_denied">Permiso denegado o no disponible.</string>
+    <string name="wear_pixel_status_screen_off">Pantalla apagada. Diagnóstico cancelado.</string>
+    <string name="wear_pixel_status_left_screen">Diagnóstico cancelado al salir de la pantalla.</string>
+    <string name="wear_pixel_status_closed">Diagnóstico cerrado.</string>
+    <string name="wear_pixel_status_enable_health">Activa Salud en el reloj antes de ejecutar el diagnóstico.</string>
+    <string name="wear_pixel_status_collecting">Recopilando un diagnóstico aislado de sensores. Mantén esta pantalla abierta.</string>
+    <string name="wear_pixel_status_consent_required">Se requiere consentimiento de Salud y la pantalla desbloqueada en primer plano.</string>
+    <string name="wear_pixel_status_cancelled_access">Diagnóstico cancelado. Finalizó el acceso en primer plano o el consentimiento.</string>
+    <string name="wear_pixel_status_cancelled_user">Cancelado. No se guardó ningún diagnóstico.</string>
+    <string name="wear_pixel_status_finished">Finalizado. Los eventos de sensores son diagnósticos, no mediciones de salud interpretadas.</string>
+    <string name="wear_pixel_status_failed">Falló el diagnóstico. No se guardó nada.</string>
+    <string name="wear_pixel_status_copied">Copiado. Compártelo solo con alguien de confianza.</string>
+    <string name="wear_pixel_status_clipboard_unavailable">Portapapeles no disponible.</string>
+    <string name="wear_pixel_status_cleared">Informe borrado.</string>
+    <string name="wear_pixel_clip_label">Diagnóstico de sensores Loxis</string>
+    <string name="wear_pixel_perm_body_sensors_legacy">Sensores corporales heredados</string>
+    <string name="wear_pixel_perm_read_hr">Leer frecuencia cardíaca</string>
+    <string name="wear_pixel_perm_read_skin_temp">Leer temperatura de la piel</string>
+    <string name="wear_pixel_perm_activity">Reconocimiento de actividad</string>
+    <string name="wear_pixel_perm_bg_legacy">Sensores heredados en segundo plano</string>
+    <string name="wear_pixel_perm_bg_health">Datos de salud en segundo plano</string>
+    <string name="wear_pixel_perm_checking">Comprobando</string>
+    <string name="wear_pixel_perm_granted">Concedido</string>
+    <string name="wear_pixel_perm_not_granted">No concedido</string>
+    <string name="wear_pixel_perm_unavailable_os">No disponible en este SO</string>
+    <string name="wear_pixel_perm_not_runtime">No concedible en ejecución</string>
+    <string name="wear_pixel_perm_unknown">Desconocido</string>
+    <string name="wear_pixel_perm_grant_fg_first">Concede primero acceso en primer plano</string>
+    <string name="wear_pixel_desc">Prueba única de 15 s en primer plano. No se calculan ni guardan métricas en Salud. Sin captura en segundo plano.</string>
+    <string name="wear_pixel_consent_required">Se requiere consentimiento de Salud.</string>
+    <string name="wear_pixel_android_sdk">Android %1$d / objetivo %2$d</string>
+    <string name="wear_pixel_raw_warning">Incluye hasta tres muestras sin procesar por sensor y mín./máx. por campo. Tu portapapeles podría sincronizarse. Compártelo solo voluntariamente con el equipo de soporte.</string>
+    <string name="wear_pixel_raw_preview_fmt">%1$s:\n%2$s\nMín.: %3$s\nMáx.: %4$s</string>
+    <string name="wear_pixel_sensitive_hint">Puede contener datos de salud confidenciales</string>
+    <string name="wear_pixel_sensor_events">%1$s: %2$s (%3$d eventos)</string>
+    <string name="wear_pixel_sensor_hr">Frecuencia cardíaca</string>
+    <string name="wear_pixel_sensor_hr_extended">Frecuencia cardíaca extendida</string>
+    <string name="wear_pixel_sensor_skin_temp">Temperatura de la piel</string>
+    <string name="wear_pixel_sensor_cadence">Cadencia de pasos</string>
+    <string name="wear_pixel_sensor_off_body">Fuera de la muñeca</string>
+    <string name="wear_pixel_probe_absent">No presente</string>
+    <string name="wear_pixel_probe_grant_missing">Falta permiso</string>
+    <string name="wear_pixel_probe_denied">Denegado por el sistema</string>
+    <string name="wear_pixel_probe_reg_failed">Error de registro</string>
+    <string name="wear_pixel_probe_no_events">Sin eventos</string>
+    <string name="wear_pixel_probe_events">Eventos recibidos</string>
+
+    <!-- Optical PPG on-demand capture -->
+    <string name="wear_ppg_status_stopped">Sesión detenida.</string>
+    <string name="wear_ppg_status_cancelled">Sesión cancelada.</string>
+    <string name="wear_ppg_status_unavailable">El sensor PPG óptico no está disponible en este reloj.</string>
+    <string name="wear_ppg_status_hold_still">Mantén la muñeca quieta durante %1$d s.</string>
+    <string name="wear_ppg_status_saved">Se guardaron %1$d lecturas ópticas de pulso.</string>
+    <string name="wear_ppg_status_failed">Falló la grabación de PPG.</string>
+    <string name="wear_ppg_status_error">Ocurrió un error al grabar PPG.</string>
+    <string name="wear_ppg_allow_switch">Permitir control óptico</string>
+    <string name="wear_ppg_allow_detail">Grabación manual solo con esta pantalla abierta</string>
+    <string name="wear_ppg_hint_enable_health">Activa Salud primero</string>
+    <string name="wear_ppg_hint_samsung_dev">Se requiere el modo de desarrollador de Samsung</string>
+    <string name="wear_ppg_hint_checking">Comprobando sensores del reloj…</string>
+    <string name="wear_ppg_hint_unsupported">No compatible con este reloj</string>
+    <string name="wear_ppg_hint_consent">Activa el permiso de arriba</string>
+    <string name="wear_ppg_hint_ready">%1$d s · luz verde / roja / IR</string>
+    <string name="wear_ppg_start">Iniciar grabación</string>
+    <string name="wear_ppg_disclaimer">Solo para bienestar. No sirve para diagnosticar, tratar ni prevenir afecciones de salud.</string>
+
+    <!-- Overnight service -->
+    <string name="wear_overnight_pause_12h">Pausar durante 12 horas</string>
+
+    <!-- Workout service -->
+    <string name="wear_workout_channel_name">Entrenamientos de Loxis</string>
+    <string name="wear_workout_finish">Finalizar</string>
+    <string name="wear_workout_status_saving">Guardando entrenamiento…</string>
+    <string name="wear_workout_status_cancelled">Entrenamiento cancelado</string>
+    <string name="wear_workout_status_starting">Iniciando: %1$s…</string>
+    <string name="wear_workout_status_allow_perms">Permite salud y actividad en Ajustes.</string>
+    <string name="wear_workout_status_enable_health">Activa Salud antes de iniciar un entrenamiento.</string>
+    <string name="wear_workout_status_settings_changed">Los ajustes de Salud cambiaron; no se guardó el entrenamiento.</string>
+    <string name="wear_workout_status_paused_off_wrist">En pausa: reloj quitado</string>
+    <string name="wear_workout_status_saved">Entrenamiento guardado</string>
+    <string name="wear_workout_status_health_disabled">Salud desactivada; no se guardó</string>
+    <string name="wear_workout_status_auth_changed">Los permisos de Salud cambiaron; no se guardó el entrenamiento.</string>
+    <string name="wear_workout_status_failed">No se pudo completar el entrenamiento.</string>
+</resources>

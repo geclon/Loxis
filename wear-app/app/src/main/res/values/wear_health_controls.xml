@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wear_body_profile_title">Body profile</string>
+    <string name="wear_body_profile_height_fmt">Height %1$d cm</string>
+    <string name="wear_body_profile_weight_fmt">Weight %1$d kg</string>
+    <string name="wear_body_profile_age_fmt">Age %1$d</string>
+    <string name="wear_body_profile_sex">Sex</string>
+    <string name="wear_body_profile_male_switch">Male · tap to switch</string>
+    <string name="wear_body_profile_female_switch">Female · tap to switch</string>
+    <string name="wear_body_profile_save_failed">Profile could not be saved. Check local Health settings.</string>
+    <string name="wear_body_profile_save_start">Save &amp; start</string>
+    <string name="wear_body_profile_save">Save</string>
+    <string name="wear_body_profile_cancel">Cancel</string>
+    <string name="wear_pixel_diag_title">Pixel sensor diagnostics</string>
+    <string name="wear_pixel_diag_run">Run 15-second test</string>
+    <string name="wear_pixel_diag_copy_summary">Copy summary</string>
+    <string name="wear_pixel_diag_no_values">No sensor values</string>
+    <string name="wear_pixel_diag_preview_raw">Preview raw samples</string>
+    <string name="wear_pixel_diag_confirm_raw">Confirm copy raw samples</string>
+    <string name="wear_pixel_diag_cancel_copy">Cancel copy</string>
+    <string name="wear_pixel_diag_clear_report">Clear report</string>
+    <string name="wear_ppg_title">Optical PPG</string>
+</resources>

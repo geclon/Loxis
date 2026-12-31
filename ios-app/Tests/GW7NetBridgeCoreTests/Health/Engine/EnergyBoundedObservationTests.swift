@@ -3,6 +3,27 @@ import XCTest
 @testable import WearProxy
 
 final class EnergyBoundedObservationTests: XCTestCase {
+    func testSelectedDayDeterminesEnergyTrendWithoutMixingFullAndPreliminaryScores() {
+        func day(_ score: Int? = nil, _ estimate: EnergyOvernightEstimate? = nil) -> EnergyDashboardDay {
+            EnergyDashboardDay(id: Date(), timeZoneIdentifier: "UTC", result: nil, displayedScore: score,
+                delta: nil, tier: nil, factors: [], insight: nil,
+                availability: score == nil ? .missingCompletion : .available, activityDays: 0,
+                sleepNights: 0, sleepSessionID: nil, overnightEstimate: estimate)
+        }
+        let observed = EnergyOvernightEstimate(value: 72, nights: 1, includesHR: true, includesHRV: false,
+                                                chartMethod: "recorded")
+        let durationOnly = EnergyOvernightEstimate(value: 80, nights: 1, includesHR: false,
+                                                    includesHRV: false, chartMethod: "recorded")
+        var otherMethod = observed; otherMethod.chartMethod = "complete"
+        let days = [day(86), day(nil, observed), day(nil, durationOnly), day(nil, otherMethod), day()]
+        let observedSeries = EnergyDashboardDay.trendEstimate(selected: days[1], days: days)
+        XCTAssertEqual(days.map { $0.trendValue(for: observedSeries) }, [nil, 72, nil, nil, nil])
+        for selected in [0, 4] {
+            let series = EnergyDashboardDay.trendEstimate(selected: days[selected], days: days)
+            XCTAssertEqual(days.map { $0.trendValue(for: series) }, [86, nil, nil, nil, nil])
+        }
+    }
+
     private let start: Int64 = 1_750_000_020_000
     private func event(_ at: Int64, _ flag: Double) -> HealthRecord {
         .init(id: UUID().uuidString.lowercased(), kind: "sleepState", startMs: at, endMs: at,

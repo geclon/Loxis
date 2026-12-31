@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wear_contacts_no_results">No hay contactos que coincidan</string>
+    <string name="wear_contacts_no_calls">No hay llamadas recientes</string>
+    <string name="wear_notification_history_settings">Ajustes del historial</string>
+</resources>

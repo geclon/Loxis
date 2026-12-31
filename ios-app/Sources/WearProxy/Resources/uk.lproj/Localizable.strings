@@ -1802,3 +1802,7 @@
 "health.energy.interval.coverage" = "Записаний сон: %1$lld хв · Покриття інтервалу: %2$lld%%";
 "health.energy.interval.duration_note" = "Враховано лише тривалість записаного сну. Пропущений сон і фізичну активність не оцінено. Це не повна оцінка енергії.";
 "health.energy.interval.prior" = "Попередніх ночей для порівняння пульсу: %lld";
+"health.sleep.ui.summary_explanation" = "Повна оцінка сну: враховує тривалість, фази, неспання та час засинання.\nТривалість: оцінений час, коли ви спали.\nЕфективність: частка сну від часу в ліжку.";
+"health.sleep.ui.partial_score_short" = "Часткова оцінка сну";
+"health.sleep.ui.wake_manually_marked" = "Пробудження позначено";
+"health.sleep.ui.wake_signal_observed" = "Ознака пробудження";

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wear_body_profile_title">Профіль тіла</string>
+    <string name="wear_body_profile_height_fmt">Зріст %1$d см</string>
+    <string name="wear_body_profile_weight_fmt">Вага %1$d кг</string>
+    <string name="wear_body_profile_age_fmt">Вік %1$d</string>
+    <string name="wear_body_profile_sex">Стать</string>
+    <string name="wear_body_profile_male_switch">Чоловіча · торкніться для зміни</string>
+    <string name="wear_body_profile_female_switch">Жіноча · торкніться для зміни</string>
+    <string name="wear_body_profile_save_failed">Не вдалося зберегти профіль. Перевірте локальні налаштування Здоровʼя.</string>
+    <string name="wear_body_profile_save_start">Зберегти й почати</string>
+    <string name="wear_body_profile_save">Зберегти</string>
+    <string name="wear_body_profile_cancel">Скасувати</string>
+    <string name="wear_pixel_diag_title">Діагностика датчиків Pixel</string>
+    <string name="wear_pixel_diag_run">Запустити 15-секундний тест</string>
+    <string name="wear_pixel_diag_copy_summary">Копіювати підсумок</string>
+    <string name="wear_pixel_diag_no_values">Немає значень датчиків</string>
+    <string name="wear_pixel_diag_preview_raw">Переглянути сирі дані</string>
+    <string name="wear_pixel_diag_confirm_raw">Підтвердити копіювання сирих даних</string>
+    <string name="wear_pixel_diag_cancel_copy">Скасувати копіювання</string>
+    <string name="wear_pixel_diag_clear_report">Очистити звіт</string>
+    <string name="wear_ppg_title">Оптичний PPG</string>
+</resources>

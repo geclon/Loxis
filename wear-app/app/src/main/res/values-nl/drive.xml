@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drive_install_confirm">Tik om de APK-installatie te controleren.</string>
+    <string name="drive_uninstall_confirm">Tik om het verwijderen van de app te controleren.</string>
+    <string name="drive_storage">Horloge-opslag</string>
+    <string name="drive_free">%1$s vrij</string>
+    <string name="drive_folder">Nieuwe map</string>
+    <string name="drive_file">Nieuw bestand</string>
+    <string name="drive_open">Openen</string>
+    <string name="drive_copy">Kopiëren</string>
+    <string name="drive_move">Verplaatsen</string>
+    <string name="drive_extract">ZIP uitpakken</string>
+    <string name="drive_here">Deze map gebruiken</string>
+    <string name="drive_rename">Naam wijzigen</string>
+    <string name="drive_trash">Prullenbak</string>
+    <string name="drive_remove">Naar prullenbak</string>
+    <string name="drive_purge">Definitief verwijderen</string>
+    <string name="drive_restore">Herstellen</string>
+    <string name="drive_install">APK installeren</string>
+    <string name="drive_failed">Kan de bewerking niet voltooien.</string>
+    <string name="drive_unsupported">Geen viewer voor dit bestand.</string>
+    <string name="drive_empty">Lege map</string>
+    <string name="drive_busy">Bezig…</string>
+    <string name="drive_up">Niveau omhoog</string>
+    <string name="drive_incompatible">Incompatibele APK</string>
+    <string name="drive_conflict">Naam is al in gebruik.</string>
+</resources>

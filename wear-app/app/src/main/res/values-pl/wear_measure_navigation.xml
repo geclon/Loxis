@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wear_choose_workout">Wybierz trening</string>
+    <string name="wear_workout_preparing">Przygotowanie</string>
+    <string name="wear_workout_paused">Wstrzymano</string>
+    <string name="wear_workout_elapsed">Czas treningu</string>
+    <string name="wear_workout_discard">Odrzuć trening</string>
+    <string name="wear_health_back">Wstecz</string>
+    <string name="wear_health_time_left">Pozostały czas</string>
+    <string name="wear_ppg_frames">Próbki: %1$d</string>
+    <string name="wear_pixel_permissions">Uprawnienia czujników</string>
+</resources>

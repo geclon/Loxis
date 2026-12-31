@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nh_title">Mitteilungsverlauf</string>
+    <string name="nh_notice">Nur der App-Name und die Empfangszeit auf der Uhr werden bis zu 48 Stunden gespeichert. Nachrichtentexte werden nicht gespeichert.</string>
+    <string name="nh_enable">Verlauf einschalten</string>
+    <string name="nh_disable">Verlauf ausschalten</string>
+    <string name="nh_clear">Verlauf löschen</string>
+    <string name="nh_confirm_disable">Keine neuen Einträge mehr speichern und den Verlauf dieses iPhone von der Uhr löschen?</string>
+    <string name="nh_confirm_clear">Den Verlauf dieses iPhone von der Uhr löschen? Neue Mitteilungen werden weiter erfasst.</string>
+    <string name="nh_cancel">Abbrechen</string>
+    <string name="nh_loading">Wird geladen…</string>
+    <string name="nh_peer">Entsperre die Uhr und verbinde das gekoppelte iPhone, um seinen Verlauf einzurichten oder anzusehen.</string>
+    <string name="nh_unavailable">Der Verlauf ist nicht verfügbar. Versuche es nach dem Entsperren der Uhr erneut.</string>
+    <string name="nh_error">Die Änderung konnte nicht gespeichert werden. Versuche es erneut.</string>
+    <string name="nh_empty">Noch keine neuen Mitteilungen erfasst.</string>
+    <string name="nh_received">Empfangen um %1$s</string>
+</resources>

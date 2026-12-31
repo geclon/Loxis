@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="health_nav_health">Zdrowie</string>
+    <string name="health_nav_today">Dzisiaj</string>
+    <string name="health_nav_steps_today">Kroki dzisiaj</string>
+    <string name="health_nav_steps_unavailable">Brak danych o krokach</string>
+    <string name="health_nav_workout">Trening</string>
+    <string name="health_nav_measure">Pomiar</string>
+    <string name="health_nav_sleep">Sen</string>
+    <string name="health_nav_sleep_settings">Ustawienia snu</string>
+    <string name="health_nav_settings">Ustawienia</string>
+    <string name="health_nav_heart">Tętno</string>
+    <string name="health_nav_stress">Stres</string>
+    <string name="health_nav_advanced">Zaawansowane</string>
+    <string name="health_nav_sync">Synchronizacja z iPhonem</string>
+    <string name="health_nav_privacy">Prywatność i dane</string>
+    <string name="health_nav_profile">Profil ciała</string>
+    <string name="health_nav_request">Prośba z iPhone’a</string>
+    <string name="health_nav_review_request">Sprawdź prośbę z iPhone’a</string>
+    <string name="health_nav_no_request">Brak oczekujących próśb</string>
+    <string name="health_nav_delete_profile">Usuń profil</string>
+    <string name="health_nav_profile_erase_detail">Usuń profil ciała z tego zegarka.</string>
+    <string name="health_nav_profile_deleted">Profil został usunięty.</string>
+    <string name="health_nav_profile_delete_failed">Nie udało się usunąć profilu.</string>
+    <string name="health_nav_erase_health">Wyłącz Zdrowie</string>
+    <string name="health_nav_erase_detail">Zatrzymaj zbieranie i usuń dane Zdrowia z tego zegarka.</string>
+    <string name="health_nav_confirm_erase">Zatrzymaj i usuń</string>
+    <string name="health_nav_cancel">Anuluj</string>
+    <string name="health_nav_back">Wstecz</string>
+    <string name="health_nav_on">Wł.</string>
+    <string name="health_nav_off">Wył.</string>
+    <string name="health_nav_allow_steps">Zezwól na liczenie kroków</string>
+    <string name="health_nav_allow_steps_detail">Zezwól na rozpoznawanie aktywności, aby otrzymywać liczbę kroków.</string>
+    <string name="health_nav_enable_activity">Włącz historię aktywności</string>
+    <string name="health_nav_activity_required">Historia aktywności pozwala śledzić dzienną liczbę kroków.</string>
+    <string name="health_nav_sensor_access">Sprawdź dostęp do czujników</string>
+</resources>

@@ -37,6 +37,43 @@ enum HealthDailyTotals {
 
     static func calorieTotal(on day: Date, in records: [HealthRecord], asOf now: Date,
                              calendar: Calendar) -> (value: Double, lastDate: Date, includesBMR: Bool)? {
+        calorieReading(on: day, in: records, asOf: now, calendar: calendar).map {
+            ($0.value, $0.lastDate, $0.basis == .total)
+        }
+    }
+
+    private struct CalorieReading {
+        let value: Double
+        let lastDate: Date
+        let identity: HealthDashboardTileSources.Identity
+        let basis: CalorieBasis
+    }
+
+    // The tile is a daily total, not the most recent BLE batch's interval delta.
+    // Its equally spaced sparkline cannot represent gaps, so stop at the first
+    // missing calendar day, source change, or change of calorie definition.
+    static func calorieTileTrend(in records: [HealthRecord], now: Date = Date(),
+                                 calendar: Calendar = .current) -> [Double] {
+        let today = calendar.startOfDay(for: now)
+        guard let first = calendar.date(byAdding: .day, value: -6, to: today) else { return [] }
+        var byDay = [Date: [HealthRecord]]()
+        for row in records where row.kind == "calories" {
+            guard let day = Self.day(for: row, calendar: calendar), day >= first, day <= today else { continue }
+            byDay[day, default: []].append(row)
+        }
+        var values = [Double](), anchor: CalorieReading?
+        for back in 0..<7 {
+            guard let day = calendar.date(byAdding: .day, value: -back, to: today), let rows = byDay[day],
+                  let reading = calorieReading(on: day, in: rows, asOf: now, calendar: calendar) else { break }
+            if let anchor, reading.identity != anchor.identity || reading.basis != anchor.basis { break }
+            if anchor == nil { anchor = reading }
+            values.append(reading.value)
+        }
+        return Array(values.reversed())
+    }
+
+    private static func calorieReading(on day: Date, in records: [HealthRecord], asOf now: Date,
+                                       calendar: Calendar) -> CalorieReading? {
         let wanted = calendar.startOfDay(for: day)
         let cutoff = now.timeIntervalSince1970 * 1000
         let current = records.filter { r in
@@ -47,15 +84,16 @@ enum HealthDailyTotals {
         // Most callers already pass one selected stream. Raw authorized snapshots can
         // contain several: choose one current source; never sum different providers.
         let groups = Dictionary(grouping: current, by: HealthDashboardTileSources.Identity.init)
-        guard let rows = groups.sorted(by: { a,b in
+        guard let group = groups.sorted(by: { a,b in
             let aw = a.key.family == "wear", bw = b.key.family == "wear"
             if aw != bw { return aw }
             let at = a.value.map(\.endMs).max() ?? 0, bt = b.value.map(\.endMs).max() ?? 0
             return at == bt ? a.key.sortKey < b.key.sortKey : at > bt
-        }).first?.value,
-              let selectedBasis = rows.compactMap({ calorieBasis($0)?.rawValue }).min() else { return nil }
+        }).first,
+              let rawBasis = group.value.compactMap({ calorieBasis($0)?.rawValue }).min(),
+              let basis = CalorieBasis(rawValue: rawBasis) else { return nil }
         var unique = [String: HealthRecord]()
-        for row in rows where calorieBasis(row)?.rawValue == selectedBasis {
+        for row in group.value where calorieBasis(row) == basis {
             if let previous = unique.updateValue(row, forKey: row.id), previous != row {
                 return nil // conflicting readings of the same source/record; do not pick an arbitrary value
             }
@@ -66,7 +104,7 @@ enum HealthDailyTotals {
                 return .init(.totalKcal, r.source, end, count, basis: .dayCounter)
             }
             guard let delta = r.values["kcal"] else { return nil }
-            return .init(selectedBasis == CalorieBasis.active.rawValue ? .activeKcal : .totalKcal,
+            return .init(basis == .active ? .activeKcal : .totalKcal,
                          r.source, Date(timeIntervalSince1970: Double(r.startMs) / 1000), delta, end: end, basis: .delta)
         }
         let cutoffDate = sample.filter { $0.basis == .dayCounter }.map(\.end).max()
@@ -75,7 +113,7 @@ enum HealthDailyTotals {
             return observation.start >= cutoffDate && observation.end > cutoffDate
         }.map(\.end).max()
         guard let total = HealthTrendSeries.additiveTotal(sample), let last = latest else { return nil }
-        return (total, last, selectedBasis == CalorieBasis.total.rawValue)
+        return .init(value: total, lastDate: last, identity: group.key, basis: basis)
     }
 
     /// Daily snapshots already include prior interval deltas. Resume summing only after the last snapshot.

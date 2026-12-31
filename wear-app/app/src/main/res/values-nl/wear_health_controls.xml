@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wear_body_profile_title">Lichaamsprofiel</string>
+    <string name="wear_body_profile_height_fmt">Lengte %1$d cm</string>
+    <string name="wear_body_profile_weight_fmt">Gewicht %1$d kg</string>
+    <string name="wear_body_profile_age_fmt">Leeftijd %1$d</string>
+    <string name="wear_body_profile_sex">Geslacht</string>
+    <string name="wear_body_profile_male_switch">Man · tik om te wisselen</string>
+    <string name="wear_body_profile_female_switch">Vrouw · tik om te wisselen</string>
+    <string name="wear_body_profile_save_failed">Profiel kon niet worden opgeslagen. Controleer de lokale gezondheidsinstellingen.</string>
+    <string name="wear_body_profile_save_start">Opslaan &amp; starten</string>
+    <string name="wear_body_profile_save">Opslaan</string>
+    <string name="wear_body_profile_cancel">Annuleren</string>
+    <string name="wear_pixel_diag_title">Pixel-sensordiagnose</string>
+    <string name="wear_pixel_diag_run">15-secondentest starten</string>
+    <string name="wear_pixel_diag_copy_summary">Samenvatting kopiëren</string>
+    <string name="wear_pixel_diag_no_values">Geen sensorwaarden</string>
+    <string name="wear_pixel_diag_preview_raw">Ruwe metingen bekijken</string>
+    <string name="wear_pixel_diag_confirm_raw">Kopiëren van ruwe metingen bevestigen</string>
+    <string name="wear_pixel_diag_cancel_copy">Kopiëren annuleren</string>
+    <string name="wear_pixel_diag_clear_report">Rapport wissen</string>
+    <string name="wear_ppg_title">Optische PPG</string>
+</resources>

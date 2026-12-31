@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pixel sensor diagnostics -->
+    <string name="wear_pixel_status_none">Aucun diagnostic collecté.</string>
+    <string name="wear_pixel_status_perm_granted">Autorisation accordée. Touchez Lancer quand vous êtes prêt.</string>
+    <string name="wear_pixel_status_perm_denied">Autorisation refusée ou indisponible.</string>
+    <string name="wear_pixel_status_screen_off">Écran éteint. Diagnostic annulé.</string>
+    <string name="wear_pixel_status_left_screen">Diagnostic annulé en quittant l\'écran.</string>
+    <string name="wear_pixel_status_closed">Diagnostic fermé.</string>
+    <string name="wear_pixel_status_enable_health">Activez Santé sur la montre avant de lancer le diagnostic.</string>
+    <string name="wear_pixel_status_collecting">Diagnostic isolé des capteurs en cours. Gardez cet écran ouvert.</string>
+    <string name="wear_pixel_status_consent_required">Le consentement Santé et un écran actif déverrouillé sont requis.</string>
+    <string name="wear_pixel_status_cancelled_access">Diagnostic annulé. L\'accès au premier plan ou le consentement a pris fin.</string>
+    <string name="wear_pixel_status_cancelled_user">Annulé. Aucun diagnostic conservé.</string>
+    <string name="wear_pixel_status_finished">Terminé. Les événements capteurs sont des diagnostics, pas des mesures de santé interprétées.</string>
+    <string name="wear_pixel_status_failed">Échec du diagnostic. Rien n\'a été conservé.</string>
+    <string name="wear_pixel_status_copied">Copié. Ne partagez qu\'avec une personne de confiance.</string>
+    <string name="wear_pixel_status_clipboard_unavailable">Presse-papiers indisponible.</string>
+    <string name="wear_pixel_status_cleared">Rapport effacé.</string>
+    <string name="wear_pixel_clip_label">Diagnostic des capteurs Loxis</string>
+    <string name="wear_pixel_perm_body_sensors_legacy">Anciens capteurs corporels</string>
+    <string name="wear_pixel_perm_read_hr">Lire la fréquence cardiaque</string>
+    <string name="wear_pixel_perm_read_skin_temp">Lire la température cutanée</string>
+    <string name="wear_pixel_perm_activity">Reconnaissance d\'activité</string>
+    <string name="wear_pixel_perm_bg_legacy">Anciens capteurs en arrière-plan</string>
+    <string name="wear_pixel_perm_bg_health">Données de santé en arrière-plan</string>
+    <string name="wear_pixel_perm_checking">Vérification…</string>
+    <string name="wear_pixel_perm_granted">Accordée</string>
+    <string name="wear_pixel_perm_not_granted">Non accordée</string>
+    <string name="wear_pixel_perm_unavailable_os">Indisponible sur cet OS</string>
+    <string name="wear_pixel_perm_not_runtime">Non accordable à l\'exécution</string>
+    <string name="wear_pixel_perm_unknown">Inconnu</string>
+    <string name="wear_pixel_perm_grant_fg_first">Accordez d\'abord l\'accès au premier plan</string>
+    <string name="wear_pixel_desc">Test unique de 15 s au premier plan. Aucune donnée n\'est déduite ni enregistrée dans Santé. Pas de capture en arrière-plan.</string>
+    <string name="wear_pixel_consent_required">Consentement Santé requis.</string>
+    <string name="wear_pixel_android_sdk">Android %1$d / cible %2$d</string>
+    <string name="wear_pixel_raw_warning">Inclut jusqu\'à trois échantillons bruts par capteur et min/max par champ. Votre presse-papiers peut se synchroniser. Partagez uniquement volontairement avec l\'équipe de test.</string>
+    <string name="wear_pixel_raw_preview_fmt">%1$s :\n%2$s\nMin : %3$s\nMax : %4$s</string>
+    <string name="wear_pixel_sensitive_hint">Peut contenir des données de santé sensibles</string>
+    <string name="wear_pixel_sensor_events">%1$s : %2$s (%3$d événements)</string>
+    <string name="wear_pixel_sensor_hr">Fréquence cardiaque</string>
+    <string name="wear_pixel_sensor_hr_extended">Fréquence cardiaque étendue</string>
+    <string name="wear_pixel_sensor_skin_temp">Température cutanée</string>
+    <string name="wear_pixel_sensor_cadence">Cadence de pas</string>
+    <string name="wear_pixel_sensor_off_body">Retirée du poignet</string>
+    <string name="wear_pixel_probe_absent">Absent</string>
+    <string name="wear_pixel_probe_grant_missing">Autorisation manquante</string>
+    <string name="wear_pixel_probe_denied">Refusé par le système</string>
+    <string name="wear_pixel_probe_reg_failed">Échec d\'enregistrement</string>
+    <string name="wear_pixel_probe_no_events">Aucun événement</string>
+    <string name="wear_pixel_probe_events">Événements reçus</string>
+
+    <!-- Optical PPG on-demand capture -->
+    <string name="wear_ppg_status_stopped">Session arrêtée.</string>
+    <string name="wear_ppg_status_cancelled">Session annulée.</string>
+    <string name="wear_ppg_status_unavailable">Le capteur PPG optique n\'est pas disponible sur cette montre.</string>
+    <string name="wear_ppg_status_hold_still">Gardez le poignet immobile pendant %1$d s.</string>
+    <string name="wear_ppg_status_saved">%1$d mesures optiques du pouls enregistrées.</string>
+    <string name="wear_ppg_status_failed">Échec de l\'enregistrement PPG.</string>
+    <string name="wear_ppg_status_error">Une erreur est survenue lors de l\'enregistrement PPG.</string>
+    <string name="wear_ppg_allow_switch">Autoriser le contrôle optique</string>
+    <string name="wear_ppg_allow_detail">Enregistrement manuel uniquement écran ouvert</string>
+    <string name="wear_ppg_hint_enable_health">Activez Santé d\'abord</string>
+    <string name="wear_ppg_hint_samsung_dev">Mode développeur Samsung requis</string>
+    <string name="wear_ppg_hint_checking">Vérification des capteurs…</string>
+    <string name="wear_ppg_hint_unsupported">Non pris en charge sur cette montre</string>
+    <string name="wear_ppg_hint_consent">Activez l\'autorisation ci-dessus</string>
+    <string name="wear_ppg_hint_ready">%1$d s · lumière verte / rouge / IR</string>
+    <string name="wear_ppg_start">Démarrer l\'enregistrement</string>
+    <string name="wear_ppg_disclaimer">Bien-être uniquement. Ne sert pas à diagnostiquer, traiter ni prévenir un problème de santé.</string>
+
+    <!-- Overnight service -->
+    <string name="wear_overnight_pause_12h">Mettre en pause 12 heures</string>
+
+    <!-- Workout service -->
+    <string name="wear_workout_channel_name">Entraînements Loxis</string>
+    <string name="wear_workout_finish">Terminer</string>
+    <string name="wear_workout_status_saving">Enregistrement de l\'entraînement…</string>
+    <string name="wear_workout_status_cancelled">Entraînement annulé</string>
+    <string name="wear_workout_status_starting">Démarrage : %1$s…</string>
+    <string name="wear_workout_status_allow_perms">Autorisez santé &amp; activité dans les Paramètres.</string>
+    <string name="wear_workout_status_enable_health">Activez Santé avant de démarrer un entraînement.</string>
+    <string name="wear_workout_status_settings_changed">Paramètres Santé modifiés ; entraînement non enregistré.</string>
+    <string name="wear_workout_status_paused_off_wrist">En pause : montre retirée</string>
+    <string name="wear_workout_status_saved">Entraînement enregistré</string>
+    <string name="wear_workout_status_health_disabled">Santé désactivée ; non enregistré</string>
+    <string name="wear_workout_status_auth_changed">Autorisations Santé modifiées ; entraînement non enregistré.</string>
+    <string name="wear_workout_status_failed">Impossible de terminer l\'entraînement.</string>
+</resources>

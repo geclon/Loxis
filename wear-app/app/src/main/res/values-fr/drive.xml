@@ -1,0 +1,26 @@
+<resources>
+    <string name="drive_install_confirm">Touchez pour vérifier l’installation de l’APK.</string>
+    <string name="drive_uninstall_confirm">Touchez pour vérifier la désinstallation.</string>
+    <string name="drive_storage">Stockage de la montre</string>
+    <string name="drive_free">%1$s disponibles</string>
+    <string name="drive_folder">Nouveau dossier</string>
+    <string name="drive_file">Nouveau fichier</string>
+    <string name="drive_open">Ouvrir</string>
+    <string name="drive_copy">Copier</string>
+    <string name="drive_move">Déplacer</string>
+    <string name="drive_extract">Extraire le ZIP</string>
+    <string name="drive_here">Utiliser ce dossier</string>
+    <string name="drive_rename">Renommer</string>
+    <string name="drive_trash">Corbeille</string>
+    <string name="drive_remove">Mettre à la corbeille</string>
+    <string name="drive_purge">Supprimer définitivement</string>
+    <string name="drive_restore">Restaurer</string>
+    <string name="drive_install">Installer l’APK</string>
+    <string name="drive_failed">Échec de l’opération.</string>
+    <string name="drive_unsupported">Aucune application pour ce fichier.</string>
+    <string name="drive_empty">Dossier vide</string>
+    <string name="drive_busy">En cours…</string>
+    <string name="drive_up">Dossier parent</string>
+    <string name="drive_incompatible">APK incompatible</string>
+    <string name="drive_conflict">Nom déjà utilisé.</string>
+</resources>

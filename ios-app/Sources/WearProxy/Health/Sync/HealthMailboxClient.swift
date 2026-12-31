@@ -123,6 +123,9 @@ final class HealthMailboxClient {
     private var batchRecords = true
     private var nightStats = true
     private var observationRequested = false
+    private var wakeRequested = false
+    private var rewindRequestsWake = false
+    private var wakeNegotiated = false
     private var observationNegotiated = false
     private var energyContextRequested = false
     private var energyContextNegotiated = false
@@ -215,7 +218,9 @@ final class HealthMailboxClient {
             observationNegotiated = false
             temperatureNegotiated = false
             energyContextNegotiated = false
-            let request = HealthReadCursor.rewind(raw: HealthPhoneSync.shared.rawExportEnabled, writeCapacity: capacity, sleepV2: pullMode.sleep, largeFrames: largeFrames && pullMode.streaming, batchRecords: batchRecords && pullMode.streaming, nightStats: nightStats, sleepObservation: observationRequested, overnightTemperature: temperatureRequested, energyContext: energyContextRequested && HealthPhoneSync.shared.sleepFeaturesEnabled)
+            wakeNegotiated = false
+            let request = HealthReadCursor.rewind(raw: HealthPhoneSync.shared.rawExportEnabled, writeCapacity: capacity, sleepV2: pullMode.sleep, largeFrames: largeFrames && pullMode.streaming, batchRecords: batchRecords && pullMode.streaming, nightStats: nightStats, sleepObservation: observationRequested, overnightTemperature: temperatureRequested, energyContext: energyContextRequested && HealthPhoneSync.shared.sleepFeaturesEnabled, wakeEvidence: wakeRequested)
+            rewindRequestsWake = request.count == 5
             rewindFlags = request[1]
             phase = .rewinding
             arm(.write)
@@ -291,6 +296,7 @@ final class HealthMailboxClient {
         pullMode = HealthPhoneSync.shared.sleepFeaturesEnabled ? .sleepStreaming : .legacyStreaming
         nightStats = true
         observationRequested = pullMode.sleep && pullMode.streaming
+        wakeRequested = observationRequested
         temperatureRequested = observationRequested
         energyContextRequested = observationRequested
         observationNegotiated = false
@@ -367,6 +373,9 @@ final class HealthMailboxClient {
         temperatureRequested = false
         temperatureNegotiated = false
         rewindFlags = 0
+        wakeRequested = false
+        rewindRequestsWake = false
+        wakeNegotiated = false
         lastBurstWakeAt = 0
         skipped = false
         let done = confirmation?.1
@@ -475,6 +484,14 @@ final class HealthMailboxClient {
             perform(.rewind, p, c)
             return
         }
+        // Older watches do not recognize the five-byte rewind. Remove only its extension;
+        // never retry a security error or drop an already supported feature.
+        if phase == .rewinding, rewindRequestsWake, let error = e as NSError?, error.domain == CBATTErrorDomain,
+           HealthObservationFraming.retryWithoutObservation(attCode: error.code) {
+            wakeRequested = false
+            perform(.rewind, p, c)
+            return
+        }
         // Drop the newest rejected flag first on the same protected rewind.
         if phase == .rewinding, let error = e as NSError?, error.domain == CBATTErrorDomain,
            let flag = HealthObservationFraming.downgradeFlag(in: rewindFlags, attCode: error.code) {
@@ -524,6 +541,7 @@ final class HealthMailboxClient {
             energyContextNegotiated = rewindFlags & 0x92 == 0x92 && HealthPhoneSync.shared.sleepFeaturesEnabled
             temperatureNegotiated = rewindFlags & HealthReadCursor.overnightTemperatureFlag != 0
             observationNegotiated = rewindFlags & 0x20 != 0
+            wakeNegotiated = rewindRequestsWake && observationNegotiated && HealthPhoneSync.shared.sleepFeaturesEnabled
         }
         perform(.read,p,c)
     }
@@ -549,7 +567,7 @@ final class HealthMailboxClient {
         guard let queue = manager?.bleQueue, let authorization else { clear(); return }
         let envelope = cursor.buffer
         let wasBatch = batchRecords && pullMode.streaming
-        HealthPhoneSync.shared.receiveBatch(envelope,from:p.identifier,expectedAuthorization:authorization,negotiatedSleep:pullMode.sleep,negotiatedObservation:observationNegotiated,negotiatedTemperature:temperatureNegotiated,negotiatedEnergyContext:energyContextNegotiated) { [weak self,weak p,weak c] result in
+        HealthPhoneSync.shared.receiveBatch(envelope,from:p.identifier,expectedAuthorization:authorization,negotiatedSleep:pullMode.sleep,negotiatedObservation:observationNegotiated,negotiatedTemperature:temperatureNegotiated,negotiatedEnergyContext:energyContextNegotiated,negotiatedWakeEvidence:wakeNegotiated) { [weak self,weak p,weak c] result in
             queue.async(execute: DispatchWorkItem { [weak self,weak p,weak c] in
                 guard let self, let p, let c, self.saveID == t, self.watch === p, self.ch === c else { return }
                 self.saveID = nil

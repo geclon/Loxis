@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nh_title">Meldingsgeschiedenis</string>
+    <string name="nh_notice">Alleen de appnaam en het tijdstip waarop je horloge elke melding ontving worden hier maximaal 48 uur bewaard. Berichttekst wordt nooit opgeslagen.</string>
+    <string name="nh_enable">Geschiedenis aanzetten</string>
+    <string name="nh_disable">Geschiedenis uitzetten</string>
+    <string name="nh_clear">Geschiedenis wissen</string>
+    <string name="nh_confirm_disable">Stoppen met het opslaan van nieuwe items en de geschiedenis van deze iPhone van je horloge wissen?</string>
+    <string name="nh_confirm_clear">De geschiedenis van deze iPhone van je horloge wissen? Nieuwe meldingen worden nog wel vastgelegd.</string>
+    <string name="nh_cancel">Annuleren</string>
+    <string name="nh_loading">Laden…</string>
+    <string name="nh_peer">Ontgrendel je horloge en verbind je gekoppelde iPhone om de geschiedenis in te stellen of te bekijken.</string>
+    <string name="nh_unavailable">Geschiedenis is nu niet beschikbaar. Probeer het opnieuw nadat je het horloge hebt ontgrendeld.</string>
+    <string name="nh_error">Kan de wijziging niet opslaan. Probeer het opnieuw.</string>
+    <string name="nh_empty">Nog geen nieuwe meldingen vastgelegd.</string>
+    <string name="nh_received">Ontvangen om %1$s</string>
+</resources>

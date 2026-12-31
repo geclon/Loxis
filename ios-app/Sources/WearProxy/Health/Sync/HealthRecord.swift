@@ -138,6 +138,15 @@ public struct HealthRecord: Codable, Equatable, Identifiable, Sendable {
             else { throw HealthWire.Error.invalid }
         }
         if isEnergyContext { try validateEnergyContext(); return }
+        if isObservedRecordingEnd {
+            guard source == "wear", quality == "measured", payloadBase64 == nil,
+                  timeZoneIdentifier == nil, startMs > 0, startMs % 30_000 == 0,
+                  endMs <= 9_007_199_254_740_991, endMs > startMs, endMs - startMs <= 43_229_999,
+                  Set(values.keys) == ["version", "wakeSource"], values["version"] == 1,
+                  let method = values["wakeSource"].flatMap(Int.init(exactly:)),
+                  HealthObservedRecordingEnd.Source(rawValue: method) != nil else { throw HealthWire.Error.invalid }
+            return
+        }
         if isSleepObservation {
             guard sleepObservationEvidence != nil else { throw HealthWire.Error.invalid }
             return
@@ -180,10 +189,11 @@ public struct HealthRecord: Codable, Equatable, Identifiable, Sendable {
         timeZoneIdentifier == nil && importSourceID == nil && googleAccountNamespace == nil &&
         googleLegacyRecordID == nil && googleWorkoutCanonicalID == nil && googleWorkoutLinkID == nil
     }
-    var isSleepFeature: Bool { kind == "sleepEpoch" || kind == "sleepSession" || isSleepObservation || isNightTemperature || isEnergyContext }
+    var isSleepFeature: Bool { kind == "sleepEpoch" || kind == "sleepSession" || isSleepObservation || isObservedRecordingEnd || isNightTemperature || isEnergyContext }
     var isEnergyContext: Bool { kind == "sleepContextV1" || kind == "activityDayV1" }
-    var isProtectedSleepMetadata: Bool { isSleepObservation || isNightTemperature || isEnergyContext }
+    var isProtectedSleepMetadata: Bool { isSleepObservation || isObservedRecordingEnd || isNightTemperature || isEnergyContext }
     var isNightTemperature: Bool { kind == "overnightTemperature" }
+    var isObservedRecordingEnd: Bool { kind == "sleepEndObservedV1" }
     var isSleepObservation: Bool { kind == "sleepObservationV1" }
     var isWatchCapabilities: Bool { kind == "watchCapabilitiesV1" }
     var isWorkoutSession: Bool { kind == "workoutSessionV1" }
@@ -505,7 +515,7 @@ struct HealthReadCursor {
     static let energyContextFlag: UInt8 = 0x80
     static let overnightTemperatureFlag: UInt8 = 0x40
 
-    static func rewind(raw: Bool, writeCapacity: Int?, sleepV2: Bool = false, largeFrames: Bool = false, batchRecords: Bool = false, nightStats: Bool = false, sleepObservation: Bool = false, overnightTemperature: Bool = false, energyContext: Bool = false) -> Data {
+    static func rewind(raw: Bool, writeCapacity: Int?, sleepV2: Bool = false, largeFrames: Bool = false, batchRecords: Bool = false, nightStats: Bool = false, sleepObservation: Bool = false, overnightTemperature: Bool = false, energyContext: Bool = false, wakeEvidence: Bool = false) -> Data {
         let large = largeFrames && writeCapacity != nil
         let batch = batchRecords && writeCapacity != nil
         var request = Data([3, (raw ? 1 : 0) | (sleepV2 ? 2 : 0) | (large ? 4 : 0) | (batch ? 8 : 0)])
@@ -519,6 +529,7 @@ struct HealthReadCursor {
             let mtu = min(514,max(20,writeCapacity)) + 3
             request.append(UInt8(truncatingIfNeeded: mtu))
             request.append(UInt8(mtu >> 8))
+            if wakeEvidence && sleepV2 && nightStats && sleepObservation { request.append(1) }
         }
         return request
     }
@@ -538,7 +549,7 @@ public enum HealthWire {
     enum Error: Swift.Error { case invalid, disabled, full }
     static let maxBytes=40960
     static let measures:Set<String>=["heartRate","spo2","skinTemp","hrv","stress","bia","mfbia","ecg","breathing","sweatLoss"]
-    static let kinds=measures.union(["steps","distance","floors","calories","overnightWindow","ppg","sleepState","sleepEpoch","sleepSession","sleepObservationV1","overnightTemperature","sleepContextV1","activityDayV1","workoutSessionV1","watchCapabilitiesV1","daylight"])
+    static let kinds=measures.union(["steps","distance","floors","calories","overnightWindow","ppg","sleepState","sleepEpoch","sleepSession","sleepObservationV1","sleepEndObservedV1","overnightTemperature","sleepContextV1","activityDayV1","workoutSessionV1","watchCapabilitiesV1","daylight"])
     static func alpha(_ x:UInt8)->Bool { (65...90).contains(x) || (97...122).contains(x) }
     static func uuid(_ s:String)->Bool { s.utf8.count == 36 && UUID(uuidString:s)?.uuidString.lowercased()==s }
     static func encode<T:Encodable>(_ value:T) throws -> Data {

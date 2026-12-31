@@ -239,6 +239,22 @@ struct EnergyDashboardDay: Identifiable, Equatable, Sendable {
     var visibleEstimate: EnergyOvernightEstimate? {
         displayedScore == nil ? (overnightEstimate ?? recordedIntervalEstimate) : nil
     }
+    // nil selects the series of full Energy Scores. A selected preliminary result
+    // chooses its own series even if a different day has a full Energy Score.
+    static func trendEstimate(selected: Self?, days: [Self]) -> EnergyOvernightEstimate? {
+        if let sample = selected?.visibleEstimate { return sample }
+        if days.contains(where: { $0.displayedScore != nil }) { return nil }
+        let samples = days.compactMap { $0.visibleEstimate }
+        return samples.last(where: { $0.includesHR || $0.includesHRV }) ?? samples.last
+    }
+
+    func trendValue(for series: EnergyOvernightEstimate?) -> Int? {
+        guard let series else { return displayedScore }
+        guard let sample = visibleEstimate, sample.chartMethod == series.chartMethod,
+              sample.includesHR == series.includesHR, sample.includesHRV == series.includesHRV else { return nil }
+        return sample.value
+    }
+
     var hasPartialEvidence: Bool {
         recordedSignals != nil || factors.contains { $0.score != nil } || sleepNights > 0 || activityDays > 0
     }

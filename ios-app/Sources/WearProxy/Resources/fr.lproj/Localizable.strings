@@ -1802,3 +1802,7 @@
 "health.energy.interval.coverage" = "Sommeil enregistré : %1$lld min · Couverture de l’intervalle : %2$lld%%";
 "health.energy.interval.duration_note" = "Seule la durée du sommeil enregistré est évaluée. Le sommeil et l’activité manquants ne sont pas estimés. Ce n’est pas un score d’énergie complet.";
 "health.energy.interval.prior" = "Nuits précédentes utilisées pour comparer la fréquence cardiaque : %lld";
+"health.sleep.ui.summary_explanation" = "Score de sommeil complet : tient compte de la durée, des phases, des éveils et du temps d’endormissement.\nDurée : temps de sommeil estimé.\nEfficacité : part estimée du temps au lit passée à dormir.";
+"health.sleep.ui.partial_score_short" = "Score de sommeil partiel";
+"health.sleep.ui.wake_manually_marked" = "Réveil indiqué manuellement";
+"health.sleep.ui.wake_signal_observed" = "Signe de réveil observé";

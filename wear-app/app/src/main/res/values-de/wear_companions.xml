@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wear_contacts_no_results">Keine passenden Kontakte</string>
+    <string name="wear_contacts_no_calls">Keine letzten Anrufe</string>
+    <string name="wear_notification_history_settings">Verlaufseinstellungen</string>
+</resources>

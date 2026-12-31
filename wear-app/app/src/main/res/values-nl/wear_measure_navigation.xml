@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wear_choose_workout">Kies training</string>
+    <string name="wear_workout_preparing">Voorbereiden</string>
+    <string name="wear_workout_paused">Gepauzeerd</string>
+    <string name="wear_workout_elapsed">Verstreken tijd</string>
+    <string name="wear_workout_discard">Training weggooien</string>
+    <string name="wear_health_back">Terug</string>
+    <string name="wear_health_time_left">Resterende tijd</string>
+    <string name="wear_ppg_frames">Metingen: %1$d</string>
+    <string name="wear_pixel_permissions">Sensortoestemmingen</string>
+</resources>

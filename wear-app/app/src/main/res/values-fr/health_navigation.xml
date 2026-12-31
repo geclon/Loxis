@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="health_nav_health">Santé</string>
+    <string name="health_nav_today">Aujourd’hui</string>
+    <string name="health_nav_steps_today">Pas aujourd’hui</string>
+    <string name="health_nav_steps_unavailable">Aucune donnée de pas</string>
+    <string name="health_nav_workout">Entraînement</string>
+    <string name="health_nav_measure">Mesurer</string>
+    <string name="health_nav_sleep">Sommeil</string>
+    <string name="health_nav_sleep_settings">Réglages du sommeil</string>
+    <string name="health_nav_settings">Réglages</string>
+    <string name="health_nav_heart">Fréquence cardiaque</string>
+    <string name="health_nav_stress">Stress</string>
+    <string name="health_nav_advanced">Avancé</string>
+    <string name="health_nav_sync">Synchro iPhone</string>
+    <string name="health_nav_privacy">Confidentialité et données</string>
+    <string name="health_nav_profile">Profil physique</string>
+    <string name="health_nav_request">Demande de l’iPhone</string>
+    <string name="health_nav_review_request">Examiner la demande de l’iPhone</string>
+    <string name="health_nav_no_request">Aucune demande en attente</string>
+    <string name="health_nav_delete_profile">Supprimer le profil</string>
+    <string name="health_nav_profile_erase_detail">Supprimer le profil physique de cette montre.</string>
+    <string name="health_nav_profile_deleted">Profil supprimé.</string>
+    <string name="health_nav_profile_delete_failed">Impossible de supprimer le profil.</string>
+    <string name="health_nav_erase_health">Désactiver Santé</string>
+    <string name="health_nav_erase_detail">Arrêter la collecte et effacer les données de Santé sur cette montre.</string>
+    <string name="health_nav_confirm_erase">Arrêter et effacer</string>
+    <string name="health_nav_cancel">Annuler</string>
+    <string name="health_nav_back">Retour</string>
+    <string name="health_nav_on">Activé</string>
+    <string name="health_nav_off">Désactivé</string>
+    <string name="health_nav_allow_steps">Autoriser le comptage des pas</string>
+    <string name="health_nav_allow_steps_detail">Autorisez la détection d’activité pour recevoir le nombre de pas.</string>
+    <string name="health_nav_enable_activity">Activer l’historique d’activité</string>
+    <string name="health_nav_activity_required">L’historique d’activité est nécessaire au suivi quotidien des pas.</string>
+    <string name="health_nav_sensor_access">Vérifier l’accès aux capteurs</string>
+</resources>

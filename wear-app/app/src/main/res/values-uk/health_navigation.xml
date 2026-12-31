@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="health_nav_health">Здоров’я</string>
+    <string name="health_nav_today">Сьогодні</string>
+    <string name="health_nav_steps_today">Кроки сьогодні</string>
+    <string name="health_nav_steps_unavailable">Даних про кроки ще немає</string>
+    <string name="health_nav_workout">Тренування</string>
+    <string name="health_nav_measure">Виміряти</string>
+    <string name="health_nav_sleep">Сон</string>
+    <string name="health_nav_sleep_settings">Налаштування сну</string>
+    <string name="health_nav_settings">Налаштування</string>
+    <string name="health_nav_heart">Пульс</string>
+    <string name="health_nav_stress">Стрес</string>
+    <string name="health_nav_advanced">Додатково</string>
+    <string name="health_nav_sync">Синхронізація з iPhone</string>
+    <string name="health_nav_privacy">Конфіденційність і дані</string>
+    <string name="health_nav_profile">Профіль тіла</string>
+    <string name="health_nav_request">Запит з iPhone</string>
+    <string name="health_nav_review_request">Переглянути запит з iPhone</string>
+    <string name="health_nav_no_request">Немає активних запитів</string>
+    <string name="health_nav_delete_profile">Видалити профіль</string>
+    <string name="health_nav_profile_erase_detail">Видалити профіль тіла з цього годинника.</string>
+    <string name="health_nav_profile_deleted">Профіль видалено.</string>
+    <string name="health_nav_profile_delete_failed">Не вдалося видалити профіль.</string>
+    <string name="health_nav_erase_health">Вимкнути Здоров’я</string>
+    <string name="health_nav_erase_detail">Припинити збір і видалити дані Здоров’я з цього годинника.</string>
+    <string name="health_nav_confirm_erase">Зупинити й видалити</string>
+    <string name="health_nav_cancel">Скасувати</string>
+    <string name="health_nav_back">Назад</string>
+    <string name="health_nav_on">Увімкнено</string>
+    <string name="health_nav_off">Вимкнено</string>
+    <string name="health_nav_allow_steps">Дозволити підрахунок кроків</string>
+    <string name="health_nav_allow_steps_detail">Дозвольте розпізнавання активності, щоб отримувати кількість кроків.</string>
+    <string name="health_nav_enable_activity">Увімкнути історію активності</string>
+    <string name="health_nav_activity_required">Історія активності потрібна для обліку кроків за день.</string>
+    <string name="health_nav_sensor_access">Перевірити доступ до датчиків</string>
+</resources>

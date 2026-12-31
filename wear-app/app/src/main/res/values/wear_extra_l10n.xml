@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pixel sensor diagnostics -->
+    <string name="wear_pixel_status_none">No diagnostic collected.</string>
+    <string name="wear_pixel_status_perm_granted">Permission granted. Tap Run when ready.</string>
+    <string name="wear_pixel_status_perm_denied">Permission denied or unavailable.</string>
+    <string name="wear_pixel_status_screen_off">Screen off. Diagnostic cancelled.</string>
+    <string name="wear_pixel_status_left_screen">Diagnostic cancelled when leaving the screen.</string>
+    <string name="wear_pixel_status_closed">Diagnostic closed.</string>
+    <string name="wear_pixel_status_enable_health">Enable Health on the watch before running diagnostics.</string>
+    <string name="wear_pixel_status_collecting">Collecting an isolated sensor diagnostic. Keep this screen open.</string>
+    <string name="wear_pixel_status_consent_required">Health consent or an unlocked foreground screen is required.</string>
+    <string name="wear_pixel_status_cancelled_access">Diagnostic cancelled. Foreground access or consent ended.</string>
+    <string name="wear_pixel_status_cancelled_user">Cancelled. No diagnostic retained.</string>
+    <string name="wear_pixel_status_finished">Finished. Sensor events are diagnostics, not interpreted health measurements.</string>
+    <string name="wear_pixel_status_failed">Diagnostic failed. Nothing retained.</string>
+    <string name="wear_pixel_status_copied">Copied. Share only with someone you trust.</string>
+    <string name="wear_pixel_status_clipboard_unavailable">Clipboard unavailable.</string>
+    <string name="wear_pixel_status_cleared">Report cleared.</string>
+    <string name="wear_pixel_clip_label">Loxis sensor diagnostic</string>
+    <string name="wear_pixel_perm_body_sensors_legacy">Legacy body sensors</string>
+    <string name="wear_pixel_perm_read_hr">Read heart rate</string>
+    <string name="wear_pixel_perm_read_skin_temp">Read skin temperature</string>
+    <string name="wear_pixel_perm_activity">Activity recognition</string>
+    <string name="wear_pixel_perm_bg_legacy">Legacy background sensors</string>
+    <string name="wear_pixel_perm_bg_health">Health data in background</string>
+    <string name="wear_pixel_perm_checking">Checking</string>
+    <string name="wear_pixel_perm_granted">Granted</string>
+    <string name="wear_pixel_perm_not_granted">Not granted</string>
+    <string name="wear_pixel_perm_unavailable_os">Unavailable on this OS</string>
+    <string name="wear_pixel_perm_not_runtime">Not runtime-grantable</string>
+    <string name="wear_pixel_perm_unknown">Unknown</string>
+    <string name="wear_pixel_perm_grant_fg_first">Grant foreground access first</string>
+    <string name="wear_pixel_desc">A one-time 15-second foreground test. No sensor metrics are inferred or saved to Health. No background capture.</string>
+    <string name="wear_pixel_consent_required">Health consent required.</string>
+    <string name="wear_pixel_android_sdk">Android %1$d / target %2$d</string>
+    <string name="wear_pixel_raw_warning">Includes up to three raw samples per sensor and per-field min/max. Your clipboard may sync. Only share voluntarily with the tester support team.</string>
+    <string name="wear_pixel_raw_preview_fmt">%1$s:\n%2$s\nMin: %3$s\nMax: %4$s</string>
+    <string name="wear_pixel_sensitive_hint">May contain sensitive health data</string>
+    <string name="wear_pixel_sensor_events">%1$s: %2$s (%3$d events)</string>
+    <string name="wear_pixel_sensor_hr">Heart rate</string>
+    <string name="wear_pixel_sensor_hr_extended">Extended heart rate</string>
+    <string name="wear_pixel_sensor_skin_temp">Skin temperature</string>
+    <string name="wear_pixel_sensor_cadence">Step cadence</string>
+    <string name="wear_pixel_sensor_off_body">Off-body</string>
+    <string name="wear_pixel_probe_absent">Not present</string>
+    <string name="wear_pixel_probe_grant_missing">Permission missing</string>
+    <string name="wear_pixel_probe_denied">Denied by system</string>
+    <string name="wear_pixel_probe_reg_failed">Registration failed</string>
+    <string name="wear_pixel_probe_no_events">No events</string>
+    <string name="wear_pixel_probe_events">Events received</string>
+
+    <!-- Optical PPG on-demand capture -->
+    <string name="wear_ppg_status_stopped">Session stopped.</string>
+    <string name="wear_ppg_status_cancelled">Session cancelled.</string>
+    <string name="wear_ppg_status_unavailable">Optical PPG sensor isn\'t available on this watch.</string>
+    <string name="wear_ppg_status_hold_still">Hold your wrist still for %1$d s.</string>
+    <string name="wear_ppg_status_saved">Saved %1$d optical pulse samples.</string>
+    <string name="wear_ppg_status_failed">PPG recording failed.</string>
+    <string name="wear_ppg_status_error">Something went wrong while recording PPG.</string>
+    <string name="wear_ppg_allow_switch">Allow optical pulse check</string>
+    <string name="wear_ppg_allow_detail">Manual recording while this screen is open</string>
+    <string name="wear_ppg_hint_enable_health">Enable Health first</string>
+    <string name="wear_ppg_hint_samsung_dev">Samsung Developer Mode required</string>
+    <string name="wear_ppg_hint_checking">Checking watch sensors…</string>
+    <string name="wear_ppg_hint_unsupported">Not supported on this watch</string>
+    <string name="wear_ppg_hint_consent">Turn on permission above</string>
+    <string name="wear_ppg_hint_ready">%1$d s · Green / Red / IR light</string>
+    <string name="wear_ppg_start">Start recording</string>
+    <string name="wear_ppg_disclaimer">For wellness only. Not for diagnosing, treating, or preventing any health condition.</string>
+
+    <!-- Overnight service -->
+    <string name="wear_overnight_pause_12h">Pause for 12 hours</string>
+
+    <!-- Workout service -->
+    <string name="wear_workout_channel_name">Loxis Workouts</string>
+    <string name="wear_workout_finish">Finish</string>
+    <string name="wear_workout_status_saving">Saving workout…</string>
+    <string name="wear_workout_status_cancelled">Workout cancelled</string>
+    <string name="wear_workout_status_starting">Starting: %1$s…</string>
+    <string name="wear_workout_status_allow_perms">Allow health &amp; activity permissions in Settings.</string>
+    <string name="wear_workout_status_enable_health">Enable Health before starting a workout.</string>
+    <string name="wear_workout_status_settings_changed">Health settings changed; workout not saved.</string>
+    <string name="wear_workout_status_paused_off_wrist">Paused: watch off wrist</string>
+    <string name="wear_workout_status_saved">Workout saved</string>
+    <string name="wear_workout_status_health_disabled">Health disabled; not saved</string>
+    <string name="wear_workout_status_auth_changed">Health permissions changed; workout not saved.</string>
+    <string name="wear_workout_status_failed">Workout could not complete.</string>
+</resources>

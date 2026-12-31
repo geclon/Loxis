@@ -1802,3 +1802,7 @@
 "health.energy.interval.coverage" = "Sueño registrado: %1$lld min · Cobertura del intervalo: %2$lld%%";
 "health.energy.interval.duration_note" = "Solo se puntúa la duración del sueño registrado. No se estiman el sueño ni la actividad que faltan. No es una puntuación de energía completa.";
 "health.energy.interval.prior" = "Noches anteriores para comparar la frecuencia cardiaca: %lld";
+"health.sleep.ui.summary_explanation" = "Puntuación completa del sueño: combina duración, fases, tiempo despierto y tiempo para dormir.\nDuración: tiempo estimado de sueño.\nEficiencia: proporción estimada de sueño respecto al tiempo en la cama.";
+"health.sleep.ui.partial_score_short" = "Puntuación parcial del sueño";
+"health.sleep.ui.wake_manually_marked" = "Despertar marcado manualmente";
+"health.sleep.ui.wake_signal_observed" = "Señal de despertar detectada";

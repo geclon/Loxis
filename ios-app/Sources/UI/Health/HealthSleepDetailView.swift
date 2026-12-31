@@ -110,22 +110,8 @@ private struct SleepNightContent: View {
 
     private var currentNight: HealthNightSummary { nights[currentIndex] }
     private var isLatestNight: Bool { currentIndex == nights.count - 1 }
-    private var referenceScoreOverview: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            LabeledContent(LoxisL10n.tr("health.score.sleep_title"),
-                           value: currentNight.sleepScore.map { "\($0)/100" } ?? LoxisL10n.tr("health.score.unavailable"))
-                .font(.subheadline.weight(.semibold))
-            if let reason = currentNight.scoreAssessment.reason {
-                Text(LoxisL10n.tr("health.score.sleep_reason." + reason.rawValue))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if currentNight.displayedPartialSleepScore != nil || currentNight.estimatedPrefixReason != nil {
-                Divider()
-                ObservedPrefixScoreRows(night: currentNight)
-            }
-        }
-        .padding(WorkspaceStyle.inset)
-        .workspaceCard()
+    private var selectedDayNaps: [HealthNapSummary] {
+        dashboard.naps.filter { Calendar.current.isDate($0.start, inSameDayAs: currentNight.end) }
     }
 
     private var dateLabel: String {
@@ -141,19 +127,15 @@ private struct SleepNightContent: View {
                 dateSwitcher
                     .frame(maxWidth: .infinity)
                 heroCard
-                referenceScoreOverview
-                factorsSection
+                if !selectedDayNaps.isEmpty {
+                    SleepNapsSection(naps: selectedDayNaps)
+                }
                 stagesSection
-                NightOxygenCard(result: currentNight.overnightOdi)
-                if !dashboard.naps.isEmpty {
-                    SleepNapsSection(naps: dashboard.naps)
-                }
-                if currentNight.hasV2Capture {
-                    SleepDiagnosticsCard(diagnostics: currentNight.v2Diagnostics)
-                }
-                if let report = currentNight.nightReport {
-                    NightReportCard(report: report)
-                }
+                Text(LoxisL10n.tr("health.sleep.ui.summary_explanation"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(LoxisL10n.tr("health.feature.sleep_wellness"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -314,35 +296,57 @@ private struct SleepNightContent: View {
                 .opacity(0.6)
 
             VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(SleepFormat.duration(m.inBedMinutes))
-                                .font(.subheadline.weight(.semibold))
-                                .monospacedDigit()
-                            Text("·").foregroundStyle(.tertiary)
-                            Text(LoxisL10n.tr("health.sleep.ui.time_in_bed"))
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        Text("\(SleepFormat.time(m.startDate)) – \(SleepFormat.time(m.endDate))")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 8)
+                LabeledContent(LoxisL10n.tr("health.sleep.ui.time_asleep"),
+                               value: m.asleepMinutes > 0 ? SleepFormat.duration(m.asleepMinutes) : "–")
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                LabeledContent(LoxisL10n.tr("health.sleep.ui.time_in_bed"),
+                               value: SleepFormat.duration(m.inBedMinutes))
+                    .font(.subheadline)
+                    .monospacedDigit()
+                Text("\(SleepFormat.time(m.startDate)) – \(SleepFormat.time(m.endDate))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                if m.headlineUnit != "%" {
+                    LabeledContent(LoxisL10n.tr("health.sleep.ui.efficiency"),
+                                   value: currentNight.sleepEfficiencyPercent.map { $0.formatted(.number.precision(.fractionLength(0))) + "%" } ?? "–")
+                        .font(.subheadline)
+                        .monospacedDigit()
                 }
-
-                HStack(alignment: .center) {
-                    HStack(spacing: 6) {
-                        Text(m.asleepMinutes > 0 ? SleepFormat.duration(m.asleepMinutes) : "—")
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
-                        Text("·").foregroundStyle(.tertiary)
-                        Text(LoxisL10n.tr("health.sleep.ui.time_asleep"))
-                            .font(.subheadline)
+                if currentNight.sleepScore == nil, let observedEnd = currentNight.observedRecordingEnd {
+                    LabeledContent(LoxisL10n.tr(observedEnd.source == .manual
+                                               ? "health.sleep.ui.wake_manually_marked"
+                                               : "health.sleep.ui.wake_signal_observed"),
+                                   value: Calendar.current.isDate(observedEnd.date, inSameDayAs: currentNight.end)
+                                       ? SleepFormat.time(observedEnd.date)
+                                       : SleepFormat.date(observedEnd.date, style: .init(date: .abbreviated, time: .shortened)))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if currentNight.sleepScore == nil && currentNight.displayedPartialSleepScore == nil {
+                    LabeledContent(LoxisL10n.tr("health.score.sleep_title"),
+                                   value: LoxisL10n.tr("health.score.unavailable"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let reason = currentNight.scoreAssessment.reason {
+                        Text(LoxisL10n.tr("health.score.sleep_reason." + reason.rawValue))
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
-                    Spacer(minLength: 8)
+                }
+                if currentNight.sleepScore == nil, let estimate = currentNight.estimatedPrefixScore {
+                    LabeledContent(LoxisL10n.tr("health.score.prefix.coverage"),
+                                   value: estimate.coverage.formatted(.percent.precision(.fractionLength(0))))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if currentNight.sleepScore == nil, let estimate = currentNight.recordedStageEstimate {
+                    LabeledContent(LoxisL10n.tr("health.sleep.ui.stage_coverage"),
+                                   value: estimate.coverage.formatted(.percent.precision(.fractionLength(0))))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Spacer(minLength: 0)
                     detailsButton
                 }
             }
@@ -402,65 +406,6 @@ private struct SleepNightContent: View {
             .buttonBorderShape(.capsule)
             .controlSize(.small)
             .tint(.indigo)
-    }
-
-    // MARK: - Sleep Factors Grid
-
-    private var factorsSection: some View {
-        let shape = RoundedRectangle(cornerRadius: WorkspaceStyle.radius, style: .continuous)
-        let columns = [
-            GridItem(.flexible(), spacing: 12),
-            GridItem(.flexible(), spacing: 12)
-        ]
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text(LoxisL10n.tr("health.sleep.ui.factors"))
-                    .font(.headline)
-                Spacer()
-                Button {
-                    showDetails = true
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(LoxisL10n.tr("health.sleep.ui.open_details"))
-            }
-
-            LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(metrics.factors) { factor in
-                    factorCard(factor)
-                }
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
-        .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75))
-    }
-
-    private func factorCard(_ factor: SleepFactorItem) -> some View {
-        let cardShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(factor.title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Text(factor.value)
-                .font(.title3.weight(.bold).monospacedDigit())
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            statusPill(factor.status.text, tint: factor.status.tint)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .tertiarySystemGroupedBackground).opacity(0.75), in: cardShape)
-        .overlay(cardShape.strokeBorder(Color.primary.opacity(0.05), lineWidth: 0.75))
-        .accessibilityElement(children: .combine)
     }
 
     private func statusPill(_ text: String, tint: Color) -> some View {
@@ -895,6 +840,18 @@ private struct SleepOvernightDetailsSheet: View {
                     }
                 }
 
+                Section(LoxisL10n.tr("health.sleep.ui.factors")) {
+                    ForEach(metrics.factors) { factor in
+                        VStack(alignment: .leading, spacing: 4) {
+                            LabeledContent(factor.title, value: factor.value)
+                            Text(factor.status.text)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(factor.status.tint)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+
                 Section(LoxisL10n.tr("health.sleep.ui.overnight_vitals")) {
                     metricRow(LoxisL10n.tr("health.sleep.ui.mean_oxygen"), night.meanSpO2, "%")
                     metricRow(LoxisL10n.tr("health.sleep.ui.minimum_oxygen"), night.minSpO2, "%")
@@ -915,6 +872,29 @@ private struct SleepOvernightDetailsSheet: View {
                     LabeledContent(LoxisL10n.tr("health.sleep.ui.classified_asleep"), value: metrics.asleepMinutes > 0 ? SleepFormat.duration(metrics.asleepMinutes) : "—")
                     metricRow(LoxisL10n.tr("health.sleep.ui.efficiency"), night.sleepEfficiencyPercent, "%")
                     LabeledContent(LoxisL10n.tr("health.sleep.ui.stage_model"), value: metrics.modelLabel)
+                }
+
+                if !dashboard.naps.isEmpty {
+                    Section {
+                        DisclosureGroup(LoxisL10n.tr("health.sleep.naps")) {
+                            SleepNapsSection(naps: dashboard.naps)
+                        }
+                    }
+                }
+                Section {
+                    DisclosureGroup(LoxisL10n.tr("health.odi.title")) {
+                        NightOxygenCard(result: night.overnightOdi)
+                    }
+                    if night.hasV2Capture {
+                        DisclosureGroup(LoxisL10n.tr("health.sleep.diagnostic.title")) {
+                            SleepDiagnosticsCard(diagnostics: night.v2Diagnostics)
+                        }
+                    }
+                    if let report = night.nightReport {
+                        DisclosureGroup(LoxisL10n.tr("health.feature.sleep_timing")) {
+                            NightReportCard(report: report)
+                        }
+                    }
                 }
 
                 Section {
@@ -996,7 +976,7 @@ private struct SleepNightMetrics {
             self.headlineBadge = Self.scoreBadge(for: sleepScore)
             self.isProvisionalReadiness = false
         } else if let estimate = night.displayedPartialSleepScore {
-            self.headlineTitle = LoxisL10n.tr("health.score.prefix.title")
+            self.headlineTitle = LoxisL10n.tr("health.sleep.ui.partial_score_short")
             self.headlineValue = "\(estimate)"
             self.headlineUnit = nil
             self.headlineProgress = Double(estimate) / 100.0

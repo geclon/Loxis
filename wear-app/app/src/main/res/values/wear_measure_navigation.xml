@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wear_choose_workout">Choose workout</string>
+    <string name="wear_workout_preparing">Getting ready</string>
+    <string name="wear_workout_paused">Paused</string>
+    <string name="wear_workout_elapsed">Elapsed time</string>
+    <string name="wear_workout_discard">Discard workout</string>
+    <string name="wear_health_back">Back</string>
+    <string name="wear_health_time_left">Time left</string>
+    <string name="wear_ppg_frames">Samples: %1$d</string>
+    <string name="wear_pixel_permissions">Sensor permissions</string>
+</resources>

@@ -145,6 +145,96 @@ final class SleepScoreIntegrationTests: XCTestCase {
         XCTAssertNil(out.readiness)
     }
 
+    private func wakeCue(_ fixture: Fixture, id: String = UUID().uuidString.lowercased(),
+                         start: Int64? = nil, end: Int64? = nil, method: Double = 2,
+                         payload: String? = nil) -> HealthRecord {
+        HealthRecord(id: id, kind: "sleepEndObservedV1", startMs: start ?? fixture.marker.startMs,
+                     endMs: end ?? (fixture.marker.endMs + 15_542),
+                     values: ["version": 1, "wakeSource": method], source: "wear", quality: "measured",
+                     payloadBase64: payload)
+    }
+
+    func testWakeCueIsDisplayOnlyAndMatchesOriginalSessionAndGrant() throws {
+        let f = fixture(count: 160), cue = wakeCue(f)
+        let measured = Set(f.records.map(\.id)), grants = measured.union([cue.id])
+        func night(_ cues: [HealthRecord], granted: Set<String>, unreadable: Int = 0) throws -> HealthNightSummary {
+            try XCTUnwrap(HealthAnalytics.dashboard(records: f.records + cues, now: f.now, calendar: utc,
+                scoreEligibleIDs: measured, boundedObservationIDs: granted, unreadableHeaderCount: unreadable
+            ) { rows, _ in self.windows(f, records: rows) }.latestNight)
+        }
+        let absent = try night([], granted: measured)
+        let recorded = try night([cue, cue], granted: grants)
+        let end = try XCTUnwrap(recorded.observedRecordingEnd)
+        XCTAssertEqual(end.date, Date(timeIntervalSince1970: Double(cue.endMs) / 1_000))
+        XCTAssertEqual(end.source, .behavior)
+        XCTAssertEqual(recorded.scoreAssessment.reason, absent.scoreAssessment.reason)
+        XCTAssertNil(recorded.sleepScore)
+        XCTAssertEqual(recorded.stageCoverage.expectedSeconds, absent.stageCoverage.expectedSeconds)
+        XCTAssertEqual(recorded.stageCoverage.observedSeconds, absent.stageCoverage.observedSeconds)
+        XCTAssertFalse(recorded.usableForBaseline)
+        // A later *real* terminal packet remains the only path to full scoring.
+        let strict = dashboard(f)
+        let finished = HealthAnalytics.dashboard(records: [cue] + f.rows, now: f.now, calendar: utc,
+            scoreEligibleIDs: f.ids, boundedObservationIDs: grants) { rows, _ in self.windows(f, records: rows) }
+        XCTAssertNotNil(strict.latestNight?.sleepScore)
+        XCTAssertEqual(finished.latestNight?.sleepScore, strict.latestNight?.sleepScore)
+        XCTAssertEqual(finished.latestNight?.scoreAssessment.sessionID, f.marker.id)
+        XCTAssertEqual(finished.latestNight?.observedRecordingEnd?.source, .behavior)
+        XCTAssertNil(try night([cue], granted: measured).observedRecordingEnd)
+        XCTAssertNil(try night([cue], granted: [cue.id]).observedRecordingEnd)
+        XCTAssertNil(try night([cue], granted: grants, unreadable: 1).observedRecordingEnd)
+        let wrongSession = wakeCue(f, start: cue.startMs + 30_000)
+        XCTAssertNil(try night([wrongSession], granted: measured.union([wrongSession.id])).observedRecordingEnd)
+        let conflict = wakeCue(f, id: cue.id, end: cue.endMs + 1)
+        XCTAssertNil(try night([cue, conflict], granted: grants).observedRecordingEnd)
+        let other = wakeCue(f)
+        XCTAssertNil(try night([cue, other], granted: grants.union([other.id])).observedRecordingEnd)
+        let ambiguous = wakeCue(f, method: 4)
+        XCTAssertThrowsError(try ambiguous.validate())
+        XCTAssertThrowsError(try wakeCue(f, start: cue.startMs + 1).validate())
+        XCTAssertThrowsError(try wakeCue(f, end: cue.startMs).validate())
+        XCTAssertThrowsError(try wakeCue(f, end: cue.startMs + 43_230_000).validate())
+        XCTAssertThrowsError(try wakeCue(f, payload: "AA==").validate())
+        XCTAssertThrowsError(try wakeCue(f, method: 1.5).validate())
+        for method in [1.0, 2.0, 3.0] { XCTAssertNoThrow(try wakeCue(f, method: method).validate()) }
+    }
+
+    func testNegotiatedWakeCueSurvivesRestartButCannotRebindAfterRevocation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let peer = UUID(), sync = HealthPhoneSync(defaults: defaults, root: root)
+        let now = Date(), start = Date(timeIntervalSince1970: (floor(now.timeIntervalSince1970 / 30) - 180) * 30)
+        let f = fixture(startDate: start), cue = wakeCue(f)
+        sync.connected(peer)
+        XCTAssertTrue(sync.setEnabled(true, expectedPeerId: peer.uuidString))
+        XCTAssertTrue(sync.setSleepFeaturesEnabled(true, expectedPeerId: peer.uuidString))
+        func deliver(_ target: HealthPhoneSync, wake: Bool, observation: Bool, expected: HealthPhoneSync.Delivery) throws {
+            let done = expectation(description: "negotiate wake evidence")
+            let data = try HealthWire.records(cue)
+            target.receive(data, from: peer, negotiatedSleep: true, negotiatedObservation: observation,
+                           negotiatedWakeEvidence: wake) { actual in XCTAssertEqual(actual, expected); done.fulfill() }
+            wait(for: [done], timeout: 8)
+        }
+        try deliver(sync, wake: false, observation: true, expected: .rejected)
+        try deliver(sync, wake: true, observation: false, expected: .rejected)
+        try deliver(sync, wake: true, observation: true, expected: .saved(cue.id))
+        let reopened = HealthPhoneSync(defaults: defaults, root: root)
+        reopened.connected(peer)
+        let first = try reopened.dashboardSnapshotWithDiagnostics(now: now)
+        XCTAssertTrue(first.provenance.boundedObservationIDs.contains(cue.id))
+        XCTAssertFalse(first.scoreEligibleIDs.contains(cue.id))
+        XCTAssertTrue(reopened.setSleepFeaturesEnabled(false, expectedPeerId: nil))
+        let revoked = try reopened.dashboardSnapshotWithDiagnostics(now: now)
+        XCTAssertFalse(revoked.analyticsRecords.contains { $0.id == cue.id })
+        XCTAssertTrue(reopened.setSleepFeaturesEnabled(true, expectedPeerId: peer.uuidString))
+        try deliver(reopened, wake: true, observation: true, expected: .saved(cue.id))
+        let replay = try reopened.dashboardSnapshotWithDiagnostics(now: now)
+        XCTAssertFalse(replay.provenance.boundedObservationIDs.contains(cue.id))
+        XCTAssertFalse(replay.scoreEligibleIDs.contains(cue.id))
+    }
+
     func testRestartedLegacyPeerPinnedInboxYieldsPartialSleepScoreWithoutObservationGrant() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

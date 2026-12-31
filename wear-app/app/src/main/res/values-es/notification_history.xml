@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nh_title">Historial de notificaciones</string>
+    <string name="nh_notice">Solo se guardan el nombre de la app y la hora de recepción en el reloj durante un máximo de 48 horas. Nunca se guarda el texto de los mensajes.</string>
+    <string name="nh_enable">Activar historial</string>
+    <string name="nh_disable">Desactivar historial</string>
+    <string name="nh_clear">Borrar historial</string>
+    <string name="nh_confirm_disable">¿Dejar de guardar entradas y borrar del reloj el historial de este iPhone?</string>
+    <string name="nh_confirm_clear">¿Borrar del reloj el historial de este iPhone? Se seguirán registrando las notificaciones nuevas.</string>
+    <string name="nh_cancel">Cancelar</string>
+    <string name="nh_loading">Cargando…</string>
+    <string name="nh_peer">Desbloquea el reloj y conecta el iPhone enlazado para configurar o ver su historial.</string>
+    <string name="nh_unavailable">Historial no disponible. Vuelve a intentarlo después de desbloquear el reloj.</string>
+    <string name="nh_error">No se pudo guardar el cambio. Vuelve a intentarlo.</string>
+    <string name="nh_empty">Aún no se han registrado notificaciones nuevas.</string>
+    <string name="nh_received">Recibida a las %1$s</string>
+</resources>

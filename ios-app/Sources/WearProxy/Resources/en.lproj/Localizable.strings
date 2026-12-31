@@ -1802,3 +1802,7 @@
 "health.energy.interval.coverage" = "Recorded sleep: %1$lld min · Interval coverage: %2$lld%%";
 "health.energy.interval.duration_note" = "Only the recorded sleep duration is scored. Missing sleep and activity are not estimated. This is not a full Energy Score.";
 "health.energy.interval.prior" = "Earlier nights used for the heart-rate comparison: %lld";
+"health.sleep.ui.summary_explanation" = "Full sleep score: combines duration, sleep stages, wake time and time to fall asleep.\nDuration: estimated time asleep.\nEfficiency: estimated sleep as a share of time in bed.";
+"health.sleep.ui.partial_score_short" = "Partial sleep score";
+"health.sleep.ui.wake_manually_marked" = "Wake manually marked";
+"health.sleep.ui.wake_signal_observed" = "Wake signal observed";

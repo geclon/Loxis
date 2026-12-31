@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="health_nav_health">Health</string>
+    <string name="health_nav_today">Today</string>
+    <string name="health_nav_steps_today">Steps today</string>
+    <string name="health_nav_steps_unavailable">No step data yet</string>
+    <string name="health_nav_workout">Workout</string>
+    <string name="health_nav_measure">Measure</string>
+    <string name="health_nav_sleep">Sleep</string>
+    <string name="health_nav_sleep_settings">Sleep settings</string>
+    <string name="health_nav_settings">Settings</string>
+    <string name="health_nav_heart">Heart rate</string>
+    <string name="health_nav_stress">Stress</string>
+    <string name="health_nav_advanced">Advanced</string>
+    <string name="health_nav_sync">iPhone sync</string>
+    <string name="health_nav_privacy">Privacy &amp; data</string>
+    <string name="health_nav_profile">Body profile</string>
+    <string name="health_nav_request">iPhone request</string>
+    <string name="health_nav_review_request">Review iPhone request</string>
+    <string name="health_nav_no_request">No pending request</string>
+    <string name="health_nav_delete_profile">Delete profile</string>
+    <string name="health_nav_profile_erase_detail">Remove your body profile from this watch.</string>
+    <string name="health_nav_profile_deleted">Profile deleted.</string>
+    <string name="health_nav_profile_delete_failed">Could not delete the profile.</string>
+    <string name="health_nav_erase_health">Turn off Health</string>
+    <string name="health_nav_erase_detail">Stop collection and erase Health records on this watch.</string>
+    <string name="health_nav_confirm_erase">Stop and erase</string>
+    <string name="health_nav_cancel">Cancel</string>
+    <string name="health_nav_back">Back</string>
+    <string name="health_nav_on">On</string>
+    <string name="health_nav_off">Off</string>
+    <string name="health_nav_allow_steps">Allow step counting</string>
+    <string name="health_nav_allow_steps_detail">Allow activity recognition to receive step counts.</string>
+    <string name="health_nav_enable_activity">Turn on activity history</string>
+    <string name="health_nav_activity_required">Activity history is needed for daily steps.</string>
+    <string name="health_nav_sensor_access">Review sensor access</string>
+</resources>

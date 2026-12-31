@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wear_choose_workout">Вибрати тренування</string>
+    <string name="wear_workout_preparing">Підготовка</string>
+    <string name="wear_workout_paused">На паузі</string>
+    <string name="wear_workout_elapsed">Минуло часу</string>
+    <string name="wear_workout_discard">Відкинути тренування</string>
+    <string name="wear_health_back">Назад</string>
+    <string name="wear_health_time_left">Залишилося часу</string>
+    <string name="wear_ppg_frames">Зразки: %1$d</string>
+    <string name="wear_pixel_permissions">Дозволи для датчиків</string>
+</resources>

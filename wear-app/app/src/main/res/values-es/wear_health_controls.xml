@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wear_body_profile_title">Perfil corporal</string>
+    <string name="wear_body_profile_height_fmt">Altura %1$d cm</string>
+    <string name="wear_body_profile_weight_fmt">Peso %1$d kg</string>
+    <string name="wear_body_profile_age_fmt">Edad %1$d</string>
+    <string name="wear_body_profile_sex">Sexo</string>
+    <string name="wear_body_profile_male_switch">Hombre · toca para cambiar</string>
+    <string name="wear_body_profile_female_switch">Mujer · toca para cambiar</string>
+    <string name="wear_body_profile_save_failed">No se pudo guardar el perfil. Comprueba los ajustes locales de Salud.</string>
+    <string name="wear_body_profile_save_start">Guardar y empezar</string>
+    <string name="wear_body_profile_save">Guardar</string>
+    <string name="wear_body_profile_cancel">Cancelar</string>
+    <string name="wear_pixel_diag_title">Diagnóstico de sensores Pixel</string>
+    <string name="wear_pixel_diag_run">Ejecutar prueba de 15 s</string>
+    <string name="wear_pixel_diag_copy_summary">Copiar resumen</string>
+    <string name="wear_pixel_diag_no_values">Sin valores de sensores</string>
+    <string name="wear_pixel_diag_preview_raw">Ver muestras sin procesar</string>
+    <string name="wear_pixel_diag_confirm_raw">Confirmar copia de muestras</string>
+    <string name="wear_pixel_diag_cancel_copy">Cancelar copia</string>
+    <string name="wear_pixel_diag_clear_report">Borrar informe</string>
+    <string name="wear_ppg_title">PPG óptico</string>
+</resources>

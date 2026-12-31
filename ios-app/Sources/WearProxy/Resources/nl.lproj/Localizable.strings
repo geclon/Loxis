@@ -1727,3 +1727,7 @@
 "health.energy.interval.coverage" = "Geregistreerde slaap: %1$lld min · Intervaldekking: %2$lld%%";
 "health.energy.interval.duration_note" = "Alleen de geregistreerde slaapduur wordt beoordeeld. Ontbrekende slaap en activiteit worden niet geschat. Dit is geen volledige energiescore.";
 "health.energy.interval.prior" = "Eerdere nachten voor de hartslagvergelijking: %lld";
+"health.sleep.ui.summary_explanation" = "Volledige slaapscore: houdt rekening met duur, slaapfasen, wakkere tijd en inslaaptijd.\nDuur: geschatte slaaptijd.\nEfficiëntie: geschat aandeel van de tijd in bed dat je sliep.";
+"health.sleep.ui.partial_score_short" = "Gedeeltelijke slaapscore";
+"health.sleep.ui.wake_manually_marked" = "Ontwaken handmatig gemarkeerd";
+"health.sleep.ui.wake_signal_observed" = "Ontwaaksignaal waargenomen";

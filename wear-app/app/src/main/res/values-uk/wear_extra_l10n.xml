@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pixel sensor diagnostics -->
+    <string name="wear_pixel_status_none">Діагностику ще не зібрано.</string>
+    <string name="wear_pixel_status_perm_granted">Дозвіл надано. Натисніть «Запустити», коли будете готові.</string>
+    <string name="wear_pixel_status_perm_denied">Дозвіл відхилено або недоступно.</string>
+    <string name="wear_pixel_status_screen_off">Екран вимкнено. Діагностику скасовано.</string>
+    <string name="wear_pixel_status_left_screen">Діагностику скасовано через вихід з екрана.</string>
+    <string name="wear_pixel_status_closed">Діагностику закрито.</string>
+    <string name="wear_pixel_status_enable_health">Увімкніть «Здоров’я» на годиннику перед діагностикою.</string>
+    <string name="wear_pixel_status_collecting">Триває ізольована діагностика датчиків. Не закривайте цей екран.</string>
+    <string name="wear_pixel_status_consent_required">Потрібна згода «Здоров’я» і розблокований активний екран.</string>
+    <string name="wear_pixel_status_cancelled_access">Діагностику скасовано. Доступ на екрані або згоду припинено.</string>
+    <string name="wear_pixel_status_cancelled_user">Скасовано. Дані діагностики не збережено.</string>
+    <string name="wear_pixel_status_finished">Готово. Події датчиків є діагностичними, а не інтерпретованими показниками здоров’я.</string>
+    <string name="wear_pixel_status_failed">Помилка діагностики. Нічого не збережено.</string>
+    <string name="wear_pixel_status_copied">Скопійовано. Діліться лише з тим, кому довіряєте.</string>
+    <string name="wear_pixel_status_clipboard_unavailable">Буфер обміну недоступний.</string>
+    <string name="wear_pixel_status_cleared">Звіт очищено.</string>
+    <string name="wear_pixel_clip_label">Діагностика датчиків Loxis</string>
+    <string name="wear_pixel_perm_body_sensors_legacy">Застарілі датчики тіла</string>
+    <string name="wear_pixel_perm_read_hr">Читання пульсу</string>
+    <string name="wear_pixel_perm_read_skin_temp">Читання температури шкіри</string>
+    <string name="wear_pixel_perm_activity">Розпізнавання активності</string>
+    <string name="wear_pixel_perm_bg_legacy">Застарілі фонові датчики</string>
+    <string name="wear_pixel_perm_bg_health">Дані здоров’я у фоні</string>
+    <string name="wear_pixel_perm_checking">Перевірка</string>
+    <string name="wear_pixel_perm_granted">Надано</string>
+    <string name="wear_pixel_perm_not_granted">Не надано</string>
+    <string name="wear_pixel_perm_unavailable_os">Недоступно в цій ОС</string>
+    <string name="wear_pixel_perm_not_runtime">Не надається під час роботи</string>
+    <string name="wear_pixel_perm_unknown">Невідомо</string>
+    <string name="wear_pixel_perm_grant_fg_first">Спершу надайте доступ на екрані</string>
+    <string name="wear_pixel_desc">Одноразовий 15-секундний тест на екрані. Показники не обчислюються й не зберігаються в «Здоров’ї». Без фонового збору.</string>
+    <string name="wear_pixel_consent_required">Потрібна згода «Здоров’я».</string>
+    <string name="wear_pixel_android_sdk">Android %1$d / цільова %2$d</string>
+    <string name="wear_pixel_raw_warning">Містить до трьох сирих вимірювань на датчик і мін./макс. за кожним полем. Буфер обміну може синхронізуватися. Діліться лише добровільно з командою підтримки тестування.</string>
+    <string name="wear_pixel_raw_preview_fmt">%1$s:\n%2$s\nМін.: %3$s\nМакс.: %4$s</string>
+    <string name="wear_pixel_sensitive_hint">Може містити конфіденційні дані про здоров’я</string>
+    <string name="wear_pixel_sensor_events">%1$s: %2$s (подій: %3$d)</string>
+    <string name="wear_pixel_sensor_hr">Пульс</string>
+    <string name="wear_pixel_sensor_hr_extended">Розширений пульс</string>
+    <string name="wear_pixel_sensor_skin_temp">Температура шкіри</string>
+    <string name="wear_pixel_sensor_cadence">Каденс кроків</string>
+    <string name="wear_pixel_sensor_off_body">Знято з руки</string>
+    <string name="wear_pixel_probe_absent">Відсутній</string>
+    <string name="wear_pixel_probe_grant_missing">Немає дозволу</string>
+    <string name="wear_pixel_probe_denied">Відхилено системою</string>
+    <string name="wear_pixel_probe_reg_failed">Помилка реєстрації</string>
+    <string name="wear_pixel_probe_no_events">Немає подій</string>
+    <string name="wear_pixel_probe_events">Отримано події</string>
+
+    <!-- Optical PPG on-demand capture -->
+    <string name="wear_ppg_status_stopped">Сеанс зупинено.</string>
+    <string name="wear_ppg_status_cancelled">Сеанс скасовано.</string>
+    <string name="wear_ppg_status_unavailable">Оптичний датчик PPG недоступний на цьому годиннику.</string>
+    <string name="wear_ppg_status_hold_still">Тримайте зап’ястя нерухомо %1$d с.</string>
+    <string name="wear_ppg_status_saved">Збережено %1$d оптичних зчитувань пульсу.</string>
+    <string name="wear_ppg_status_failed">Не вдалося записати PPG.</string>
+    <string name="wear_ppg_status_error">Під час запису PPG сталася помилка.</string>
+    <string name="wear_ppg_allow_switch">Дозволити оптичну перевірку</string>
+    <string name="wear_ppg_allow_detail">Ручний запис лише поки відкритий екран</string>
+    <string name="wear_ppg_hint_enable_health">Спершу ввімкніть «Здоров’я»</string>
+    <string name="wear_ppg_hint_samsung_dev">Потрібен режим розробника Samsung</string>
+    <string name="wear_ppg_hint_checking">Перевірка датчиків годинника…</string>
+    <string name="wear_ppg_hint_unsupported">Не підтримується на цьому годиннику</string>
+    <string name="wear_ppg_hint_consent">Увімкніть дозвіл вище</string>
+    <string name="wear_ppg_hint_ready">%1$d с · зелене / червоне / ІЧ світло</string>
+    <string name="wear_ppg_start">Почати запис</string>
+    <string name="wear_ppg_disclaimer">Лише для самопочуття. Не призначено для діагностики, лікування чи профілактики хвороб.</string>
+
+    <!-- Overnight service -->
+    <string name="wear_overnight_pause_12h">Призупинити на 12 годин</string>
+
+    <!-- Workout service -->
+    <string name="wear_workout_channel_name">Тренування Loxis</string>
+    <string name="wear_workout_finish">Завершити</string>
+    <string name="wear_workout_status_saving">Збереження тренування…</string>
+    <string name="wear_workout_status_cancelled">Тренування скасовано</string>
+    <string name="wear_workout_status_starting">Запуск: %1$s…</string>
+    <string name="wear_workout_status_allow_perms">Надайте дозволи на здоров’я й активність у Налаштуваннях.</string>
+    <string name="wear_workout_status_enable_health">Увімкніть «Здоров’я» перед початком тренування.</string>
+    <string name="wear_workout_status_settings_changed">Налаштування здоров’я змінено; тренування не збережено.</string>
+    <string name="wear_workout_status_paused_off_wrist">На паузі: годинник знято з руки</string>
+    <string name="wear_workout_status_saved">Тренування збережено</string>
+    <string name="wear_workout_status_health_disabled">«Здоров’я» вимкнено; не збережено</string>
+    <string name="wear_workout_status_auth_changed">Дозволи «Здоров’я» змінено; тренування не збережено.</string>
+    <string name="wear_workout_status_failed">Не вдалося завершити тренування.</string>
+</resources>

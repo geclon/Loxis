@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="health_nav_health">Gesundheit</string>
+    <string name="health_nav_today">Heute</string>
+    <string name="health_nav_steps_today">Schritte heute</string>
+    <string name="health_nav_steps_unavailable">Noch keine Schrittdaten</string>
+    <string name="health_nav_workout">Training</string>
+    <string name="health_nav_measure">Messen</string>
+    <string name="health_nav_sleep">Schlaf</string>
+    <string name="health_nav_sleep_settings">Schlafeinstellungen</string>
+    <string name="health_nav_settings">Einstellungen</string>
+    <string name="health_nav_heart">Herzfrequenz</string>
+    <string name="health_nav_stress">Stress</string>
+    <string name="health_nav_advanced">Erweitert</string>
+    <string name="health_nav_sync">iPhone-Sync</string>
+    <string name="health_nav_privacy">Datenschutz und Daten</string>
+    <string name="health_nav_profile">Körperprofil</string>
+    <string name="health_nav_request">iPhone-Anfrage</string>
+    <string name="health_nav_review_request">iPhone-Anfrage prüfen</string>
+    <string name="health_nav_no_request">Keine offene Anfrage</string>
+    <string name="health_nav_delete_profile">Profil löschen</string>
+    <string name="health_nav_profile_erase_detail">Körperprofil von dieser Uhr löschen.</string>
+    <string name="health_nav_profile_deleted">Profil gelöscht.</string>
+    <string name="health_nav_profile_delete_failed">Das Profil konnte nicht gelöscht werden.</string>
+    <string name="health_nav_erase_health">Gesundheit deaktivieren</string>
+    <string name="health_nav_erase_detail">Erfassung stoppen und Gesundheitsdaten auf dieser Uhr löschen.</string>
+    <string name="health_nav_confirm_erase">Stoppen und löschen</string>
+    <string name="health_nav_cancel">Abbrechen</string>
+    <string name="health_nav_back">Zurück</string>
+    <string name="health_nav_on">Ein</string>
+    <string name="health_nav_off">Aus</string>
+    <string name="health_nav_allow_steps">Schrittzählung erlauben</string>
+    <string name="health_nav_allow_steps_detail">Aktivitätserkennung für die Schrittzählung erlauben.</string>
+    <string name="health_nav_enable_activity">Aktivitätsverlauf einschalten</string>
+    <string name="health_nav_activity_required">Für die täglichen Schritte ist der Aktivitätsverlauf erforderlich.</string>
+    <string name="health_nav_sensor_access">Sensorzugriff prüfen</string>
+</resources>

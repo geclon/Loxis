@@ -1,0 +1,26 @@
+<resources>
+    <string name="drive_install_confirm">Zum Prüfen der APK-Installation tippen.</string>
+    <string name="drive_uninstall_confirm">Zum Prüfen der Deinstallation tippen.</string>
+    <string name="drive_storage">Uhrenspeicher</string>
+    <string name="drive_free">%1$s frei</string>
+    <string name="drive_folder">Neuer Ordner</string>
+    <string name="drive_file">Neue Datei</string>
+    <string name="drive_open">Öffnen</string>
+    <string name="drive_copy">Kopieren</string>
+    <string name="drive_move">Verschieben</string>
+    <string name="drive_extract">ZIP entpacken</string>
+    <string name="drive_here">Diesen Ordner verwenden</string>
+    <string name="drive_rename">Umbenennen</string>
+    <string name="drive_trash">Papierkorb</string>
+    <string name="drive_remove">In Papierkorb verschieben</string>
+    <string name="drive_purge">Endgültig löschen</string>
+    <string name="drive_restore">Wiederherstellen</string>
+    <string name="drive_install">APK installieren</string>
+    <string name="drive_failed">Aktion fehlgeschlagen.</string>
+    <string name="drive_unsupported">Keine passende App vorhanden.</string>
+    <string name="drive_empty">Leerer Ordner</string>
+    <string name="drive_busy">In Arbeit…</string>
+    <string name="drive_up">Eine Ebene höher</string>
+    <string name="drive_incompatible">Inkompatible APK</string>
+    <string name="drive_conflict">Name bereits vergeben.</string>
+</resources>

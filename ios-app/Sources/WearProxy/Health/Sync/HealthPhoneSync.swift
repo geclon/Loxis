@@ -153,7 +153,7 @@ final class HealthInbox {
             // Temperature carries its full closed schema in the header and must
             // also prove that no payload was stored alongside those values.
             let row: HealthRecord
-            if let header, !["overnightTemperature", "sleepContextV1", "activityDayV1", "sleepState"].contains(header.kind) { row = header.record }
+            if let header, !["overnightTemperature", "sleepContextV1", "activityDayV1", "sleepState", "sleepEndObservedV1"].contains(header.kind) { row = header.record }
             else { row = try decoder.decode(HealthRecord.self, from: data) }
             // Unshipped experimental V2 records may have a different provenance
             // or shape. Quarantine them without hiding unrelated legacy records.
@@ -222,12 +222,12 @@ final class HealthInbox {
     /// enter the new score adapters. No persisted wire/digest changes.
     func scoreEligibleIDs(rows: [HealthRecord], peer: String) -> Set<String> {
         guard unreadableHeaderCount == 0 else { return [] }
-        return Set(rows.lazy.filter { $0.isSleepFeature && !$0.isSleepObservation &&
+        return Set(rows.lazy.filter { $0.isSleepFeature && !$0.isSleepObservation && !$0.isObservedRecordingEnd &&
             self.scorePeerCache[$0.id] == peer }.map(\.id))
     }
 
     func observationGrantIDs(rows: [HealthRecord], peer: String, grant: String) -> Set<String> {
-        Set(rows.lazy.filter { ($0.kind == "sleepEpoch" || $0.isSleepObservation || $0.isNativeSleepBoundary) &&
+        Set(rows.lazy.filter { ($0.kind == "sleepEpoch" || $0.isSleepObservation || $0.isObservedRecordingEnd || $0.isNativeSleepBoundary) &&
             self.scorePeerCache[$0.id] == peer && self.observationGrantCache[$0.id] == grant }.map(\.id))
     }
 
@@ -414,8 +414,7 @@ final class HealthInbox {
 
     // Stage and fsync off the session lock. Only the final same-directory rename is
     // serialized with consent changes; a revoked generation cannot publish staged bytes.
-    // When deferDirSync is true (bulk sleepEpoch streaming), coalesce directory fsyncs
-    // to once per 32 records and flushDir() unconditionally at pull completion.
+    // Every non-tombstoned receipt syncs the directory, even after a duplicate-only retry.
     @discardableResult func commit(_ row: HealthRecord, deferDirSync: Bool = false) throws -> Bool {
         try commitBatch([row], deferDirSync: deferDirSync)
     }
@@ -448,6 +447,7 @@ final class HealthInbox {
     @discardableResult func commitBatch(_ rows: [HealthRecord], deferDirSync: Bool = false,
                                         localScorePeer: String? = nil,
                                         localObservationGrant: String? = nil, externalSource: String? = nil,
+                                        syncReceiptDirectory: ((URL) throws -> Void)? = nil,
                                         publish: (HealthRecord, () throws -> Void) throws -> Void = { _, body in try body() }) throws -> Bool {
         guard !rows.isEmpty else { return false }
         if let source = externalSource {
@@ -527,7 +527,7 @@ final class HealthInbox {
                     var object = try JSONSerialization.jsonObject(with: HealthWire.encode(row)) as? [String: Any] ?? [:]
                     guard object["id"] as? String == row.id else { throw HealthWire.Error.invalid }
                     object["localScorePeer"] = localScorePeer
-                    if row.kind == "sleepEpoch" || row.isSleepObservation || row.isNativeSleepBoundary, let localObservationGrant {
+                    if row.kind == "sleepEpoch" || row.isSleepObservation || row.isObservedRecordingEnd || row.isNativeSleepBoundary, let localObservationGrant {
                         object["localObservationGrant"] = localObservationGrant
                     }
                     data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
@@ -568,7 +568,7 @@ final class HealthInbox {
                 summaryCache?[row.id] = row.withoutPayload
                 if row.isSleepFeature || (row.isNativeSleepBoundary && localObservationGrant != nil), let localScorePeer {
                     scorePeerCache[row.id] = localScorePeer
-                    if row.kind == "sleepEpoch" || row.isSleepObservation || row.isNativeSleepBoundary, let localObservationGrant {
+                    if row.kind == "sleepEpoch" || row.isSleepObservation || row.isObservedRecordingEnd || row.isNativeSleepBoundary, let localObservationGrant {
                         observationGrantCache[row.id] = localObservationGrant
                     }
                 }
@@ -577,8 +577,11 @@ final class HealthInbox {
         for row in resolved where !deleted.contains(row.id) {
             summaryCache?[row.id] = row.withoutPayload
         }
-        if !toWrite.isEmpty || !existingNonEpoch.isEmpty {
-            try syncDirectory(dir)
+        // A prior attempt may have renamed all payloads but failed its directory sync.
+        // The replay then finds only duplicates. Do not ACK those epochs on sight.
+        if resolved.contains(where: { !deleted.contains($0.id) }) {
+            if let syncReceiptDirectory { try syncReceiptDirectory(dir) }
+            else { try syncDirectory(dir) }
             dirSyncPending = false
             commitsSinceDirSync = 0
         }
@@ -837,7 +840,7 @@ final class HealthInbox {
         let floorCutoffMs = nowMs - (14 * 86_400_000 + 3_600_000)
         let normalCutoffMs = min(floorCutoffMs, nowMs - Int64(retentionDays) * 86_400_000)
         let rawCutoffMs = min(floorCutoffMs, nowMs - Int64(min(retentionDays, 16)) * 86_400_000)
-        let rawKinds: Set<String> = ["sleepEpoch", "sleepSession", "sleepObservationV1", "sleepContextV1", "overnightTemperature", "overnightWindow", "ppg"]
+        let rawKinds: Set<String> = ["sleepEpoch", "sleepSession", "sleepObservationV1", "sleepEndObservedV1", "sleepContextV1", "overnightTemperature", "overnightWindow", "ppg"]
         let rows = try summaries()
         var removed = 0
         var started = false
@@ -2110,8 +2113,8 @@ public final class HealthPhoneSync: @unchecked Sendable {
         }
     }
 
-    func receive(_ data: Data, from peer: UUID, expectedAuthorization:UUID? = nil, negotiatedSleep:Bool = false, negotiatedObservation:Bool = false, negotiatedTemperature:Bool = false, negotiatedEnergyContext:Bool = false, completion: @escaping (Delivery) -> Void) {
-        receiveBatch(data, from: peer, expectedAuthorization: expectedAuthorization, negotiatedSleep: negotiatedSleep, negotiatedObservation: negotiatedObservation, negotiatedTemperature: negotiatedTemperature, negotiatedEnergyContext: negotiatedEnergyContext, allowBatch: false) { result in
+    func receive(_ data: Data, from peer: UUID, expectedAuthorization:UUID? = nil, negotiatedSleep:Bool = false, negotiatedObservation:Bool = false, negotiatedTemperature:Bool = false, negotiatedEnergyContext:Bool = false, negotiatedWakeEvidence:Bool = false, completion: @escaping (Delivery) -> Void) {
+        receiveBatch(data, from: peer, expectedAuthorization: expectedAuthorization, negotiatedSleep: negotiatedSleep, negotiatedObservation: negotiatedObservation, negotiatedTemperature: negotiatedTemperature, negotiatedEnergyContext: negotiatedEnergyContext, negotiatedWakeEvidence: negotiatedWakeEvidence, allowBatch: false) { result in
             switch result {
             case .savedSingle(let id): completion(.saved(id))
             case .savedBatch, .rejected: completion(.rejected)
@@ -2120,7 +2123,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
         }
     }
 
-    func receiveBatch(_ data: Data, from peer: UUID, expectedAuthorization:UUID? = nil, negotiatedSleep:Bool = false, negotiatedObservation:Bool = false, negotiatedTemperature:Bool = false, negotiatedEnergyContext:Bool = false, allowBatch: Bool = true, completion: @escaping (BatchDelivery) -> Void) {
+    func receiveBatch(_ data: Data, from peer: UUID, expectedAuthorization:UUID? = nil, negotiatedSleep:Bool = false, negotiatedObservation:Bool = false, negotiatedTemperature:Bool = false, negotiatedEnergyContext:Bool = false, negotiatedWakeEvidence:Bool = false, allowBatch: Bool = true, completion: @escaping (BatchDelivery) -> Void) {
         guard let gen = authorizationToken(peer), expectedAuthorization == nil || gen == expectedAuthorization else { completion(.unavailable); return }
         // No decoded payload or file operation is performed under the state lock.
         disk.async(execute: DispatchWorkItem {
@@ -2135,6 +2138,9 @@ public final class HealthPhoneSync: @unchecked Sendable {
                         (negotiatedSleep && negotiatedObservation && self.sleepFeaturesEnabled &&
                          self.approvedSleepPeer == peer.uuidString && self.approvedObservationGrant == observationGrant)) &&
                     (row?.isSleepObservation != true || negotiatedObservation) &&
+                    (row?.isObservedRecordingEnd != true || (negotiatedWakeEvidence && negotiatedObservation &&
+                        observationGrant != nil && self.approvedSleepPeer == peer.uuidString &&
+                        self.approvedObservationGrant == observationGrant)) &&
                     (row?.isNightTemperature != true || negotiatedTemperature) &&
                     (row?.isEnergyContext != true || negotiatedEnergyContext)
                 }
@@ -2147,6 +2153,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
             // it (without deleting it) or fall back to single-record mode for a batch.
             if rows.contains(where: { ($0.isSleepFeature && (!negotiatedSleep || !self.sleepFeaturesEnabled)) ||
                 ($0.isSleepObservation && !negotiatedObservation) || ($0.isNightTemperature && !negotiatedTemperature) ||
+                ($0.isObservedRecordingEnd && (!negotiatedWakeEvidence || !negotiatedObservation)) ||
                 ($0.isEnergyContext && !negotiatedEnergyContext) }) {
                 completion(.rejected(recordCount: rows.count)); return
             }

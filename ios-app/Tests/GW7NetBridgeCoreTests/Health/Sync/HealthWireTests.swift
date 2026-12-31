@@ -2,6 +2,44 @@ import XCTest
 @testable import WearProxy
 
 final class HealthWireTests:XCTestCase {
+    func testWakeEvidenceRewindOnlyWhenNegotiatingFullObservationStream() {
+        func request(_ sleep: Bool, _ obs: Bool, _ stats: Bool, _ cap: Int?, _ wake: Bool) -> Data {
+            HealthReadCursor.rewind(raw: false, writeCapacity: cap, sleepV2: sleep, nightStats: stats,
+                                    sleepObservation: obs, wakeEvidence: wake)
+        }
+        XCTAssertEqual(request(true, true, true, 20, true), Data([3, 0x32, 23, 0, 1]))
+        XCTAssertEqual(request(true, true, true, 20, false), Data([3, 0x32, 23, 0]))
+        for params in [(true, false, true), (false, true, true), (true, true, false)] {
+            XCTAssertEqual(request(params.0, params.1, params.2, 20, true).count, 4)
+        }
+        XCTAssertEqual(request(true, true, true, nil, true).count, 2)
+        for code in [0x05, 0x08, 0x0f] {
+            XCTAssertFalse(HealthObservationFraming.retryWithoutObservation(attCode: code))
+        }
+    }
+
+    func testEpochReplayStillRequiresDurableDirectoryBeforeReceipt() throws {
+        enum Failure: Error { case sync }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let start: Int64 = 1_800_000
+        let rows = (0..<2).map { index -> HealthRecord in
+            let at = start + Int64(index) * 30_000
+            return .init(id: UUID().uuidString.lowercased(), kind: "sleepEpoch",
+                         startMs: at, endMs: at + 30_000,
+                         values: ["sessionMs": Double(start), "accSamples": 750, "motionVariance": 0],
+                         source: "wear", quality: "measured",
+                         payloadBase64: Data([32, 3, 32, 3]).base64EncodedString())
+        }
+        let failing: (URL) throws -> Void = { _ in throw Failure.sync }
+        XCTAssertThrowsError(try HealthInbox(dir).commitBatch(rows, deferDirSync: true, syncReceiptDirectory: failing))
+        let reopened = HealthInbox(dir)
+        XCTAssertEqual(try reopened.records().count, rows.count)
+        XCTAssertThrowsError(try reopened.commitBatch(rows, deferDirSync: true, syncReceiptDirectory: failing))
+        XCTAssertFalse(try reopened.commitBatch(rows, deferDirSync: true))
+        XCTAssertEqual(try reopened.records().count, rows.count)
+    }
+
     let id="00000000-0000-4000-8000-000000000001"
     var row:HealthRecord { .init(id:id,kind:"heartRate",startMs:1,endMs:2,values:["bpm":72],source:"wear",quality:"measured") }
     private func fullECG(source: String = "samsung", quality: String = "measured", kind: String = "ecg",

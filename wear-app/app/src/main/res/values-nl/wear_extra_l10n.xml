@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pixel sensor diagnostics -->
+    <string name="wear_pixel_status_none">Nog geen diagnose verzameld.</string>
+    <string name="wear_pixel_status_perm_granted">Toestemming gegeven. Tik op Start als je klaar bent.</string>
+    <string name="wear_pixel_status_perm_denied">Toestemming geweigerd of niet beschikbaar.</string>
+    <string name="wear_pixel_status_screen_off">Scherm uit. Diagnose geannuleerd.</string>
+    <string name="wear_pixel_status_left_screen">Diagnose geannuleerd bij verlaten van het scherm.</string>
+    <string name="wear_pixel_status_closed">Diagnose gesloten.</string>
+    <string name="wear_pixel_status_enable_health">Zet Gezondheid aan op het horloge voordat je de diagnose uitvoert.</string>
+    <string name="wear_pixel_status_collecting">Geïsoleerde sensordiagnose loopt. Houd dit scherm open.</string>
+    <string name="wear_pixel_status_consent_required">Gezondheidstoestemming en een ontgrendeld actief scherm zijn vereist.</string>
+    <string name="wear_pixel_status_cancelled_access">Diagnose geannuleerd. Voorgrondtoegang of toestemming is gestopt.</string>
+    <string name="wear_pixel_status_cancelled_user">Geannuleerd. Geen diagnose bewaard.</string>
+    <string name="wear_pixel_status_finished">Klaar. Sensorevents zijn diagnostische gegevens, geen geïnterpreteerde gezondheidsmetingen.</string>
+    <string name="wear_pixel_status_failed">Diagnose mislukt. Niets bewaard.</string>
+    <string name="wear_pixel_status_copied">Gekopieerd. Deel alleen met iemand die je vertrouwt.</string>
+    <string name="wear_pixel_status_clipboard_unavailable">Klembord niet beschikbaar.</string>
+    <string name="wear_pixel_status_cleared">Rapport gewist.</string>
+    <string name="wear_pixel_clip_label">Loxis-sensordiagnose</string>
+    <string name="wear_pixel_perm_body_sensors_legacy">Verouderde lichaamssensoren</string>
+    <string name="wear_pixel_perm_read_hr">Hartslag lezen</string>
+    <string name="wear_pixel_perm_read_skin_temp">Huidtemperatuur lezen</string>
+    <string name="wear_pixel_perm_activity">Activiteitsherkenning</string>
+    <string name="wear_pixel_perm_bg_legacy">Verouderde achtergrondsensoren</string>
+    <string name="wear_pixel_perm_bg_health">Gezondheidsgegevens op achtergrond</string>
+    <string name="wear_pixel_perm_checking">Controleren</string>
+    <string name="wear_pixel_perm_granted">Gegeven</string>
+    <string name="wear_pixel_perm_not_granted">Niet gegeven</string>
+    <string name="wear_pixel_perm_unavailable_os">Niet beschikbaar op dit OS</string>
+    <string name="wear_pixel_perm_not_runtime">Niet tijdens gebruik te verlenen</string>
+    <string name="wear_pixel_perm_unknown">Onbekend</string>
+    <string name="wear_pixel_perm_grant_fg_first">Geef eerst voorgrondtoegang</string>
+    <string name="wear_pixel_desc">Eenmalige test van 15 s op de voorgrond. Er worden geen waarden afgeleid of opgeslagen in Gezondheid. Geen achtergrondopname.</string>
+    <string name="wear_pixel_consent_required">Gezondheidstoestemming vereist.</string>
+    <string name="wear_pixel_android_sdk">Android %1$d / doel %2$d</string>
+    <string name="wear_pixel_raw_warning">Bevat tot drie ruwe metingen per sensor en min/max per veld. Je klembord kan synchroniseren. Deel alleen vrijwillig met het testteam.</string>
+    <string name="wear_pixel_raw_preview_fmt">%1$s:\n%2$s\nMin: %3$s\nMax: %4$s</string>
+    <string name="wear_pixel_sensitive_hint">Kan gevoelige gezondheidsgegevens bevatten</string>
+    <string name="wear_pixel_sensor_events">%1$s: %2$s (%3$d gebeurtenissen)</string>
+    <string name="wear_pixel_sensor_hr">Hartslag</string>
+    <string name="wear_pixel_sensor_hr_extended">Uitgebreide hartslag</string>
+    <string name="wear_pixel_sensor_skin_temp">Huidtemperatuur</string>
+    <string name="wear_pixel_sensor_cadence">Stapcadans</string>
+    <string name="wear_pixel_sensor_off_body">Van de pols</string>
+    <string name="wear_pixel_probe_absent">Niet aanwezig</string>
+    <string name="wear_pixel_probe_grant_missing">Toestemming ontbreekt</string>
+    <string name="wear_pixel_probe_denied">Geweigerd door systeem</string>
+    <string name="wear_pixel_probe_reg_failed">Registratie mislukt</string>
+    <string name="wear_pixel_probe_no_events">Geen events</string>
+    <string name="wear_pixel_probe_events">Events ontvangen</string>
+
+    <!-- Optical PPG on-demand capture -->
+    <string name="wear_ppg_status_stopped">Sessie gestopt.</string>
+    <string name="wear_ppg_status_cancelled">Sessie geannuleerd.</string>
+    <string name="wear_ppg_status_unavailable">De optische PPG-sensor is niet beschikbaar op dit horloge.</string>
+    <string name="wear_ppg_status_hold_still">Houd je pols %1$d s stil.</string>
+    <string name="wear_ppg_status_saved">%1$d optische polsmetingen opgeslagen.</string>
+    <string name="wear_ppg_status_failed">PPG-opname mislukt.</string>
+    <string name="wear_ppg_status_error">Er ging iets mis tijdens het opnemen van PPG.</string>
+    <string name="wear_ppg_allow_switch">Optische controle toestaan</string>
+    <string name="wear_ppg_allow_detail">Handmatige opname alleen met dit scherm open</string>
+    <string name="wear_ppg_hint_enable_health">Zet eerst Gezondheid aan</string>
+    <string name="wear_ppg_hint_samsung_dev">Samsung-ontwikkelaarsmodus vereist</string>
+    <string name="wear_ppg_hint_checking">Horlogesensoren controleren…</string>
+    <string name="wear_ppg_hint_unsupported">Niet ondersteund op dit horloge</string>
+    <string name="wear_ppg_hint_consent">Zet toestemming hierboven aan</string>
+    <string name="wear_ppg_hint_ready">%1$d s · groen / rood / IR-licht</string>
+    <string name="wear_ppg_start">Opname starten</string>
+    <string name="wear_ppg_disclaimer">Alleen voor welzijn. Niet bedoeld om aandoeningen te diagnosticeren, behandelen of voorkomen.</string>
+
+    <!-- Overnight service -->
+    <string name="wear_overnight_pause_12h">12 uur pauzeren</string>
+
+    <!-- Workout service -->
+    <string name="wear_workout_channel_name">Loxis-work-outs</string>
+    <string name="wear_workout_finish">Voltooien</string>
+    <string name="wear_workout_status_saving">Work-out opslaan…</string>
+    <string name="wear_workout_status_cancelled">Work-out geannuleerd</string>
+    <string name="wear_workout_status_starting">Starten: %1$s…</string>
+    <string name="wear_workout_status_allow_perms">Sta gezondheids- &amp; activiteitstoestemmingen toe in Instellingen.</string>
+    <string name="wear_workout_status_enable_health">Zet Gezondheid aan voordat je een work-out start.</string>
+    <string name="wear_workout_status_settings_changed">Gezondheidsinstellingen gewijzigd; work-out niet opgeslagen.</string>
+    <string name="wear_workout_status_paused_off_wrist">Gepauzeerd: horloge van de pols</string>
+    <string name="wear_workout_status_saved">Work-out opgeslagen</string>
+    <string name="wear_workout_status_health_disabled">Gezondheid uitgeschakeld; niet opgeslagen</string>
+    <string name="wear_workout_status_auth_changed">Gezondheidstoestemmingen gewijzigd; work-out niet opgeslagen.</string>
+    <string name="wear_workout_status_failed">Work-out kon niet worden voltooid.</string>
+</resources>

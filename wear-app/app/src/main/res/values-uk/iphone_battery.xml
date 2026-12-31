@@ -1,0 +1,10 @@
+<resources>
+    <string name="iphone_battery">Заряд iPhone</string>
+    <string name="iphone_battery_low">Нижній поріг</string>
+    <string name="iphone_battery_high">Верхній поріг</string>
+    <string name="iphone_battery_low_alert">Низький заряд · %1$d%%</string>
+    <string name="iphone_battery_high_alert">Заряд досяг %1$d%%</string>
+    <string name="iphone_battery_reset" formatted="false">Повернути 20% і 100%</string>
+    <string name="wear_iphone_battery">iPhone · %1$d%%</string>
+    <string name="wear_iphone_battery_charging">Заряджається</string>
+</resources>

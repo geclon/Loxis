@@ -86,6 +86,15 @@ final class HealthDashboardTileSourceTests: XCTestCase {
         let observations = HealthTrendSeries.observations(records: rows, nights: [], energy: [], metric: .totalKcal, now: now, calendar: calendar)
         let slots = HealthTrendSeries.slots(observations, metric: .totalKcal, source: "wear", period: .week, now: now, calendar: calendar)
         XCTAssertEqual(slots.compactMap(\.value), [515, 415])
+        XCTAssertEqual(HealthDailyTotals.calorieTileTrend(in: rows, now: now, calendar: calendar), [515, 415])
+        XCTAssertTrue(HealthDailyTotals.calorieTileTrend(in: [yesterday], now: now, calendar: calendar).isEmpty)
+        let otherBasis = cal(-70_000, -10_000, ["kcal": 201, "active": 1])
+        let otherSource = cal(-70_000, -10_000, ["kcal": 202, "includesBmr": 1], "samsung")
+        let dayBeforeGap = cal(-86_470_000, -86_410_000, ["kcal": 203, "includesBmr": 1])
+        for previous in [otherBasis, otherSource, dayBeforeGap] {
+            XCTAssertEqual(HealthDailyTotals.calorieTileTrend(in: [previous, received, latest], now: now,
+                                                              calendar: calendar), [415])
+        }
     }
 
     func testWatchCalorieCaptureDateAfterTravelAndFutureRowsAreNotToday() throws {

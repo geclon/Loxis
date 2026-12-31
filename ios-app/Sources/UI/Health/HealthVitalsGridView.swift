@@ -1266,7 +1266,7 @@ struct HealthVitalsGridView: View {
             let key = latest.values["rmssdMs"] != nil ? "rmssdMs" : "sdnnMs"
             return numericSeries(for: kind, key: key, records: records)
         case "distance": return numericSeries(for: kind, key: "meters", records: records)
-        case "calories": return numericSeries(for: kind, key: "kcal", records: records)
+        case "calories": return HealthDailyTotals.calorieTileTrend(in: records)
         case "floors": return numericSeries(for: kind, key: "floors", records: records)
         case "breathing": return numericSeries(for: kind, key: "durationSec", records: records)
         case "mfbia": return numericSeries(for: kind, key: "impedance50KOhm", records: records)
