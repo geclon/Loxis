@@ -7,7 +7,7 @@ import XCTest
 
 final class FeatureChannelProtocolTests: XCTestCase {
     private let golden = [
-        "0101000000000000000006000100ffa70100",
+        "0101000000000000000006000100ffa70300",
         "0102020000000000000005000125000000",
         "0110000001000000000003005a0201",
         "012000000201000034120200030a",
@@ -26,6 +26,7 @@ final class FeatureChannelProtocolTests: XCTestCase {
         "01600000100000003a12010000",
         "01610200110000003a12010000",
         "011100000d0000000000010056",
+        "0162000012000000000037005746443a424c45327c3132397c746f6b656e7c31313131313131312d313131312d313131312d313131312d313131313131313131313131",
     ]
 
     private func hex(_ value: String) -> Data {
@@ -86,6 +87,19 @@ final class FeatureChannelProtocolTests: XCTestCase {
         XCTAssertTrue(FeatureFrameType.battery.allows(fromWatch: true, mask: .battery))
         XCTAssertFalse(FeatureFrameType.battery.allows(fromWatch: false, mask: .all))
         XCTAssertFalse(FeatureFrameType.battery.allows(fromWatch: true, mask: []))
+    }
+
+    func testDirectFileDropNegotiatedOnlyPhoneToWatch() throws {
+        let legacy = FeatureMask.all.subtracting(.directFileDrop)
+        let type = FeatureFrameType.directFileDrop
+        XCTAssertTrue(type.allows(fromWatch: false, mask: .all))
+        XCTAssertFalse(type.allows(fromWatch: true, mask: .all))
+        for (watch, phone) in [(legacy, FeatureMask.all), (.all, legacy)] {
+            let ready = try FeatureNegotiation.ready(for: FeatureNegotiation.hello(supported: watch), supported: phone)
+            let mask = try FeatureNegotiation.agreed(from: ready, offered: watch)
+            XCTAssertFalse(type.allows(fromWatch: false, mask: mask))
+        }
+        XCTAssertThrowsError(try FeatureHeader(type: type, sequence: 1, requestId: 1, payloadLength: 20))
     }
 
     func testGoldenVectors() throws {

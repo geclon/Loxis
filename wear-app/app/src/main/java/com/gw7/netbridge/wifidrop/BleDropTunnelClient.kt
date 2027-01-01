@@ -1,10 +1,12 @@
 package com.gw7.netbridge.wifidrop
 
+import android.bluetooth.BluetoothSocket
 import android.net.ConnectivityManager
 import android.net.Network
 import com.gw7.netbridge.diagnostics.WearDiagnostics
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InputStream
 import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -16,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -41,7 +44,9 @@ class BleDropTunnelClient(
     private val inProcessRequestHandler: (HttpRequest) -> WifiWatchFileServer.InProcessResponse,
     private val onActivity: () -> Unit = {},
     private val onBleTransferActive: () -> Unit = {},
-    private val socketFactory: (() -> Socket)? = null
+    private val socketFactory: (() -> Socket)? = null,
+    private val directSocketFactory: (() -> BluetoothSocket)? = null,
+    private val directGrant: String? = null
 ) : WifiDropHttpTransport, AutoCloseable {
     private val closed = AtomicBoolean()
     private val started = AtomicBoolean()
@@ -52,8 +57,12 @@ class BleDropTunnelClient(
     private val workers = ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS, ArrayBlockingQueue(8))
     private val outbound = ThreadPoolExecutor(0, 1, 1, TimeUnit.SECONDS, ArrayBlockingQueue(16))
     private val writeLock = Any()
+    private val directWriteDeadline = if (directSocketFactory != null)
+        ScheduledThreadPoolExecutor(1) { task -> Thread(task, "L Drop direct write deadline").apply { isDaemon = true } }
+            .apply { removeOnCancelPolicy = true } else null
     private val lastBurst = AtomicLong(Long.MIN_VALUE)
     @Volatile private var socket: Socket? = null
+    @Volatile private var directSocket: BluetoothSocket? = null
 
     val isConnected: Boolean
         get() = handshake.isDone && !handshake.isCompletedExceptionally && !closed.get()
@@ -61,24 +70,48 @@ class BleDropTunnelClient(
     fun connect(): String? {
         if (!started.compareAndSet(false, true) || closed.get()) throw IOException("BLE Drop tunnel cannot be started")
         try {
-            val connection = socketFactory?.invoke() ?: run {
-                val network = connectivityManager?.let(::findSysProxyBluetoothNetwork)
-                    ?: throw BleSysProxyUnavailableException("Bluetooth SysProxy network is unavailable")
-                network.socketFactory.createSocket()
+            val input: InputStream
+            if (directSocketFactory != null) {
+                require(!directGrant.isNullOrBlank())
+                val connection = directSocketFactory.invoke()
+                directSocket = connection
+                if (closed.get()) { connection.close(); throw IOException("BLE Drop tunnel is closed") }
+                val pending = AtomicBoolean(true)
+                // BluetoothSocket.connect() is blocking and has no timeout
+                // overload. close() interrupts it even on a stuck platform call.
+                val watchdog = thread(name = "L Drop direct connect deadline", isDaemon = true) {
+                    try {
+                        Thread.sleep(8_000)
+                        if (pending.compareAndSet(true, false)) runCatching { connection.close() }
+                    } catch (_: InterruptedException) { }
+                }
+                try {
+                    connection.connect()
+                    if (!pending.compareAndSet(true, false) || closed.get()) throw IOException("BLE Drop direct connect timed out")
+                } finally {
+                    pending.set(false)
+                    watchdog.interrupt()
+                }
+                input = connection.inputStream
+            } else {
+                val connection = socketFactory?.invoke() ?: run {
+                    val network = connectivityManager?.let(::findSysProxyBluetoothNetwork)
+                        ?: throw BleSysProxyUnavailableException("Bluetooth SysProxy network is unavailable")
+                    network.socketFactory.createSocket()
+                }
+                socket = connection
+                if (closed.get()) { connection.close(); throw IOException("BLE Drop tunnel is closed") }
+                connection.tcpNoDelay = true
+                if (!connection.isConnected) {
+                    connection.connect(InetSocketAddress(InetAddress.getByName(BLE_DROP_LOOPBACK_HOST), BLE_DROP_LOOPBACK_PORT), 8_000)
+                }
+                input = connection.getInputStream()
             }
-            socket = connection
-            if (closed.get()) {
-                connection.close()
-                throw IOException("BLE Drop tunnel is closed")
-            }
-            connection.tcpNoDelay = true
-            if (!connection.isConnected) {
-                connection.connect(InetSocketAddress(InetAddress.getByName(BLE_DROP_LOOPBACK_HOST), BLE_DROP_LOOPBACK_PORT), 8_000)
-            }
-            thread(name = "L Drop BLE reader", isDaemon = true) { readLoop(connection) }
+            thread(name = "L Drop BLE reader", isDaemon = true) { readLoop(input) }
             val hello = JSONObject().put("token", token).put("deviceName", deviceName)
                 .put("hasAllFilesAccess", hasAllFilesAccess).put("hasMediaAccess", hasMediaAccess)
                 .put("chunkSize", BLE_DROP_CHUNK_SIZE)
+            if (directGrant != null) hello.put("directGrant", directGrant)
             send(LDropBleFraming.HELLO, 0, hello.toString().encodeToByteArray())
             return await(handshake, 8)
         } catch (failure: Exception) {
@@ -146,16 +179,18 @@ class BleDropTunnelClient(
         val frame = LDropBleFraming.encodeFrame(type, id, body)
         synchronized(writeLock) {
             if (closed.get()) throw IOException("BLE Drop tunnel is closed")
-            val output = socket?.getOutputStream() ?: throw IOException("BLE Drop socket is unavailable")
-            output.write(frame)
-            output.flush()
+            val output = directSocket?.outputStream ?: socket?.getOutputStream() ?: throw IOException("BLE Drop socket is unavailable")
+            val deadline = directWriteDeadline?.schedule({ close() }, 15, TimeUnit.SECONDS)
+            try {
+                output.write(frame)
+                output.flush()
+            } finally { deadline?.cancel(false) }
         }
     }
 
-    private fun readLoop(connection: Socket) {
+    private fun readLoop(input: InputStream) {
         try {
             val reader = LDropBleFrameReader()
-            val input = connection.getInputStream()
             val buffer = ByteArray(BLE_DROP_CHUNK_SIZE)
             while (!closed.get()) {
                 val count = input.read(buffer)
@@ -237,11 +272,13 @@ class BleDropTunnelClient(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         runCatching { socket?.close() }
+        runCatching { directSocket?.close() }
         val failure = IOException("BLE Drop tunnel closed")
         handshake.completeExceptionally(failure)
         pending.values.forEach { it.completeExceptionally(failure) }
         inbound.values.forEach { it.cancel(true) }
         workers.shutdownNow()
         outbound.shutdownNow()
+        directWriteDeadline?.shutdownNow()
     }
 }

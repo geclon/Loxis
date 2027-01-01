@@ -29,6 +29,18 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
     let l2cap: WearSysProxyL2capSessionController
     #if os(iOS)
     let feature: WearSysProxyFeatureBridge
+    private lazy var directBleDrop = DirectBleDropListener(
+        queue: bleQueue,
+        currentRoute: { [weak self] in
+            guard let self else { return nil }
+            return self.onBleQueue {
+                guard let route = self.keepAlive.fileControlRoute,
+                      self.featureChannel.supportsDirectFileDrop(route: route, generation: self.sessionGeneration) else { return nil }
+                return route
+            }
+        },
+        handler: { [weak self] in self?.internalLoopbackHandler as? BleDropTunnelServer }
+    )
     #endif
 
     public static let stoppedStatusSentinel = "Off"
@@ -310,6 +322,14 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
             feature.setPeer(nil) // Revalidate using the remaining BLE evidence, never a departed L2CAP peer.
             #endif
             if currentDiagnostic?.code.isInternetProxyOnly == true { setDiagnostic(nil) }
+            if connectionState == .serviceUnavailable {
+                if connector.watchPeripheral?.state == .connected {
+                    setConnectionState(.active)
+                } else if connector.watchPeripheral == nil {
+                    setConnectionState(.searching)
+                    connector.beginSearch()
+                }
+            }
         }
     }
 
@@ -443,6 +463,13 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
 
         if let existing = preservedConnectedWatch, connector.watchPeripheral === existing {
             existing.delegate = self
+            if !proxyInternetEnabled {
+                setConnectionState(.active)
+                #if os(iOS)
+                feature.refreshConnectedPeer()
+                #endif
+                return
+            }
             gatt.discoverAttempts = 1
             setConnectionState(.discovering)
             onStateChange(false, true, "Checking for ProxyGattServer on existing BLE ACL...")
@@ -474,6 +501,7 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
             self.shouldRun = false
             self.connector.cancelLivePeerAttachment()
             #if os(iOS)
+            self.directBleDrop.stop()
             self.feature.resetLink()
             #endif
             self.keepAlive.pendingWiFiDropNotify = nil
@@ -554,6 +582,49 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
     }
 
     public var fileControlRoute: FileControlRoute? { onBleQueue { keepAlive.fileControlRoute } }
+
+    #if os(iOS)
+    /// Legacy watch builds can still use their original IP tunnel when it is
+    /// already active. Local mode uses a distinct encrypted L2CAP publication.
+    public func supportsDirectBluetoothDrop(route: FileControlRoute) -> Bool {
+        onBleQueue { featureChannel.supportsDirectFileDrop(route: route, generation: sessionGeneration) }
+    }
+
+    public func sendBluetoothDropWake(token: String, route: FileControlRoute) async -> Bool {
+        await withCheckedContinuation { continuation in
+            bleQueue.async { [self] in
+                guard keepAlive.fileControlRoute == route else { continuation.resume(returning: false); return }
+                guard featureChannel.supportsDirectFileDrop(route: route, generation: sessionGeneration) else {
+                    // Older peers support only the original IP tunnel. Do not
+                    // publish an unsupported PSM or advertise false readiness.
+                    let legacy = proxyInternetEnabled && l2cap.v1Session?.isChannelOpen == true &&
+                        WiFiDropBleSignal.encodeBleWake(token: token).map {
+                            keepAlive.sendWiFiDropNotification($0, to: route, peripheral: peripheralManager)
+                        } == true
+                    continuation.resume(returning: legacy)
+                    return
+                }
+                if directBleDrop.active(for: route) { continuation.resume(returning: true); return }
+                directBleDrop.prepare(for: route) { [self] psm in
+                    guard psm != nil, let (nonce, payload) = directBleDrop.makeGrant(token: token, route: route) else {
+                        directBleDrop.stop()
+                        continuation.resume(returning: false); return
+                    }
+                    let admitted = featureChannel.sendDirectFileDrop(payload, route: route, generation: sessionGeneration) { [weak self] in
+                        self?.directBleDrop.isGrantCurrent(nonce, route: route) == true
+                    }
+                    if !admitted { directBleDrop.stop() }
+                    continuation.resume(returning: admitted)
+                }
+            }
+        }
+    }
+
+    public func stopDirectBluetoothDrop() {
+        bleQueue.async { self.directBleDrop.stop() }
+    }
+    #endif
+
 
     @discardableResult
     public func sendWiFiDropControlPayload(_ payload: Data, to route: FileControlRoute) -> Bool {

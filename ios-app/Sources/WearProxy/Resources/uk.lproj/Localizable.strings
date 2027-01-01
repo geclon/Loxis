@@ -572,7 +572,7 @@
 "ble.drop.busy" = "Bluetooth L Drop зайнятий.";
 "ble.drop.timeout" = "Годинник не відповів через Bluetooth.";
 "diag.bluetoothDropUnavailable.title" = "Bluetooth L Drop недоступний";
-"diag.bluetoothDropUnavailable.hint" = "Підключіть годинник до Bluetooth-мосту SysProxy і повторіть спробу.";
+"diag.bluetoothDropUnavailable.hint" = "Підключіть годинник до Bluetooth у Loxis і повторіть спробу.";
 "update.install" = "Оновити до %@ через SideStore";
 "update.unavailable" = "Не вдалося відкрити SideStore";
 "update.download" = "Завантажити IPA";

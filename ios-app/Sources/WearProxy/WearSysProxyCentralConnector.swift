@@ -634,6 +634,13 @@ internal final class WearSysProxyCentralConnector {
             if let restored = watchPeripheral {
                 if restored.state == .connected {
                     restored.delegate = manager
+                    if !manager.proxyInternetEnabled {
+                        manager.setConnectionState(.active)
+                        #if os(iOS)
+                        manager.feature.refreshConnectedPeer()
+                        #endif
+                        return
+                    }
                     if !manager.l2cap.isL2capSessionActiveOrStarting && !manager.acl.isAclResetTeardownInProgress {
                         manager.gatt.discoverAttempts = 1
                         manager.setConnectionState(.discovering)
@@ -760,6 +767,13 @@ internal final class WearSysProxyCentralConnector {
         stopConnectTimeoutTimer()
         expectedDisconnectIDs.remove(peripheral.identifier)
         clearConnectTimedOut(peripheral.identifier)
+        if !manager.proxyInternetEnabled {
+            // Local encrypted features and HealthMailbox own their own GATT
+            // services. Discovering ProxyGattServer here can race them.
+            manager.connector.reconnectAttempt = 0
+            manager.setConnectionState(.active)
+            return
+        }
         if manager.keepAlive.canRetryProxyFallback {
             manager.setConnectionState(.active)
             manager.gatt.probeLegacyProxyAfterKeepAliveRetries(on: peripheral)
@@ -899,6 +913,13 @@ internal final class WearSysProxyCentralConnector {
     func recoverCentralSearchAfterKeepAliveLoss() {
         guard !manager.l2cap.isL2capSessionActiveOrStarting else { return }
         if let watch = watchPeripheral, watch.state == .connected {
+            if !manager.proxyInternetEnabled {
+                manager.setConnectionState(.active)
+                #if os(iOS)
+                manager.feature.refreshConnectedPeer()
+                #endif
+                return
+            }
             manager.gatt.discoverAttempts = 1
             manager.setConnectionState(.discovering)
             manager.gatt.startDiscoveryTimeoutTimer(for: watch)

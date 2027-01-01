@@ -611,6 +611,24 @@ public final class FeatureChannel {
         return try FeatureFrame(header: header, payload: payload)
     }
 
+    // Called only on this delegate queue. Bind the encrypted indication to
+    // the exact authenticated route, not the legacy KeepAlive characteristic.
+    func supportsDirectFileDrop(route: FileControlRoute, generation: Int) -> Bool {
+        agreed.contains(.directFileDrop) && activeFileControlRoute(generation: generation) == route
+    }
+
+    func sendDirectFileDrop(_ payload: Data, route: FileControlRoute, generation: Int,
+                            isGrantCurrent: @escaping () -> Bool) -> Bool {
+        guard supportsDirectFileDrop(route: route, generation: generation) else { return false }
+        let deadline = now + 12
+        let window = FeatureDispatchWindow(canStart: { [weak self] in
+            self?.activeFileControlRoute(generation: generation) == route && isGrantCurrent()
+        }, deadline: deadline)
+        guard enqueue(.directFileDrop, payload, requestId: 0, window: window) == .ok else { return false }
+        pump()
+        return true
+    }
+
     private func enqueue(_ type: FeatureFrameType, _ payload: Data, requestId: UInt16,
                          window: FeatureDispatchWindow? = nil) -> FeatureStatus {
         guard phase == .active, txSequence <= UInt64(UInt32.max), type.allows(fromWatch: false, mask: agreed) else {
@@ -622,7 +640,7 @@ public final class FeatureChannel {
         let item = Outbound(type: type, payload: payload, requestId: requestId, window: window, deadline: deadline)
         // Leave a slot available for the incoming frame's reply while assembling it.
         let reserved = pendingAsyncReplies + (fragments.deadline == nil ? 0 : 1)
-        let isControlRequest = type.isFinder || type == .health || (type == .quietState && requestId != 0)
+        let isControlRequest = type.isFinder || type == .health || type == .directFileDrop || (type == .quietState && requestId != 0)
         guard tx.offer(item, priority: type.flags == 2 || isControlRequest,
                        inFlight: transfer != nil, reserved: reserved) else { return .busy }
         return .ok

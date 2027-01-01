@@ -62,5 +62,19 @@ class WifiDropBleSignalTest {
         assertArrayEquals("WFD:BLE_REQ".encodeToByteArray(), WifiDropBleSignal.encodeBleWakeRequest())
     }
 
+    @Test
+    fun directWakeIsVersionedAndCanonical() {
+        val grant = "11111111-1111-1111-1111-111111111111"
+        val payload = "WFD:BLE2|129|token|$grant".encodeToByteArray()
+        assertEquals(WifiDropBleSignal.DirectBleWake(129, "token", grant),
+            WifiDropBleSignal.parseDirectBleWake(payload))
+        assertNull(WifiDropBleSignal.parseBleWake(payload))
+        for (invalid in listOf("WFD:BLE2|0|token|$grant", "WFD:BLE2|0129|token|$grant",
+            "WFD:BLE2|65536|token|$grant", "WFD:BLE2|129|token|invalid", "WFD:BLE2|129|a b|$grant",
+            "WFD:BLE2|129|token|$grant|x", "WFD:BLE|token")) {
+            assertNull(invalid, WifiDropBleSignal.parseDirectBleWake(invalid.encodeToByteArray()))
+        }
+    }
+
     private fun parse(payload: String) = WifiDropBleSignal.parseWake(payload.encodeToByteArray())
 }

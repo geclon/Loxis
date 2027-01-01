@@ -572,7 +572,7 @@
 "ble.drop.busy" = "Bluetooth L Drop ist beschäftigt.";
 "ble.drop.timeout" = "Die Watch hat über Bluetooth nicht geantwortet.";
 "diag.bluetoothDropUnavailable.title" = "Bluetooth L Drop nicht verfügbar";
-"diag.bluetoothDropUnavailable.hint" = "Verbinden Sie Ihre Watch mit der SysProxy-Bluetooth-Brücke und versuchen Sie es erneut.";
+"diag.bluetoothDropUnavailable.hint" = "Verbinden Sie Ihre Watch mit der Bluetooth-Verbindung in Loxis und versuchen Sie es erneut.";
 "update.install" = "In SideStore auf %@ aktualisieren";
 "update.unavailable" = "SideStore konnte nicht geöffnet werden";
 "update.download" = "IPA laden";

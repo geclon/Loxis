@@ -308,7 +308,7 @@ internal final class WearSysProxyGattProxyConfigController {
     // MARK: - CBPeripheralDelegate
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard manager.shouldRun, !manager.acl.isAclResetTeardownInProgress,
+        guard manager.proxyInternetEnabled, manager.shouldRun, !manager.acl.isAclResetTeardownInProgress,
               invalidHandleRecovery != .blocked else { return }
         guard manager.connector.watchPeripheral?.identifier == peripheral.identifier else { return }
         stopDiscoveryTimeoutTimer()
@@ -407,7 +407,7 @@ internal final class WearSysProxyGattProxyConfigController {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
-        guard !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress else { return }
+        guard manager.proxyInternetEnabled, !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress else { return }
         guard peripheral.state == .connected else { return }
         guard WearSysProxyManager.shouldAcceptModifiedServices(
             peripheralID: peripheral.identifier,
@@ -454,7 +454,7 @@ internal final class WearSysProxyGattProxyConfigController {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard manager.shouldRun, !manager.acl.isAclResetTeardownInProgress,
+        guard manager.proxyInternetEnabled, manager.shouldRun, !manager.acl.isAclResetTeardownInProgress,
               invalidHandleRecovery != .blocked,
               manager.connector.watchPeripheral?.identifier == peripheral.identifier,
               service.uuid == WearSysProxyManager.serviceUUID else { return }

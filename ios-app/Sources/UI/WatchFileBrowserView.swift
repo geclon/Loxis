@@ -238,7 +238,7 @@ struct WatchFileBrowserView: View {
     }
 
     private var connectionWaiting: some View {
-        let hasBluetooth = bridge.isConnected || bridge.wearProxyConnected
+        let hasBluetooth = bridge.controlsReady || bridge.isConnected || bridge.wearProxyConnected
         return VStack(spacing: 16) {
             Text(LoxisL10n.tr(usesBluetooth ? "files.transport.bluetooth" : "files.transport.wifi"))
                 .font(.footnote.weight(.medium))
@@ -382,7 +382,11 @@ struct WatchFileBrowserView: View {
                     .font(.footnote.weight(.semibold))
                     .buttonStyle(.bordered)
                 } else if diagnostic.code == .bluetoothDropUnavailable {
-                    Button(LoxisL10n.tr("bridge.action.retry_sysproxy")) { bridge.retryWearSysProxy() }
+                    Button(LoxisL10n.tr("common.retry")) {
+                        importError = nil
+                        awaitingAutomaticConnection = true
+                        connectionAttempt &+= 1
+                    }
                         .font(.footnote.weight(.semibold))
                         .buttonStyle(.bordered)
                 }

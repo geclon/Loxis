@@ -445,6 +445,17 @@ class FeatureChannel internal constructor(
                 val result = peer?.let { filterHandler?.invoke(it, sessionId, frame.payload) }
                 reply(FeatureFrameType.FILTER_REPLY, result ?: FeatureStatus.UNAVAILABLE.encode())
             }
+            FeatureFrameType.DIRECT_FILE_DROP -> {
+                val current = gatt?.takeIf { phase == Phase.ACTIVE && isActiveGatt(it) && isBonded() }
+                val wake = com.gw7.netbridge.wifidrop.WifiDropBleSignal.parseDirectBleWake(frame.payload)
+                if (current != null && wake != null) {
+                    val capturedSession = sessionId
+                    com.gw7.netbridge.wifidrop.WifiDropService.startFromDirectBleTunnelWake(context, current.device, wake) {
+                        phase == Phase.ACTIVE && gatt === current && isActiveGatt(current) && isBonded() &&
+                            sessionId == capturedSession && agreed and FeatureMask.DIRECT_FILE_DROP != 0L
+                    }
+                }
+            }
             FeatureFrameType.PHONE_BATTERY -> phoneBatteryHandler?.invoke(frame.phoneBattery(), frame.phoneBatteryCharging())
             FeatureFrameType.FIND -> reply(FeatureFrameType.FIND_RESULT,
                 (findHandler?.invoke(frame.find()) ?: FeatureStatus.UNAVAILABLE).encode())

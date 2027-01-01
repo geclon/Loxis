@@ -58,6 +58,14 @@ public final class BleDropTunnelServer: WearSysProxyLoopbackHandler, @unchecked 
         let hasAllFilesAccess: Bool
         let hasMediaAccess: Bool
         let chunkSize: Int
+        let directGrant: String?
+    }
+
+    private struct DirectAuthorization {
+        let expectedToken: String
+        let expectedGrant: String
+        let expiry: TimeInterval
+        let isRouteCurrent: () -> Bool
     }
 
     private typealias Reply = CheckedContinuation<(Data, HTTPURLResponse), Error>
@@ -83,6 +91,8 @@ public final class BleDropTunnelServer: WearSysProxyLoopbackHandler, @unchecked 
         let id: UUID
         let writer: any WearSysProxyLoopbackWriter
         let reader = LDropBleFrameReader()
+        let direct: DirectAuthorization?
+        var isRouteCurrent: Bool { direct?.isRouteCurrent() ?? true }
         var peer: BleWatchPeer?
         var helloAckDelivery = HelloAckDelivery()
         var rejected = false
@@ -93,9 +103,10 @@ public final class BleDropTunnelServer: WearSysProxyLoopbackHandler, @unchecked 
         var pending: [Int32: (operation: UUID, reply: Reply, active: Bool)] = [:]
         var inbound: [Int32: Bool] = [:]
 
-        init(id: UUID, writer: any WearSysProxyLoopbackWriter) {
+        init(id: UUID, writer: any WearSysProxyLoopbackWriter, direct: DirectAuthorization?) {
             self.id = id
             self.writer = writer
+            self.direct = direct
         }
     }
 
@@ -172,14 +183,35 @@ public final class BleDropTunnelServer: WearSysProxyLoopbackHandler, @unchecked 
 
     public func handleLoopbackConnect(streamId: UInt32, writer: any WearSysProxyLoopbackWriter)
         -> WearSysProxyLoopbackCallbacks? {
+        connect(writer: writer, direct: nil)
+    }
+
+    func handleDirectConnect(writer: any WearSysProxyLoopbackWriter, expectedToken: String,
+                             expectedGrant: String, expiry: TimeInterval,
+                             isRouteCurrent: @escaping () -> Bool) -> WearSysProxyLoopbackCallbacks? {
+        connect(writer: writer, direct: DirectAuthorization(expectedToken: expectedToken, expectedGrant: expectedGrant,
+                    expiry: expiry, isRouteCurrent: isRouteCurrent))
+    }
+
+    private func connect(writer: any WearSysProxyLoopbackWriter, direct: DirectAuthorization?)
+        -> WearSysProxyLoopbackCallbacks? {
         let id = UUID()
         let budget = InputBufferBudget()
         queue.async {
+            if let direct {
+                guard direct.expiry > ProcessInfo.processInfo.systemUptime, direct.isRouteCurrent() else {
+                    writer.close()
+                    return
+                }
+                // A routed, one-use direct grant takes precedence over a stale
+                // legacy TCP connection while opening a new local file session.
+                if let old = self.connection, old.direct == nil { self.finish(old, closeWriter: true) }
+            }
             guard self.connection == nil else {
                 writer.close()
                 return
             }
-            self.connection = Connection(id: id, writer: writer)
+            self.connection = Connection(id: id, writer: writer, direct: direct)
             self.queue.asyncAfter(deadline: .now() + 12) { [weak self] in
                 guard let self, let connection = self.connection, connection.id == id,
                       connection.peer == nil else { return }
@@ -202,11 +234,17 @@ public final class BleDropTunnelServer: WearSysProxyLoopbackHandler, @unchecked 
         })
     }
 
-    public func waitForConnectedPeer(timeoutSeconds: TimeInterval) async -> BleWatchPeer? {
+    public func waitForConnectedPeer(timeoutSeconds: TimeInterval, requiredDirect: Bool? = nil) async -> BleWatchPeer? {
         let deadline = ProcessInfo.processInfo.systemUptime + max(0, timeoutSeconds)
         while !Task.isCancelled {
             let peer: BleWatchPeer? = await withCheckedContinuation { continuation in
-                queue.async { continuation.resume(returning: self.connection?.peer) }
+                queue.async {
+                    guard let connection = self.connection, connection.isRouteCurrent,
+                          requiredDirect == nil || requiredDirect == (connection.direct != nil) else {
+                        continuation.resume(returning: nil); return
+                    }
+                    continuation.resume(returning: connection.peer)
+                }
             }
             if let peer { return Task.isCancelled ? nil : peer }
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
@@ -233,7 +271,7 @@ public final class BleDropTunnelServer: WearSysProxyLoopbackHandler, @unchecked 
             try await withCheckedThrowingContinuation { reply in
                 queue.async {
                     guard !cancellation.isCancelled else { reply.resume(throwing: CancellationError()); return }
-                    guard let connection = self.connection, connection.peer != nil else {
+                    guard let connection = self.connection, connection.peer != nil, connection.isRouteCurrent else {
                         reply.resume(throwing: TunnelError.disconnected)
                         return
                     }
@@ -278,6 +316,7 @@ public final class BleDropTunnelServer: WearSysProxyLoopbackHandler, @unchecked 
                 let frames = try connection.reader.feed(data)
                 for frame in frames {
                     guard self.connection === connection, !connection.rejected else { break }
+                    guard connection.isRouteCurrent else { throw TunnelError.disconnected }
                     try self.handle(frame, on: connection)
                 }
                 // A single TCP payload can contain HELLO and bytes from the next frame.
@@ -313,12 +352,13 @@ public final class BleDropTunnelServer: WearSysProxyLoopbackHandler, @unchecked 
             let connectionID = connection.id
             workers.async {
                 let shouldRun = self.queue.sync {
-                    self.connection?.id == connectionID && self.connection?.inbound[id] == true
+                    self.connection?.id == connectionID && self.connection?.inbound[id] == true &&
+                        self.connection?.isRouteCurrent == true
                 }
                 let response = shouldRun ? self.onRequest(request) : nil
                 self.queue.async {
                     guard let current = self.connection, current.id == connectionID,
-                          current.inbound.removeValue(forKey: id) == true, let response else { return }
+                          current.inbound.removeValue(forKey: id) == true, current.isRouteCurrent, let response else { return }
                     if active { self.onActivity?() }
                     self.sendResponse(response, id: id, on: current)
                 }
@@ -347,7 +387,10 @@ public final class BleDropTunnelServer: WearSysProxyLoopbackHandler, @unchecked 
 
     private func handleHello(_ payload: Data, on connection: Connection) throws {
         guard let hello = try? JSONDecoder().decode(Hello.self, from: payload),
-              hello.chunkSize > 0, validateToken(hello.token) else {
+              hello.chunkSize > 0, validateToken(hello.token),
+              connection.direct.map({ $0.expectedToken == hello.token &&
+                  $0.expectedGrant == hello.directGrant && ProcessInfo.processInfo.systemUptime <= $0.expiry &&
+                  $0.isRouteCurrent() }) ?? (hello.directGrant == nil) else {
             connection.rejected = true
             send(.helloAck, id: 0, payload: Data(#"{"ok":false}"#.utf8), on: connection)
             if !connection.paused { closeRejectedPeerAfterReply(connection) }
@@ -409,6 +452,7 @@ public final class BleDropTunnelServer: WearSysProxyLoopbackHandler, @unchecked 
     }
 
     private func drain(_ connection: Connection) {
+        guard connection.isRouteCurrent else { finish(connection, closeWriter: true); return }
         while !connection.paused, !connection.outbound.isEmpty {
             let frame = connection.outbound.removeFirst()
             connection.queuedBytes -= frame.data.count

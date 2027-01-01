@@ -24,6 +24,20 @@ final class WiFiDropTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
     }
 
+    func testDirectBluetoothWakeRequiresCanonicalPsmAndGrant() throws {
+        let grant = "11111111-1111-1111-1111-111111111111"
+        let data = try XCTUnwrap(WiFiDropBleSignal.encodeDirectBleWake(psm: 129, token: "token", grant: grant))
+        XCTAssertEqual(data, Data("WFD:BLE2|129|token|\(grant)".utf8))
+        XCTAssertEqual(WiFiDropBleSignal.parseDirectBleWake(data)?.psm, 129)
+        XCTAssertEqual(WiFiDropBleSignal.parseDirectBleWake(data)?.grant, grant)
+        XCTAssertNil(WiFiDropBleSignal.parseBleWake(data))
+        for invalid in ["WFD:BLE2|0|token|\(grant)", "WFD:BLE2|0129|token|\(grant)",
+                        "WFD:BLE2|65536|token|\(grant)", "WFD:BLE2|129|token|invalid",
+                        "WFD:BLE2|129|a b|\(grant)", "WFD:BLE2|129|token|\(grant)|x"] {
+            XCTAssertNil(WiFiDropBleSignal.parseDirectBleWake(Data(invalid.utf8)))
+        }
+    }
+
     func testBleSignalMatchesWatchWireFormat() throws {
         let token = "0123456789abcdef0123456789abcdef"
         let encoded = try XCTUnwrap(WiFiDropBleSignal.encodeWake(host: "192.168.1.35", port: 8099, token: token))

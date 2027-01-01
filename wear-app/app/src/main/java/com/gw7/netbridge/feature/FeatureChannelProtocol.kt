@@ -18,8 +18,9 @@ object FeatureMask {
     const val NOTIFICATION_FILTERS = 0x400L
     const val PHONE_BATTERY_STATE = 0x2000L
     const val HEALTH = 0x10000L
+    const val DIRECT_FILE_DROP = 0x20000L
     const val FAST_WATCH_BATTERY = 0x8000L
-    const val ALL = 0x1ffL or PHONE_BATTERY or NOTIFICATION_FILTERS or PHONE_BATTERY_STATE or FAST_WATCH_BATTERY or HEALTH
+    const val ALL = 0x1ffL or PHONE_BATTERY or NOTIFICATION_FILTERS or PHONE_BATTERY_STATE or FAST_WATCH_BATTERY or HEALTH or DIRECT_FILE_DROP
 }
 
 enum class FeatureStatus(val wire: Int) {
@@ -44,7 +45,7 @@ enum class FeatureFrameType(
     QUIET_STATE(0x50, 4..4), QUIET_ACK(0x51, 2..2, true),
     FILTER_REQUEST(0x34, 7..8), FILTER_REPLY(0x35, 1..128, true),
     HEALTH(0x60, 1..123), HEALTH_REPLY(0x61, 1..1, true),
-    PHONE_BATTERY(0x11, 1..2);
+    PHONE_BATTERY(0x11, 1..2), DIRECT_FILE_DROP(0x62, 1..128);
 
     val handshake: Boolean get() = this == HELLO || this == READY
     internal val finder: Boolean get() = this == FIND || this == FIND_RESULT || this == FIND_STOP
@@ -74,6 +75,7 @@ enum class FeatureFrameType(
             DISMISS, NOTIFICATION_ACK -> if (!fromWatch) FeatureMask.NOTIFICATIONS else return false
             CLIPBOARD_PUSH, CLIPBOARD_ACK -> FeatureMask.CLIPBOARD
             HEALTH, HEALTH_REPLY -> FeatureMask.HEALTH
+            DIRECT_FILE_DROP -> if (!fromWatch) FeatureMask.DIRECT_FILE_DROP else return false
             QUIET_STATE, QUIET_ACK -> FeatureMask.QUIET_MODE
         }
         return mask and required != 0L
@@ -97,7 +99,7 @@ data class FeatureHeader(
         require(payloadLength in type.lengths)
         require(requestId in when (type) {
             FeatureFrameType.HELLO, FeatureFrameType.READY, FeatureFrameType.BATTERY,
-            FeatureFrameType.PHONE_BATTERY, FeatureFrameType.FIND_STOP -> 0..0
+            FeatureFrameType.PHONE_BATTERY, FeatureFrameType.FIND_STOP, FeatureFrameType.DIRECT_FILE_DROP -> 0..0
             FeatureFrameType.QUIET_STATE -> 0..65535
             else -> 1..65535
         })
@@ -260,7 +262,7 @@ class FeatureFrame private constructor(val header: FeatureHeader, payload: ByteA
             FeatureFrameType.FIND -> if (!incoming) require(body.u8(0) in 1..3 && body.u8(1) in 1..10)
             FeatureFrameType.FILTER_REQUEST -> if (!incoming) require(NotificationFilterSync.validRequest(body))
             FeatureFrameType.FILTER_REPLY -> NotificationFilterSync.validateReply(body)
-            FeatureFrameType.HEALTH, FeatureFrameType.FIND_STOP -> Unit
+            FeatureFrameType.HEALTH, FeatureFrameType.FIND_STOP, FeatureFrameType.DIRECT_FILE_DROP -> Unit
             FeatureFrameType.NOTIFICATION -> require(notification().notificationId != 0L && body.u8(4) in 0..4)
             FeatureFrameType.DISMISS -> require(dismiss().notificationId != 0L)
             FeatureFrameType.CLIPBOARD_PUSH -> { clipboard(allowEmpty = incoming) }

@@ -360,7 +360,7 @@ class MainActivity : ComponentActivity() {
                 if (page == "settings") item("integrations-heading") {
                     WatchHeading(stringResource(R.string.wear_integrations), pageTitle = true)
                 }
-                if (page == "settings" || (page == "home" && (!connected || !hasBluetoothConnect || link.channelClosed))) {
+                if (page == "settings" || (page == "home" && (!connected || !hasBluetoothConnect || (link.channelClosed && !centralSnap.controlsReady)))) {
                     item("reconnect-ble") {
                         WatchListAction(
                             label = stringResource(if (hasBluetoothConnect) R.string.wear_reconnect_ble else R.string.wear_allow_ble),

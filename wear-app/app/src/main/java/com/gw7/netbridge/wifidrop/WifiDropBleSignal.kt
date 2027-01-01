@@ -19,6 +19,21 @@ object WifiDropBleSignal {
         return BleWake(token)
     }
 
+    data class DirectBleWake(val psm: Int, val token: String, val grant: String)
+
+    // Only parse from the encrypted FeatureChannel, never KeepAlive.
+    fun parseDirectBleWake(payload: ByteArray): DirectBleWake? {
+        val fields = payload.decodeToString().split('|', limit = 5)
+        if (fields.size != 4 || fields[0] != "WFD:BLE2") return null
+        val psm = fields[1].toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        if (fields[1] != psm.toString()) return null
+        val token = fields[2]
+        if (token.isEmpty() || token.length > 64 || token.any { it !in '!'..'~' || it == '|' }) return null
+        val grant = fields[3]
+        if (!grant.matches(Regex("[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}"))) return null
+        return DirectBleWake(psm, token, grant)
+    }
+
     fun encodeBleWakeRequest(): ByteArray = BLE_WAKE_REQUEST.encodeToByteArray()
 
     internal fun hasPrefix(payload: ByteArray): Boolean =

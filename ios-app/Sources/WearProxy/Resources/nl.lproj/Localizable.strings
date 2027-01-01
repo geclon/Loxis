@@ -542,7 +542,7 @@
 "ble.drop.busy" = "Bluetooth L Drop is bezet.";
 "ble.drop.timeout" = "Het horloge reageerde niet via Bluetooth.";
 "diag.bluetoothDropUnavailable.title" = "Bluetooth L Drop niet beschikbaar";
-"diag.bluetoothDropUnavailable.hint" = "Verbind je horloge met de SysProxy Bluetooth-bridge en probeer opnieuw.";
+"diag.bluetoothDropUnavailable.hint" = "Verbind je horloge met de Bluetooth in Loxis en probeer opnieuw.";
 "update.install" = "Werk bij naar %@ in SideStore";
 "update.unavailable" = "Kon SideStore niet openen";
 "update.download" = "IPA downloaden";

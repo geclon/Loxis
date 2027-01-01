@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothDevice
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -100,6 +102,8 @@ class WifiDropService : Service() {
     private var tunnel: BleDropTunnelClient? = null
     private var tunnelJob: Job? = null
     private var tunnelToken: String? = null
+    private var tunnelGrant: String? = null
+    private var directSession: DirectWake? = null
     private var activeWork: Job? = null
     private var wifiModeStarted = false
     private var lastBleWakeRequest: Long? = null
@@ -141,16 +145,26 @@ class WifiDropService : Service() {
         }
         val selected = transportMode(this)
         val fromBle = intent?.action == ACTION_BLE_WAKE
-        val fromTunnel = intent?.action == ACTION_BLE_TUNNEL_WAKE
+        val fromDirect = intent?.action == ACTION_DIRECT_BLE_TUNNEL_WAKE
+        val direct = if (fromDirect) consumeDirectWake(intent?.getStringExtra(EXTRA_GRANT)) else null
+        if (fromDirect && direct == null) {
+            if (server == null) stopSelf()
+            return START_NOT_STICKY
+        }
+        val fromTunnel = intent?.action == ACTION_BLE_TUNNEL_WAKE || fromDirect
+        val wakeToken = direct?.wake?.token ?: intent?.getStringExtra(EXTRA_TOKEN)
         val requested = when {
             fromBle -> LDropTransportMode.WIFI_FAST
             fromTunnel -> LDropTransportMode.BLUETOOTH_POWER_SAVING
             else -> selected
         }
         if (fromBle || fromTunnel) {
-            if (intent.getStringExtra(EXTRA_TOKEN).isNullOrBlank() ||
-                (fromBle && (intent.getStringExtra(EXTRA_HOST).isNullOrBlank() ||
-                    intent.getIntExtra(EXTRA_PORT, 0) !in 1..65535))) {
+            // A delayed legacy keepalive wake cannot replace an active encrypted CoC.
+            if (direct == null && directSession?.routeValid() == true &&
+                (tunnelJob?.isActive == true || tunnel?.isConnected == true)) return START_NOT_STICKY
+            if (wakeToken.isNullOrBlank() ||
+                (fromBle && (intent?.getStringExtra(EXTRA_HOST).isNullOrBlank() ||
+                    (intent?.getIntExtra(EXTRA_PORT, 0) ?: 0) !in 1..65535))) {
                 if (server == null) stopSelf()
                 return START_NOT_STICKY
             }
@@ -174,16 +188,16 @@ class WifiDropService : Service() {
             idleTimeoutMs.value = BLE_IDLE_TIMEOUT_MS
         }
         if (mode == LDropTransportMode.BLUETOOTH_POWER_SAVING) {
-            val token = if (fromTunnel) intent.getStringExtra(EXTRA_TOKEN) else null
-            if (fromTunnel && token != tunnelToken) {
+            val token = if (fromTunnel) wakeToken else null
+            if (fromTunnel && (token != tunnelToken || direct?.wake?.grant != tunnelGrant)) {
                 markActivity()
                 idleTimeoutMs.value = BLE_IDLE_TIMEOUT_MS
             }
             if (server == null) {
                 startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-                startBluetoothMode(token)
+                startBluetoothMode(token, direct)
             } else if (token != null) {
-                connectTunnel(token)
+                connectTunnel(token, direct)
             } else if (upload != null) {
                 if (session == null) requestBluetoothWake()
                 sendPendingWatchUpload()
@@ -191,9 +205,10 @@ class WifiDropService : Service() {
             return START_NOT_STICKY
         }
         if (fromBle) {
-            val host = checkNotNull(intent.getStringExtra(EXTRA_HOST))
-            val port = intent.getIntExtra(EXTRA_PORT, 0)
-            val token = checkNotNull(intent.getStringExtra(EXTRA_TOKEN))
+            val original = checkNotNull(intent)
+            val host = checkNotNull(original.getStringExtra(EXTRA_HOST))
+            val port = original.getIntExtra(EXTRA_PORT, 0)
+            val token = checkNotNull(original.getStringExtra(EXTRA_TOKEN))
             val wake = WifiDropBleSignal.Wake(host, port, token)
             val previousWake = bleWakePeer
             // The baseline Watch File Server generates its own token. Also recognize repeats
@@ -351,7 +366,7 @@ class WifiDropService : Service() {
         }
     }
 
-    private fun startBluetoothMode(token: String? = null) {
+    private fun startBluetoothMode(token: String? = null, direct: DirectWake? = null) {
         server = createFileServer()
         active = this
         markActivity()
@@ -359,11 +374,19 @@ class WifiDropService : Service() {
             WifiDropUiState(running = true, autoAccept = autoAccept, received = received,
                 transportMode = mode, mediaAccessGranted = hasMediaAccess(this@WifiDropService))
         }
-        if (token != null) connectTunnel(token) else requestBluetoothWake()
+        if (token != null) connectTunnel(token, direct) else requestBluetoothWake()
         watchIdleTimeout()
         scope.launch {
             while (isActive) {
                 if (filesDirty.getAndSet(false)) refreshFiles()
+                if (directSession?.routeValid() == false) {
+                    tunnel?.close()
+                    tunnelJob?.cancel()
+                    activeWork?.cancel()
+                    directSession = null
+                    tunnelGrant = null
+                    forgetPeer()
+                }
                 if (tunnelJob?.isActive != true && tunnel?.isConnected != true) {
                     if (session != null) forgetPeer()
                     updateUi { copy(bluetoothConnected = false) }
@@ -383,14 +406,19 @@ class WifiDropService : Service() {
         BleCentralKeepAliveService.requestPhoneBleDropWake()
     }
 
-    private fun connectTunnel(token: String) {
+    @SuppressLint("MissingPermission")
+    private fun connectTunnel(token: String, direct: DirectWake? = null) {
         val fileServer = server ?: return
-        if (tunnelToken == token && (tunnelJob?.isActive == true || tunnel?.isConnected == true)) return
+        if (direct != null && !direct.valid()) return
+        if (tunnelToken == token && tunnelGrant == direct?.wake?.grant &&
+            (tunnelJob?.isActive == true || tunnel?.isConnected == true)) return
         tunnelJob?.cancel()
         activeWork?.cancel()
         tunnel?.close()
         forgetPeer()
         tunnelToken = token
+        tunnelGrant = direct?.wake?.grant
+        directSession = direct
         updateUi { copy(bluetoothConnected = false) }
         val connection = BleDropTunnelClient(
             getSystemService(ConnectivityManager::class.java), token, deviceName,
@@ -400,14 +428,20 @@ class WifiDropService : Service() {
                     chunkSizeOverride = BLE_DROP_CHUNK_SIZE, extraValidToken = token)
             },
             onActivity = ::markActivity,
-            onBleTransferActive = { BleCentralKeepAliveService.notifyActivity(LinkPowerReason.USER_ACTION) }
+            onBleTransferActive = { BleCentralKeepAliveService.notifyActivity(LinkPowerReason.USER_ACTION) },
+            directSocketFactory = direct?.let { request ->
+                { request.device.createL2capChannel(request.wake.psm) }
+            },
+            directGrant = direct?.wake?.grant
         )
         tunnel = connection
         tunnelJob = scope.launch {
             try {
+                if (direct != null && !direct.valid()) throw IOException("Direct Bluetooth grant expired")
                 val baseUrl = "http://$BLE_DROP_LOOPBACK_HOST:$BLE_DROP_LOOPBACK_PORT"
                 val tunnelClient = WifiDropClient(connection, maxChunkSize = BLE_DROP_CHUNK_SIZE)
                 val peerName = runInterruptible(Dispatchers.IO, connection::connect) ?: "iPhone"
+                if (direct != null && !direct.valid()) throw IOException("Direct Bluetooth peer changed")
                 val info = WifiDropServerInfo(PROTOCOL_VERSION, peerName, BLE_DROP_CHUNK_SIZE, false)
                 session = Session(baseUrl, info, token, tunnelClient)
                 updateUi {
@@ -473,6 +507,8 @@ class WifiDropService : Service() {
         tunnel = null
         tunnelJob = null
         tunnelToken = null
+        tunnelGrant = null
+        directSession = null
         activeWork = null
         lastBleWakeRequest = null
         if (wifiModeStarted) networkHelper.stop()
@@ -969,7 +1005,19 @@ class WifiDropService : Service() {
 
     private class FileTooLargeException : IOException("File exceeds the L Drop size limit")
 
+    private data class DirectWake(
+        val device: BluetoothDevice, val wake: WifiDropBleSignal.DirectBleWake,
+        val expiry: Long, val isCurrent: () -> Boolean
+    ) {
+        @SuppressLint("MissingPermission")
+        fun routeValid(): Boolean = isCurrent() &&
+            runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
+        fun valid(): Boolean = SystemClock.elapsedRealtime() < expiry && routeValid()
+    }
+
     companion object {
+        private const val ACTION_DIRECT_BLE_TUNNEL_WAKE = "com.gw7.netbridge.wifidrop.DIRECT_BLE_TUNNEL_WAKE"
+        private const val EXTRA_GRANT = "direct_grant"
         const val ACTION_BLE_TUNNEL_WAKE = "com.gw7.netbridge.wifidrop.BLE_TUNNEL_WAKE"
         const val ACTION_BLE_WAKE = "com.gw7.netbridge.wifidrop.BLE_WAKE"
         const val BLE_IDLE_TIMEOUT_MS = 45_000L
@@ -1009,6 +1057,39 @@ class WifiDropService : Service() {
             if (busy) return false
             if (transportMode(context) != requested) saveTransportMode(context, requested)
             return true
+        }
+
+        // These live only on this process's main looper. A restarted
+        // service cannot recreate a valid grant from stale Intent extras.
+        private var pendingDirectWake: DirectWake? = null
+
+        private fun consumeDirectWake(grant: String?): DirectWake? {
+            val pending = pendingDirectWake ?: return null
+            if (grant != pending.wake.grant) return null
+            pendingDirectWake = null
+            return pending.takeIf { it.valid() }
+        }
+
+        internal fun startFromDirectBleTunnelWake(
+            context: Context, device: BluetoothDevice, wake: WifiDropBleSignal.DirectBleWake, isCurrent: () -> Boolean
+        ) {
+            val pending = DirectWake(device, wake, SystemClock.elapsedRealtime() + 20_000, isCurrent)
+            if (!pending.valid()) return
+            pendingDirectWake = pending
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                if (pendingDirectWake === pending) pendingDirectWake = null
+            }, 20_000)
+            val intent = Intent(context, WifiDropService::class.java).setAction(ACTION_DIRECT_BLE_TUNNEL_WAKE)
+                .putExtra(EXTRA_GRANT, wake.grant)
+            try {
+                context.startForegroundService(intent)
+            } catch (failure: IllegalStateException) {
+                if (pendingDirectWake === pending) pendingDirectWake = null
+                Log.w("WifiDropService", "Cannot start direct Bluetooth L Drop", failure)
+            } catch (failure: SecurityException) {
+                if (pendingDirectWake === pending) pendingDirectWake = null
+                Log.w("WifiDropService", "Direct Bluetooth L Drop permission denied", failure)
+            }
         }
 
         fun startFromBleTunnelWake(context: Context, token: String) {

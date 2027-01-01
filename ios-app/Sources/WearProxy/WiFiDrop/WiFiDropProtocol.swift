@@ -36,6 +36,22 @@ public enum WiFiDropBleSignal {
         return token
     }
 
+    /// Direct encrypted Bluetooth L2CAP channel; never a SysProxy TCP route.
+    public static func encodeDirectBleWake(psm: UInt16, token: String, grant: String) -> Data? {
+        guard psm != 0, encodeBleWake(token: token) != nil, token.utf8.count <= 64,
+              UUID(uuidString: grant)?.uuidString == grant else { return nil }
+        return Data("WFD:BLE2|\(psm)|\(token)|\(grant)".utf8)
+    }
+
+    public static func parseDirectBleWake(_ data: Data) -> (psm: UInt16, token: String, grant: String)? {
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        let fields = text.split(separator: "|", omittingEmptySubsequences: false)
+        guard fields.count == 4, fields[0] == "WFD:BLE2",
+              let psm = UInt16(fields[1]), String(psm) == fields[1],
+              encodeDirectBleWake(psm: psm, token: String(fields[2]), grant: String(fields[3])) == data else { return nil }
+        return (psm, String(fields[2]), String(fields[3]))
+    }
+
     public static func isBleWakeRequest(_ data: Data) -> Bool { data == bleWakeRequestPayload }
 
     public static let wakeRequestPayload = Data("WFD:REQ".utf8)

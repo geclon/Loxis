@@ -118,6 +118,18 @@ class WearDiagnosticsTest {
     }
 
     @Test
+    fun readyControlsStayReadyWithoutProxyInternet() {
+        val snapshot = BleCentralKeepAliveSnapshot(state = BleCentralRoleState.CONNECTED_15MS, controlsReady = true)
+        val local = WearDiagnostics.linkStatus(snapshot, BleDiagnosticReason.NONE,
+            SysProxyDiagnosticReason.WRITE_ERROR, true, false)
+        assertEquals(LinkTone.Ready, local.tone)
+        assertEquals(R.string.wear_bluetooth_connected, local.title)
+        assertTrue(local.bleConnected)
+        assertTrue(local.channelClosed) // Internet remains unavailable; do not fake this.
+        assertEquals(R.string.wear_sysproxy_closed, local.networkDetail(false, false))
+    }
+
+    @Test
     fun bleJoiningUiRequiresAJoiningStateAndNoError() {
         val cases = listOf(
             Triple(BleCentralRoleState.SCANNING, BleDiagnosticReason.NONE, true),

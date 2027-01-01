@@ -4,9 +4,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import com.gw7.netbridge.BleCentralKeepAliveService
-import com.gw7.netbridge.WearSysProxySettingsEnforcer
 import com.gw7.netbridge.map.PbapContactStore
 
 internal object TelegramWearBridge {
@@ -20,7 +21,8 @@ internal object TelegramWearBridge {
 
     @Suppress("DEPRECATION")
     fun suppressIfInstalled(context: Context, ancsUid: Long, title: String, message: String): Boolean {
-        if (runCatching { context.packageManager.getPackageInfo(PACKAGE, 0) }.isFailure) {
+        if (!hasValidatedInternet(context) ||
+            runCatching { context.packageManager.getPackageInfo(PACKAGE, 0) }.isFailure) {
             remove(ancsUid)
             return false
         }
@@ -29,15 +31,25 @@ internal object TelegramWearBridge {
             events[ancsUid] = Event(ancsUid, normalize(title), normalize(message), SystemClock.elapsedRealtime())
             if (events.size > MAX_EVENTS) events.remove(events.keys.first())
         }
-        runCatching { WearSysProxySettingsEnforcer.ensureApplied(context) }
-            .onFailure { Log.w("TelegramWearBridge", "Could not apply SysProxy settings", it) }
-        BleCentralKeepAliveService.wakeForTelegram()
-        runCatching {
+        val sent = runCatching {
             val receiver = ComponentName(PACKAGE, "$PACKAGE.wear.notifications.BootReceiver")
             context.sendBroadcast(Intent(ACTION_WAKE).setComponent(receiver))
-        }.onFailure { Log.w("TelegramWearBridge", "Could not send Telegram wakeup", it) }
+        }.onFailure { Log.w("TelegramWearBridge", "Could not send Telegram wakeup", it) }.isSuccess
+        if (!sent) {
+            remove(ancsUid)
+            return false
+        }
+        BleCentralKeepAliveService.wakeForTelegram()
         return true
     }
+
+    private fun hasValidatedInternet(context: Context): Boolean = runCatching {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false
+        val network = connectivity.activeNetwork ?: return@runCatching false
+        val capabilities = connectivity.getNetworkCapabilities(network)
+        capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(false)
 
     fun remove(uid: Long) {
         synchronized(events) { events.remove(uid) }

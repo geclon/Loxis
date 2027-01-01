@@ -95,6 +95,53 @@ final class BleDropTunnelTests: XCTestCase {
         XCTAssertEqual(peer?.chunkSize, chunkSize)
     }
 
+    func testDirectTunnelRequiresFreshGrantInAdditionToTokenAndRejectsExpired() async throws {
+        let (engine, _) = try makeEngine()
+        let token = try XCTUnwrap(engine.startBleSessionIfNeeded())
+        let tunnel = makeTunnel(engine)
+        defer { tunnel.disconnectActiveTunnel() }
+        let grant = UUID().uuidString
+        for (supplied, expiry, expected) in [
+            (nil as String?, ProcessInfo.processInfo.systemUptime + 20, false),
+            ("wrong", ProcessInfo.processInfo.systemUptime + 20, false),
+            (grant, ProcessInfo.processInfo.systemUptime + 20, true)
+        ] {
+            let writer = MockLoopbackWriter()
+            let connection = try XCTUnwrap(tunnel.handleDirectConnect(writer: writer,
+                expectedToken: token, expectedGrant: grant, expiry: expiry, isRouteCurrent: { true }))
+            try hello(token, through: connection, grant: supplied)
+            let response = try await writer.nextFrame()
+            let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: response.payload) as? [String: Any])
+            XCTAssertEqual(metadata["ok"] as? Bool, expected)
+            if expected {
+                let directPeer = await tunnel.waitForConnectedPeer(timeoutSeconds: 0, requiredDirect: true)
+                let legacyPeer = await tunnel.waitForConnectedPeer(timeoutSeconds: 0, requiredDirect: false)
+                XCTAssertNotNil(directPeer)
+                XCTAssertNil(legacyPeer)
+            }
+            connection.onClose()
+        }
+    }
+
+    func testExpiredOrRevokedDirectGrantDoesNotAdmitConnection() async throws {
+        let (engine, _) = try makeEngine()
+        let token = try XCTUnwrap(engine.startBleSessionIfNeeded())
+        let tunnel = makeTunnel(engine)
+        for (expiry, current) in [(ProcessInfo.processInfo.systemUptime - 1, true),
+                                  (ProcessInfo.processInfo.systemUptime + 20, false)] {
+            let writer = MockLoopbackWriter()
+            let grant = UUID().uuidString
+            let connection = try XCTUnwrap(tunnel.handleDirectConnect(writer: writer,
+                expectedToken: token, expectedGrant: grant, expiry: expiry, isRouteCurrent: { current }))
+            try hello(token, through: connection, grant: grant)
+            for _ in 0..<100 where !writer.isClosed { try await Task.sleep(nanoseconds: 5_000_000) }
+            XCTAssertTrue(writer.isClosed)
+            XCTAssertNil(writer.popFrame())
+            let peer = await tunnel.waitForConnectedPeer(timeoutSeconds: 0)
+            XCTAssertNil(peer)
+        }
+    }
+
     func testBidirectionalFileTransferWithVerifiedSHA256AndChunkLimits() async throws {
         let (engine, root) = try makeEngine()
         let token = try XCTUnwrap(engine.startBleSessionIfNeeded())
@@ -280,10 +327,12 @@ final class BleDropTunnelTests: XCTestCase {
                                transport: BleWatchHttpTransport(tunnel: tunnel), maxChunkSize: chunkSize)
     }
 
-    private func hello(_ token: String, through connection: WearSysProxyLoopbackCallbacks) throws {
-        let payload = try JSONSerialization.data(withJSONObject: [
+    private func hello(_ token: String, through connection: WearSysProxyLoopbackCallbacks, grant: String? = nil) throws {
+        var metadata: [String: Any] = [
             "token": token, "deviceName": "Watch", "hasAllFilesAccess": false, "hasMediaAccess": true, "chunkSize": chunkSize
-        ])
+        ]
+        if let grant { metadata["directGrant"] = grant }
+        let payload = try JSONSerialization.data(withJSONObject: metadata)
         let frame = try LDropBleFraming.encodeFrame(type: .hello, requestId: 0, payload: payload)
         connection.onData(frame.prefix(11))
         connection.onData(frame.dropFirst(11))

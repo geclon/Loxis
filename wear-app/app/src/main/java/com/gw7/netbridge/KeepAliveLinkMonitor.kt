@@ -84,7 +84,8 @@ internal class KeepAliveLinkMonitor(private val host: BleCentralKeepAliveService
     }
 
     fun notification(fallback: String): String {
-        if (validated.isEmpty()) return fallback
+        if (validated.isEmpty()) return if (controlsReady)
+            host.getStringOrFallback(R.string.wear_bluetooth_connected, "Bluetooth connected") else fallback
         return if (controlsReady) host.getStringOrFallback(R.string.wear_link_ready, "Connected")
         else host.getStringOrFallback(R.string.wear_fgs_recovering_controls, "Internet connected · Reconnecting controls…")
     }

@@ -9,6 +9,9 @@ import android.content.ComponentName
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.os.Process
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.gw7.netbridge.FeatureGattTestDevice
@@ -56,6 +59,7 @@ class TelegramWearBridgeTest {
     @Test
     fun installedTelegramSuppressesAncsCardAndSendsExplicitWakeup() {
         installTelegram()
+        validatedNetwork(NetworkCapabilities.TRANSPORT_WIFI)
         incoming(42)
         assertTrue(manager.activeNotifications.isEmpty())
         val wake = shadowOf(app).broadcastIntents.single { it.action == TelegramWearBridge.ACTION_WAKE }
@@ -75,6 +79,7 @@ class TelegramWearBridgeTest {
     @Test
     fun nativeTelegramDismissalNeverWritesAnAncsAction() {
         installTelegram()
+        validatedNetwork(NetworkCapabilities.TRANSPORT_BLUETOOTH)
         incoming(42)
         incoming(43, title = "Other chat")
         phone.notify(source, byteArrayOf(2, 0, 0, 0, 43, 0, 0, 0))
@@ -94,6 +99,26 @@ class TelegramWearBridgeTest {
         FeatureGattTestDevice.advance(500)
         assertEquals(before, phone.recording.attempts.size)
         assertFalse(phone.recording.attempts.any { it.second.firstOrNull() == AncsProtocol.PERFORM_NOTIFICATION_ACTION.toByte() })
+    }
+
+    @Test
+    fun installedTelegramWithoutInternetFallsBackToAncs() {
+        installTelegram()
+        val cm = checkNotNull(app.getSystemService(ConnectivityManager::class.java))
+        shadowOf(cm).setDefaultNetworkActive(false)
+        incoming(42)
+        assertEquals(1, manager.activeNotifications.count { it.tag == "gw7_ancs" })
+        assertFalse(shadowOf(app).broadcastIntents.any { it.action == TelegramWearBridge.ACTION_WAKE })
+    }
+
+    private fun validatedNetwork(transport: Int) {
+        val cm = checkNotNull(app.getSystemService(ConnectivityManager::class.java))
+        shadowOf(cm).setDefaultNetworkActive(true)
+        val caps = ShadowNetworkCapabilities.newInstance()
+        shadowOf(caps).addTransportType(transport)
+        shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        shadowOf(cm).setNetworkCapabilities(checkNotNull(cm.activeNetwork), caps)
     }
 
     private fun installTelegram() {

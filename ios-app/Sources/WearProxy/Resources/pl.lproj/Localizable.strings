@@ -572,7 +572,7 @@
 "ble.drop.busy" = "Bluetooth L Drop jest zajęty.";
 "ble.drop.timeout" = "Zegarek nie odpowiedział przez Bluetooth.";
 "diag.bluetoothDropUnavailable.title" = "Bluetooth L Drop niedostępny";
-"diag.bluetoothDropUnavailable.hint" = "Połącz zegarek z mostkiem Bluetooth SysProxy, a następnie spróbuj ponownie.";
+"diag.bluetoothDropUnavailable.hint" = "Połącz zegarek z Bluetooth w Loxis, a następnie spróbuj ponownie.";
 "update.install" = "Zaktualizuj do %@ w SideStore";
 "update.unavailable" = "Nie udało się otworzyć SideStore";
 "update.download" = "Pobierz IPA";

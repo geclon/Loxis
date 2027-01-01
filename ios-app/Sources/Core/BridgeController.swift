@@ -73,7 +73,7 @@ public final class BridgeController: ObservableObject {
 
     private var bridgeRequestedActive = false
     public var isBridgeActive: Bool {
-        (!proxyInternetEnabled && bridgeRequestedActive) || isScanning || isConnected || isAuthenticated || wearProxyServiceUnavailable
+        bridgeRequestedActive || isScanning || isConnected || isAuthenticated || wearProxyServiceUnavailable
     }
 
     @Published public var isScanning: Bool = false
@@ -615,6 +615,10 @@ public final class BridgeController: ObservableObject {
                     }
                     self.controlsReady = state.connected
                     self.syncControlsOnlyStatus()
+                    if self.proxyInternetEnabled { self.syncKeepAliveState(bleWake: state.connected) }
+                    #if DRIVE_EXTENSIONS
+                    if state.connected && self.bluetoothOutboxHasItems { self.processBluetoothOutbox() }
+                    #endif
                 }
             }
             manager.onLinkLoss = { [weak self] loss in
@@ -631,10 +635,11 @@ public final class BridgeController: ObservableObject {
                           self.adoptWatchRequestedTransport(.bluetoothPowerSaving) else { return }
                     self.syncBurstAssertion(bleWake: true)
                     if self.watchClient?.baseURL == LDropBleConstants.bleBaseURL,
-                       self.fileWakeOwner == route, self.wearProxyManager?.isL2capSessionActive == true,
+                       self.fileWakeOwner == route,
                        let token = self.wifiDropServer.ensureBleSessionToken(),
-                       let payload = WiFiDropBleSignal.encodeBleWake(token: token) {
-                        self.wearProxyManager?.sendWiFiDropControlPayload(payload, to: route)
+                       self.fileWakeOwner == route,
+                       await self.wearProxyManager?.sendBluetoothDropWake(token: token, route: route) == true {
+                        // Direct file channel or legacy active transport already admitted.
                     } else {
                         await self.wakeWatchWiFiDrop()
                     }
@@ -897,14 +902,7 @@ public final class BridgeController: ObservableObject {
 
     private func wakeWatchBluetoothDrop(generation: UUID) async -> Bool {
         let unavailable = BridgeDiagnosticMapper.diagnostic(for: .bluetoothDropUnavailable)
-        guard !Task.isCancelled else { return false }
-        guard let manager = wearProxyManager, manager.isL2capSessionActive,
-              let route = manager.fileControlRoute, fileWakeOwner == nil || fileWakeOwner == route else {
-            watchBrowserDiagnostic = unavailable
-            wifiDropDiagnostic = unavailable
-            watchBleWakeStatus = unavailable.title
-            return false
-        }
+        guard !Task.isCancelled, !userRequestedStop, let manager = wearProxyManager else { return false }
         watchWiFiSleepRequested = false
         watchBleWakeInProgress = true
         watchBrowserDiagnostic = nil
@@ -914,18 +912,28 @@ public final class BridgeController: ObservableObject {
             if generation == watchWakeGeneration { watchBleWakeInProgress = false }
         }
 
+        if manager.fileControlRoute == nil && !isBridgeActive { startBridge() }
         manager.notifyV1Activity(reason: .userAction, onlyFromSleep: false, refreshActiveBurst: true)
-        if let token = wifiDropServer.ensureBleSessionToken(), let payload = WiFiDropBleSignal.encodeBleWake(token: token),
-           manager.sendWiFiDropControlPayload(payload, to: route) {
-            fileWakeOwner = route
-            if await bleDropTunnel.waitForConnectedPeer(timeoutSeconds: 12) != nil,
-               generation == watchWakeGeneration, manager.fileControlRoute == route, !Task.isCancelled {
-                await watchOperation {
-                    try await configureWatch(at: LDropBleConstants.bleBaseURL, token: token, pin: nil,
-                                             transport: BleWatchHttpTransport(tunnel: bleDropTunnel), expectedRoute: route)
-                }
-                if generation == watchWakeGeneration, watchClient?.baseURL == LDropBleConstants.bleBaseURL {
-                    return true
+        if let route = await waitForFileControlRoute(generation: generation),
+           fileWakeOwner == nil || fileWakeOwner == route,
+           let token = wifiDropServer.ensureBleSessionToken() {
+            let direct = manager.supportsDirectBluetoothDrop(route: route)
+            if direct {
+                bleDropTunnel.disconnectActiveTunnel()
+                manager.stopDirectBluetoothDrop()
+            }
+            if await manager.sendBluetoothDropWake(token: token, route: route),
+               !Task.isCancelled, generation == watchWakeGeneration {
+                fileWakeOwner = route
+                if await bleDropTunnel.waitForConnectedPeer(timeoutSeconds: 12, requiredDirect: direct) != nil,
+                   generation == watchWakeGeneration, manager.fileControlRoute == route, !Task.isCancelled {
+                    await watchOperation {
+                        try await configureWatch(at: LDropBleConstants.bleBaseURL, token: token, pin: nil,
+                                                 transport: BleWatchHttpTransport(tunnel: bleDropTunnel), expectedRoute: route)
+                    }
+                    if generation == watchWakeGeneration, watchClient?.baseURL == LDropBleConstants.bleBaseURL {
+                        return true
+                    }
                 }
             }
         }
@@ -1298,7 +1306,7 @@ public final class BridgeController: ObservableObject {
                     self.incomingShareStatus = "Files are waiting for the original watch."
                     return
                 }
-                if first.transport == .bluetooth, self.wearProxyManager?.isL2capSessionActive != true {
+                if first.transport == .bluetooth, self.wearProxyManager?.fileControlRoute == nil {
                     self.incomingShareStatus = "Bluetooth files queued. Connect your watch in Loxis, then retry."
                     return
                 }
@@ -1318,7 +1326,7 @@ public final class BridgeController: ObservableObject {
                 if UIApplication.shared.applicationState != .active {
                     guard self.isBridgeActive, !self.userRequestedStop else { return }
                     if wanted == .bluetoothPowerSaving {
-                        guard self.wearProxyManager?.isL2capSessionActive == true else { return }
+                        guard self.wearProxyManager?.fileControlRoute != nil else { return }
                     } else {
                         guard self.watchClient != nil, self.lDropTransportMode == .wifiFast else { return }
                     }
@@ -1421,6 +1429,7 @@ public final class BridgeController: ObservableObject {
 
     private func endWatchWiFiSession(stopServer: Bool, notifyWatch: Bool = true) {
         bleDropTunnel.disconnectActiveTunnel()
+        wearProxyManager?.stopDirectBluetoothDrop()
         dropIdleTask?.cancel()
         dropIdleTask = nil
         autoSleepAfterTransferTask?.cancel()

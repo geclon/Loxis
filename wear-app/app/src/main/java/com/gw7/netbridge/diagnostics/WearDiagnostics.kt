@@ -346,19 +346,21 @@ object WearDiagnostics {
         hasBluetoothConnect: Boolean,
         sysProxyNetworkConnected: Boolean
     ): LinkStatus {
-        val connected = snapshot.state == BleCentralRoleState.CONNECTED_15MS ||
+        val localReady = hasBluetoothConnect && snapshot.controlsReady
+        val connected = localReady || snapshot.state == BleCentralRoleState.CONNECTED_15MS ||
             snapshot.state == BleCentralRoleState.CONNECTED_FALLBACK
         val closed = hasBluetoothConnect && connected && !sysProxyNetworkConnected
         val joining = isBleJoiningUi(snapshot, bleReason)
         val title = when {
             sysProxyNetworkConnected -> R.string.wear_link_ready
             !hasBluetoothConnect -> R.string.wear_ble_access
+            localReady -> R.string.wear_bluetooth_connected
             closed -> R.string.wear_bluetooth_connected
             joining -> R.string.wear_ble_joining
             else -> R.string.wear_ble_offline
         }
         val tone = when {
-            sysProxyNetworkConnected -> LinkTone.Ready
+            sysProxyNetworkConnected || localReady -> LinkTone.Ready
             !hasBluetoothConnect || sysProxyReason == SysProxyDiagnosticReason.MISSING_WRITE_SECURE_SETTINGS ||
                 sysProxyReason == SysProxyDiagnosticReason.WRITE_ERROR -> LinkTone.Attention
             bleReason != BleDiagnosticReason.NONE && bleReason != BleDiagnosticReason.FALLBACK_MODE -> LinkTone.Attention

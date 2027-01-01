@@ -24,7 +24,7 @@ import org.robolectric.shadows.ShadowBluetoothGatt
 
 class FeatureChannelProtocolTest {
     private val golden = listOf(
-        "0101000000000000000006000100ffa70100",
+        "0101000000000000000006000100ffa70300",
         "0102020000000000000005000125000000",
         "0110000001000000000003005a0201",
         "012000000201000034120200030a",
@@ -43,6 +43,7 @@ class FeatureChannelProtocolTest {
         "01600000100000003a12010000",
         "01610200110000003a12010000",
         "011100000d0000000000010056",
+        "0162000012000000000037005746443a424c45327c3132397c746f6b656e7c31313131313131312d313131312d313131312d313131312d313131313131313131313131",
     )
     private fun hex(value: String) = value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     private fun frame(type: FeatureFrameType, sequence: Long, id: Int, payload: ByteArray) =
@@ -68,6 +69,18 @@ class FeatureChannelProtocolTest {
         assertThrows(IllegalArgumentException::class.java) { FeatureClipboard.parts(input + "x", 1L) }
         val old = FeatureNegotiation.ready(FeatureNegotiation.hello(FeatureMask.ALL), 255)
         assertEquals(255L, FeatureNegotiation.agreed(old, FeatureMask.ALL))
+    }
+
+    @Test fun directFileDropRequiresBothPeersAndPhoneDirection() {
+        val legacy = FeatureMask.ALL xor FeatureMask.DIRECT_FILE_DROP
+        val type = FeatureFrameType.DIRECT_FILE_DROP
+        assertTrue(type.allows(false, FeatureMask.ALL))
+        assertFalse(type.allows(true, FeatureMask.ALL))
+        for ((watch, phone) in listOf(legacy to FeatureMask.ALL, FeatureMask.ALL to legacy)) {
+            val ready = FeatureNegotiation.ready(FeatureNegotiation.hello(watch), phone)
+            assertFalse(type.allows(false, FeatureNegotiation.agreed(ready, watch)))
+        }
+        assertThrows(IllegalArgumentException::class.java) { FeatureHeader(type, 1, 1, 20) }
     }
 
     @Test fun goldenVectors() {
