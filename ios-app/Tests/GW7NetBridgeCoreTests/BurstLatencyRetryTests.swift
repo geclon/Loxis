@@ -169,6 +169,28 @@ final class BurstLatencyRetryTests: XCTestCase {
         XCTAssertFalse(manager.snapshotBleStateForTesting().pendingKeepAliveResetNotify)
     }
 
+    func testPhoneCallNotificationDoesNotSendDuringDisconnectedAclResetInterval() throws {
+        let manager = try makeManager()
+        var deliveries: [String] = []
+        manager.setPhoneCallTestingTransport { payload in
+            deliveries.append(String(decoding: payload, as: UTF8.self))
+            return true
+        }
+        // After the physical teardown, the timer is gone but reset is still in progress.
+        manager.onBleQueue {
+            manager.acl.isAclResetTeardownInProgress = true
+            XCTAssertTrue(manager.acl.isAwaitingAclResetRestart)
+        }
+        manager.simulatePhoneCallCountForTesting(1)
+        manager.simulateSubscribersReadyForTesting()
+        XCTAssertTrue(deliveries.isEmpty)
+        manager.onBleQueue {
+            manager.acl.isAclResetTeardownInProgress = false
+        }
+        manager.simulateSubscribersReadyForTesting()
+        XCTAssertEqual(deliveries, ["CALL:1"])
+    }
+
     func testPeripheralRejectionDoesNotResetConfirmedFastLink() throws {
         let manager = try makeManager()
         let reset = expectation(description: "Confirmed fast link must not reset")

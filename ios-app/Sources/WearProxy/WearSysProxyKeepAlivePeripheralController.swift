@@ -661,8 +661,11 @@ internal final class WearSysProxyKeepAlivePeripheralController {
             if central == nil { clearPendingPhoneCallState() }
             return
         }
+        // Keep the established rollback -> RESET -> CALL ordering while the
+        // selected peer is still subscribed. Never send during the disconnected
+        // interval after physical ACL teardown until the restart finishes.
         guard !manager.adaptive.pendingAdaptiveNotifications.contains(where: \.isEpochRollback),
-              !pendingKeepAliveResetNotify, !manager.acl.isAclResetTeardownInProgress else {
+              !pendingKeepAliveResetNotify, !manager.acl.isAwaitingAclResetRestart else {
             pendingPhoneCallStateNotify = active
             pendingPhoneCallPeer = targetID
             return
