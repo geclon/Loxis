@@ -119,6 +119,9 @@
 "bridge.logs.events_count" = "Events (%d)";
 "bridge.logs.a11y.copied" = "Log copied";
 "bridge.logs.a11y.actions" = "Log actions";
+"bridge.logs.export_txt" = "Save logs (.txt)";
+"bridge.logs.export_detail" = "All retained iPhone logs (up to 2,000). They may contain connection or file details. Share only with people you trust.";
+"bridge.logs.export_failed" = "Could not save the log file.";
 "bridge.logs.new_entries" = "New entries";
 "bridge.logs.empty" = "Log is empty";
 "bridge.logs.wifi_ip_unavailable" = "Wi-Fi IP unavailable";

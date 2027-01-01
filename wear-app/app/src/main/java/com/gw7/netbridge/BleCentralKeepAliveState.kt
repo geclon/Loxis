@@ -1,6 +1,8 @@
 package com.gw7.netbridge
 
 import com.gw7.netbridge.diagnostics.BleDiagnosticReason
+import com.gw7.netbridge.diagnostics.DiagnosticSection
+import com.gw7.netbridge.diagnostics.WearDiagnosticLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +31,21 @@ object BleCentralKeepAliveState {
     val snapshot: StateFlow<BleCentralKeepAliveSnapshot> = _snapshot.asStateFlow()
 
     internal fun update(snapshot: BleCentralKeepAliveSnapshot) {
+        val before = _snapshot.value
         _snapshot.value = snapshot
+        // High-rate telemetry can update the snapshot without creating a diagnostic event.
+        if (before.state == snapshot.state && before.reason == snapshot.reason &&
+            before.running == snapshot.running && before.controlsReady == snapshot.controlsReady &&
+            before.keepAliveNotificationsEnabled == snapshot.keepAliveNotificationsEnabled &&
+            before.gear == snapshot.gear && before.isAdaptiveActive == snapshot.isAdaptiveActive &&
+            before.lastLinkFailure == snapshot.lastLinkFailure && before.lastLinkStatus == snapshot.lastLinkStatus
+        ) return
+        WearDiagnosticLog.bridgeState(
+            DiagnosticSection.BLE,
+            "state=${snapshot.state} reason=${snapshot.reason} running=${snapshot.running} " +
+                "controlsReady=${snapshot.controlsReady} keepAliveNotifications=${snapshot.keepAliveNotificationsEnabled} " +
+                "gear=${snapshot.gear} adaptive=${snapshot.isAdaptiveActive} " +
+                "lastLinkFailure=${snapshot.lastLinkFailure} lastLinkStatus=${snapshot.lastLinkStatus}"
+        )
     }
 }

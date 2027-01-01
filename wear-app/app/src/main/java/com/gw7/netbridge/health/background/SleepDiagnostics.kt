@@ -1,6 +1,7 @@
 package com.gw7.netbridge.health.background
 
 import android.util.Log
+import com.gw7.netbridge.diagnostics.WearDiagnosticLog
 import com.gw7.netbridge.health.ipc.NightTerminalOutcome
 import com.gw7.netbridge.health.ipc.SensorSample
 import com.gw7.netbridge.health.ipc.SensorSource
@@ -22,6 +23,7 @@ internal enum class OvernightRequest { START_REQUESTED, ALREADY_ACTIVE, REJECTED
 
 /** Debug-only aggregates. No individual sensor values leave the capture. */
 internal class SleepDiagnostics {
+    private val diagnosticGeneration = WearDiagnosticLog.healthGeneration()
     private var accBatches = 0L
     private var accSamples = 0L
     private var maxBatchSamples = 0
@@ -50,8 +52,12 @@ internal class SleepDiagnostics {
         private val enabled get() = com.gw7.netbridge.BuildConfig.DEBUG ||
             com.gw7.netbridge.BuildConfig.ENABLE_SLEEP_DIAGNOSTICS
 
-        private inline fun emit(message: () -> String) {
-            if (enabled) Log.i("LoxisSleepDiag", message())
+        private inline fun emit(generation: Long? = null, message: () -> String) {
+            if (enabled) {
+                val text = message()
+                WearDiagnosticLog.sleepAggregate(text, generation ?: WearDiagnosticLog.healthGeneration())
+                Log.i("LoxisSleepDiag", text)
+            }
         }
 
         fun logWhsReconcile(activityGranted: Boolean, bodyGranted: Boolean, asleepSupported: Boolean,
@@ -74,8 +80,7 @@ internal class SleepDiagnostics {
         }
 
         fun logPreparation(source: SensorSource, registrations: Int, drain: NightTerminalOutcome?, powerSave: Boolean) {
-            if (com.gw7.netbridge.BuildConfig.DEBUG || com.gw7.netbridge.BuildConfig.ENABLE_SLEEP_DIAGNOSTICS)
-                Log.i("LoxisSleepDiag", "preSource=$source preRegistrations=$registrations preDrain=$drain powerSave=$powerSave")
+            emit { "preSource=$source preRegistrations=$registrations preDrain=$drain powerSave=$powerSave" }
         }
     }
 
@@ -110,8 +115,7 @@ internal class SleepDiagnostics {
     }
 
     fun log(grid: SleepEpochGrid, elapsedDeltaMs: Long, uptimeDeltaMs: Long, now: Long) {
-        if (!enabled) return
-        Log.i("LoxisSleepDiag", "motionSource=${grid.motionSource} hrProfile=${grid.policy.hr} " +
+        emit(diagnosticGeneration) { "motionSource=${grid.motionSource} hrProfile=${grid.policy.hr} " +
             "accBatches=$accBatches accSamples=$accSamples maxBatchSamples=$maxBatchSamples " +
             "accMaxLagMs=$accMaxLagMs maxCallbackGapMs=$maxCallbackGapMs " +
             "accQualifiedEpochs=$qualifiedEpochs totalEpochs=$totalEpochs accExpired=${grid.expiredMotion} " +
@@ -119,6 +123,6 @@ internal class SleepDiagnostics {
             "elapsedDeltaMs=$elapsedDeltaMs uptimeDeltaMs=$uptimeDeltaMs " +
             "preSource=$preSource motionRegistrations=$motionRegistrations activeEpochs=$activeEpochs " +
             "endState=$endState completionReason=$completionReason wakeDisposition=$wakeDisposition powerSave=$powerSave " +
-            "hrDrain=$hrDrain accDrain=$accDrain drainMs=$drainMs")
+            "hrDrain=$hrDrain accDrain=$accDrain drainMs=$drainMs" }
     }
 }

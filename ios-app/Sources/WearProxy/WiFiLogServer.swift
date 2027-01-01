@@ -315,13 +315,14 @@ public final class WiFiLogServer {
             if let tail = Self.parseTailParameter(from: target) {
                 lines = tail > 0 ? Array(lines.suffix(tail)) : []
             }
-            let bodyString = lines.isEmpty ? "" : (lines.joined(separator: "\n") + "\n")
+            let bodyString = DiagnosticLogText.render(lines, secrets: [accessToken])
             let bodyData = Data(bodyString.utf8)
             return makeHTTPResponse(
                 status: "200 OK",
                 contentType: "text/plain; charset=utf-8",
                 body: method == "HEAD" ? Data() : bodyData,
-                explicitContentLength: bodyData.count
+                explicitContentLength: bodyData.count,
+                extraHeaders: path == "/logs" ? ["Content-Disposition: attachment; filename=\"Loxis-iPhone-logs.txt\""] : []
             )
         }
 

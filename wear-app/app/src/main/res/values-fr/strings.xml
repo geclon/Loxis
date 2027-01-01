@@ -147,6 +147,11 @@
     <string name="wear_reconnect_hfp">Reconnecter les appels (HFP)</string>
     <string name="wear_bluetooth_settings">Paramètres Bluetooth</string>
     <string name="wear_diagnostics">Diagnostics</string>
+    <string name="wear_logs_export">Enregistrer les journaux (.txt)</string>
+    <string name="wear_logs_export_detail">Diagnostics récents du processus actuel, pas les journaux système.</string>
+    <string name="wear_logs_saving">Enregistrement des journaux…</string>
+    <string name="wear_logs_saved">Enregistré dans Download/LoxisDrop : %1$s</string>
+    <string name="wear_logs_export_failed">Impossible d’enregistrer les journaux.</string>
     <string name="wear_hide_diagnostics">Masquer les diagnostics</string>
     <string name="wear_sysproxy_checking">Vérification des paramètres…</string>
     <string name="wear_sysproxy_check">Vérifier SysProxy</string>

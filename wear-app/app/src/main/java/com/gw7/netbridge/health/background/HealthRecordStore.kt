@@ -175,6 +175,9 @@ class HealthRecordStore internal constructor(context: Context, private val prove
         val s = if (!settings.enabled) HealthSettings() else settings.copy(rawPpg=settings.rawPpg && settings.overnight,
             sleepV2=settings.sleepV2 && settings.overnight, nightTemperature=settings.nightTemperature && settings.overnight && settings.sleepV2,
             shareNightTemperature = settings.nightTemperatureSharing)
+        if (!s.enabled || (before.overnight && !s.overnight) || (before.sleepV2 && !s.sleepV2)) {
+            com.gw7.netbridge.diagnostics.WearDiagnosticLog.clearHealth()
+        }
         if (!s.enabled) {
             d.delete("queue", null, null); d.delete("seen", null, null); d.delete("kv", null, null)
         } else {
@@ -682,6 +685,7 @@ class HealthRecordStore internal constructor(context: Context, private val prove
         try {
         NightCaptureAudit.clear()
         NightPhaseAudit.clear()
+        com.gw7.netbridge.diagnostics.WearDiagnosticLog.clearHealth()
         val clearedWake = tx { d ->
         d.delete("queue",null,null); d.delete("seen",null,null)
         d.execSQL("DELETE FROM kv WHERE k LIKE 'capability:%'")

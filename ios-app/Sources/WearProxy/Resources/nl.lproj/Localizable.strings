@@ -110,6 +110,9 @@
 "bridge.logs.events_count" = "Gebeurtenissen (%d)";
 "bridge.logs.a11y.copied" = "Log gekopieerd";
 "bridge.logs.a11y.actions" = "Logacties";
+"bridge.logs.export_txt" = "Logboeken bewaren (.txt)";
+"bridge.logs.export_detail" = "Alle bewaarde iPhone-logboeken (maximaal 2.000). Ze kunnen verbindings- of bestandsgegevens bevatten. Deel ze alleen met mensen die je vertrouwt.";
+"bridge.logs.export_failed" = "Het logbestand kon niet worden bewaard.";
 "bridge.logs.new_entries" = "Nieuwe vermeldingen";
 "bridge.logs.empty" = "Log is leeg";
 "bridge.logs.wifi_ip_unavailable" = "Wifi-IP niet beschikbaar";

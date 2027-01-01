@@ -2211,7 +2211,7 @@ public final class BridgeController: ObservableObject {
         guard wifiLogServerEnabled,
               let token = wifiLogServer?.accessToken,
               let url = wifiLogServer?.currentURL else { return nil }
-        return "curl -H \"Authorization: Bearer \(token)\" \"\(url)/logs\""
+        return "curl --fail --output Loxis-iPhone-logs.txt -H \"Authorization: Bearer \(token)\" \"\(url)/logs\""
     }
 
     public func clearLogs() {
@@ -2220,7 +2220,7 @@ public final class BridgeController: ObservableObject {
     }
 
     public func allLogsText() -> String {
-        snapshotStorage.readLogs().joined(separator: "\n")
+        DiagnosticLogText.render(snapshotStorage.readLogs(), secrets: (wifiLogServer?.accessToken).map { [$0] } ?? [])
     }
 
     private nonisolated static func attachTelemetryCallbacks(

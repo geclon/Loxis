@@ -119,6 +119,9 @@
 "bridge.logs.events_count" = "Події (%d)";
 "bridge.logs.a11y.copied" = "Журнал скопійовано";
 "bridge.logs.a11y.actions" = "Дії з журналом";
+"bridge.logs.export_txt" = "Зберегти логи (.txt)";
+"bridge.logs.export_detail" = "Усі збережені логи iPhone (до 2 000). Можуть містити відомості про з’єднання або файли. Діліться лише з тими, кому довіряєте.";
+"bridge.logs.export_failed" = "Не вдалося зберегти файл журналу.";
 "bridge.logs.new_entries" = "Нові записи";
 "bridge.logs.empty" = "Журнал порожній";
 "bridge.logs.wifi_ip_unavailable" = "Wi-Fi IP недоступний";

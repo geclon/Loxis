@@ -14,6 +14,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.gw7.netbridge.diagnostics.DiagnosticSection
+import com.gw7.netbridge.diagnostics.WearDiagnosticLog
 import com.gw7.netbridge.BleCentralKeepAliveService
 import com.gw7.netbridge.FeatureGattRetries
 import com.gw7.netbridge.LinkPowerReason
@@ -478,6 +480,7 @@ internal class AncsClient private constructor(private val context: Context) {
             AncsState.UNAVAILABLE -> AncsDiagnosticReason.SERVICE_UNAVAILABLE
             AncsState.ERROR -> errorReason
         }
+        WearDiagnosticLog.bridgeState(DiagnosticSection.ANCS, "state=$next reason=${_diagnosticReason.value}")
     }
 
     private fun dispatch(connection: BluetoothGatt, action: () -> Unit) {

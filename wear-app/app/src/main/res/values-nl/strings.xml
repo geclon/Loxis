@@ -147,6 +147,11 @@
     <string name="wear_reconnect_hfp">Oproepen opnieuw verbinden (HFP)</string>
     <string name="wear_bluetooth_settings">Bluetooth-instellingen</string>
     <string name="wear_diagnostics">Diagnostiek</string>
+    <string name="wear_logs_export">Logboeken bewaren (.txt)</string>
+    <string name="wear_logs_export_detail">Recente app-diagnostiek van dit proces, geen systeemlogboeken.</string>
+    <string name="wear_logs_saving">Logboeken bewaren…</string>
+    <string name="wear_logs_saved">Bewaard in Download/LoxisDrop: %1$s</string>
+    <string name="wear_logs_export_failed">De logboeken konden niet worden bewaard.</string>
     <string name="wear_hide_diagnostics">Diagnostiek verbergen</string>
     <string name="wear_sysproxy_checking">Instellingen controleren…</string>
     <string name="wear_sysproxy_check">Controleer SysProxy</string>

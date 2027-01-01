@@ -119,6 +119,9 @@
 "bridge.logs.events_count" = "Événements (%d)";
 "bridge.logs.a11y.copied" = "Journal copié";
 "bridge.logs.a11y.actions" = "Actions du journal";
+"bridge.logs.export_txt" = "Enregistrer les journaux (.txt)";
+"bridge.logs.export_detail" = "Tous les journaux conservés de l’iPhone (jusqu’à 2 000). Ils peuvent contenir des détails de connexion ou de fichiers. Partagez-les uniquement avec des personnes de confiance.";
+"bridge.logs.export_failed" = "Impossible d’enregistrer le fichier journal.";
 "bridge.logs.new_entries" = "Nouvelles entrées";
 "bridge.logs.empty" = "Le journal est vide";
 "bridge.logs.wifi_ip_unavailable" = "IP Wi-Fi indisponible";

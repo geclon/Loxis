@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 private extension BridgeLinkPresentation.Headline {
     var title: String { LoxisL10n.tr(rawValue) }
@@ -1011,6 +1012,9 @@ private struct LogsSectionView: View {
     @State private var parkedLogID: Int?
     @State private var didCopyWiFiURL: Bool = false
     @State private var didCopyLogs: Bool = false
+    @State private var exportDocument: BridgeLogsTextDocument?
+    @State private var showExporter = false
+    @State private var exportFailed = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1047,6 +1051,17 @@ private struct LogsSectionView: View {
                 }
                 .accessibilityLabel(didCopyLogs ? LoxisL10n.tr("bridge.logs.a11y.copied") : LoxisL10n.tr("bridge.logs.a11y.actions"))
             }
+            Button {
+                exportDocument = BridgeLogsTextDocument(text: onCopyAllLogs())
+                showExporter = true
+            } label: {
+                Label(LoxisL10n.tr("bridge.logs.export_txt"), systemImage: "square.and.arrow.down")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            Text(LoxisL10n.tr("bridge.logs.export_detail"))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             wifiLogServerBar
 
             ScrollViewReader { proxy in
@@ -1106,6 +1121,21 @@ private struct LogsSectionView: View {
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: hasNewLogs)
             }
+        }
+        .fileExporter(
+            isPresented: $showExporter,
+            document: exportDocument,
+            contentType: .plainText,
+            defaultFilename: "Loxis-iPhone-logs"
+        ) { result in
+            exportDocument = nil
+            if case .failure(let error) = result,
+               (error as? CocoaError)?.code != .userCancelled {
+                exportFailed = true
+            }
+        }
+        .alert(LoxisL10n.tr("bridge.logs.export_failed"), isPresented: $exportFailed) {
+            Button(LoxisL10n.tr("common.ok"), role: .cancel) {}
         }
     }
 
@@ -1194,6 +1224,26 @@ private struct LogsSectionView: View {
     }
 
 
+}
+
+/// Value-only snapshot captured when the user explicitly requests a file.
+private struct BridgeLogsTextDocument: FileDocument {
+    static let readableContentTypes: [UTType] = [.plainText]
+    let text: String
+
+    init(text: String) { self.text = text }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let bytes = configuration.file.regularFileContents,
+              let text = String(data: bytes, encoding: .utf8) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        self.text = text
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: Data(text.utf8))
+    }
 }
 
 private extension Color {

@@ -119,6 +119,9 @@
 "bridge.logs.events_count" = "Ereignisse (%d)";
 "bridge.logs.a11y.copied" = "Protokoll kopiert";
 "bridge.logs.a11y.actions" = "Protokollaktionen";
+"bridge.logs.export_txt" = "Protokoll speichern (.txt)";
+"bridge.logs.export_detail" = "Alle gespeicherten iPhone-Protokolle (bis zu 2.000). Sie können Verbindungs- oder Dateidetails enthalten. Nur mit vertrauenswürdigen Personen teilen.";
+"bridge.logs.export_failed" = "Die Protokolldatei konnte nicht gespeichert werden.";
 "bridge.logs.new_entries" = "Neue Einträge";
 "bridge.logs.empty" = "Protokoll ist leer";
 "bridge.logs.wifi_ip_unavailable" = "WLAN-IP nicht verfügbar";

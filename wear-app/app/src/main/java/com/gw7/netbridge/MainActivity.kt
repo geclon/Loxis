@@ -39,6 +39,8 @@ import com.gw7.netbridge.diagnostics.HfpDiagnosticReason
 import com.gw7.netbridge.diagnostics.SysProxyDiagnosticReason
 import com.gw7.netbridge.diagnostics.WearAccessibilityDiagnostics
 import com.gw7.netbridge.diagnostics.WearDiagnostics
+import com.gw7.netbridge.diagnostics.WearDiagnosticExport
+import com.gw7.netbridge.diagnostics.WearDiagnosticLog
 import com.gw7.netbridge.feature.FeatureToolsActivity
 import com.gw7.netbridge.feature.FeatureSuite
 import com.gw7.netbridge.battery.BatteryAlertsActivity
@@ -58,6 +60,8 @@ import com.gw7.netbridge.ui.WatchPanel
 import com.gw7.netbridge.ui.WatchSwitch
 import kotlin.math.roundToInt
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -309,6 +313,8 @@ class MainActivity : ComponentActivity() {
 
         var route by rememberSaveable { mutableStateOf("home") }
         var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+        var exportingLogs by remember { mutableStateOf(false) }
+        var logExportResult by remember { mutableStateOf<String?>(null) }
         val link = WearDiagnostics.linkStatus(
             centralSnap, bleReason, sysProxyReason, hasBluetoothConnect, sysProxyNetworkConnected
         )
@@ -501,6 +507,46 @@ class MainActivity : ComponentActivity() {
                             ) { showDiagnostics = !showDiagnostics }
                         }
                         if (showDiagnostics) {
+                            item("export-logs") {
+                                WatchListAction(
+                                    stringResource(if (exportingLogs) R.string.wear_logs_saving else R.string.wear_logs_export),
+                                    detail = stringResource(R.string.wear_logs_export_detail),
+                                    glyph = WatchGlyph.Files,
+                                    enabled = !exportingLogs
+                                ) {
+                                    exportingLogs = true
+                                    logExportResult = null
+                                    // Capture only typed diagnostic state, never MAC addresses, contacts or raw health records.
+                                    val header = listOf(
+                                        "version=${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} git=${BuildConfig.GIT_SHA}",
+                                        "BLE state=${centralSnap.state} reason=$bleReason controlsReady=${centralSnap.controlsReady} " +
+                                            "gear=${centralSnap.gear} intervalMs=${centralSnap.observedIntervalMs} latency=${centralSnap.observedLatency}",
+                                        "ANCS state=$ancsState reason=$ancsReason enabled=$ancsEnabled",
+                                        "AMS state=$amsState reason=$amsReason enabled=$amsEnabled",
+                                        "HFP state=${hfpSnap.state} reason=$hfpReason enabled=$hfpEnabled",
+                                        "SysProxy reason=$sysProxyReason present=$sysProxyNetworkPresent validated=$sysProxyNetworkConnected",
+                                        "permissions bluetoothConnect=$hasBluetoothConnect bluetoothScan=$hasBluetoothScan " +
+                                            "notifications=$hasPostNotifications accessibility=$isAccessibilityEnabled " +
+                                            "writeSecureSettings=${sysProxy?.hasWriteSecureSettings}",
+                                        "sleepDiagnostics=${BuildConfig.DEBUG || BuildConfig.ENABLE_SLEEP_DIAGNOSTICS} " +
+                                            "ecgDiagnostics=${BuildConfig.ENABLE_HEALTH_ECG_DIAGNOSTICS}"
+                                    )
+                                    scope.launch {
+                                        try {
+                                            val name = withContext(Dispatchers.IO) {
+                                                WearDiagnosticExport.save(applicationContext, WearDiagnosticLog.report(header))
+                                            }
+                                            logExportResult = if (name != null) getString(R.string.wear_logs_saved, name)
+                                                else getString(R.string.wear_logs_export_failed)
+                                        } finally {
+                                            exportingLogs = false
+                                        }
+                                    }
+                                }
+                            }
+                            logExportResult?.let { message ->
+                                item("export-logs-result") { WatchDetail(message) }
+                            }
                             if (hfpEnabled) {
                                 item("hfp-reconnect") {
                                     WatchListAction(

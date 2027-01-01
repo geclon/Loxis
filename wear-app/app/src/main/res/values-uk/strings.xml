@@ -147,6 +147,11 @@
     <string name="wear_reconnect_hfp">Відновити дзвінки (HFP)</string>
     <string name="wear_bluetooth_settings">Налаштування Bluetooth</string>
     <string name="wear_diagnostics">Діагностика</string>
+    <string name="wear_logs_export">Зберегти логи (.txt)</string>
+    <string name="wear_logs_export_detail">Останні дані діагностики поточного процесу, не системні логи.</string>
+    <string name="wear_logs_saving">Збереження логів…</string>
+    <string name="wear_logs_saved">Збережено в Download/LoxisDrop: %1$s</string>
+    <string name="wear_logs_export_failed">Не вдалося зберегти логи.</string>
     <string name="wear_hide_diagnostics">Згорнути діагностику</string>
     <string name="wear_sysproxy_checking">Перевірка параметрів…</string>
     <string name="wear_sysproxy_check">Перевірити SysProxy</string>

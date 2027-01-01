@@ -882,6 +882,11 @@ final class ProtocolTests: XCTestCase {
         // 2. GET /logs
         let logsRes = splitHTTPResponse(server.handleHTTPRequest(request("GET /logs", authorization: "Bearer \(token)")))
         XCTAssertTrue(logsRes.headers.hasPrefix("HTTP/1.1 200 OK"))
+        XCTAssertTrue(logsRes.headers.contains("Content-Disposition: attachment; filename=\"Loxis-iPhone-logs.txt\""))
+        let headRes = splitHTTPResponse(server.handleHTTPRequest(request("HEAD /logs", authorization: "Bearer \(token)")))
+        XCTAssertTrue(headRes.headers.contains("Content-Disposition: attachment; filename=\"Loxis-iPhone-logs.txt\""))
+        XCTAssertTrue(headRes.headers.contains("Content-Length: \(logsRes.body.count)"))
+        XCTAssertTrue(headRes.body.isEmpty)
         XCTAssertEqual(String(data: logsRes.body, encoding: .utf8), logs.joined(separator: "\n") + "\n")
 
         // 3. GET /logs?tail=2
@@ -901,6 +906,13 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(statusJson?["isBridgeRunning"] as? Bool, true)
         XCTAssertEqual(statusJson?["activeStreams"] as? Int, 2)
         XCTAssertEqual(statusJson?["logCount"] as? Int, 3)
+
+        // A log line containing the active credential is never exposed by the download.
+        logs.append("unexpected \(token)")
+        let sanitizedRes = splitHTTPResponse(server.handleHTTPRequest(request("GET /logs", authorization: "Bearer \(token)")))
+        let sanitizedText = String(data: sanitizedRes.body, encoding: .utf8) ?? ""
+        XCTAssertFalse(sanitizedText.contains(token))
+        XCTAssertTrue(sanitizedText.contains("unexpected [redacted]"))
 
         // 5. POST /clear and verify logs cleared
         let clearRes = splitHTTPResponse(server.handleHTTPRequest(request("POST /clear", authorization: "Bearer \(token)")))

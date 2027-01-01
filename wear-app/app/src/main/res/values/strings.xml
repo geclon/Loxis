@@ -147,6 +147,11 @@
     <string name="wear_reconnect_hfp">Reconnect calls (HFP)</string>
     <string name="wear_bluetooth_settings">Bluetooth settings</string>
     <string name="wear_diagnostics">Diagnostics</string>
+    <string name="wear_logs_export">Save logs (.txt)</string>
+    <string name="wear_logs_export_detail">Recent app diagnostics from this process, not system logs.</string>
+    <string name="wear_logs_saving">Saving logs…</string>
+    <string name="wear_logs_saved">Saved to Download/LoxisDrop: %1$s</string>
+    <string name="wear_logs_export_failed">Could not save logs.</string>
     <string name="wear_hide_diagnostics">Hide diagnostics</string>
     <string name="wear_sysproxy_checking">Checking settings…</string>
     <string name="wear_sysproxy_check">Check SysProxy</string>

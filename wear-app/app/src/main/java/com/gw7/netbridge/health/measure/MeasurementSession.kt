@@ -3,6 +3,7 @@ package com.gw7.netbridge.health.measure
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.gw7.netbridge.diagnostics.WearDiagnosticLog
 import com.gw7.netbridge.R
 import com.gw7.netbridge.health.ipc.HealthClientException
 import com.gw7.netbridge.health.ipc.HealthFailure
@@ -96,6 +97,7 @@ internal fun ecgFailureCode(e: com.gw7.netbridge.health.ipc.HealthClientExceptio
 /** Opt-in attempt-local aggregates; no individual voltages, waveform, IDs,
  * absolute timestamps or BPM are logged. */
 internal class EcgAttemptDiagnostics(private val startedMs: Long) {
+    private val diagnosticGeneration = WearDiagnosticLog.healthGeneration()
     private class Receipt(val at: Long) {
         var count = 0
         var mvCount = 0
@@ -308,7 +310,11 @@ internal class EcgAttemptDiagnostics(private val startedMs: Long) {
     @Synchronized fun logOnce(nowMs: Long, fallback: EcgDiagCause) {
         if (logged) return
         logged = true
-        runCatching { Log.i("LoxisEcgDiag", summary(nowMs, if (outcome == EcgDiagCause.UNKNOWN) fallback else outcome, interactive, resumed)) }
+        runCatching {
+            val text = summary(nowMs, if (outcome == EcgDiagCause.UNKNOWN) fallback else outcome, interactive, resumed)
+            WearDiagnosticLog.ecgAggregate(text, diagnosticGeneration)
+            Log.i("LoxisEcgDiag", text)
+        }
         receipts.clear()
     }
 }

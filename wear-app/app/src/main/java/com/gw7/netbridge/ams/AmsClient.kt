@@ -17,6 +17,8 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import com.gw7.netbridge.diagnostics.DiagnosticSection
+import com.gw7.netbridge.diagnostics.WearDiagnosticLog
 import com.gw7.netbridge.BleCentralKeepAliveService
 import com.gw7.netbridge.FeatureGattRetries
 import com.gw7.netbridge.LinkPowerReason
@@ -668,6 +670,7 @@ class AmsClient private constructor(private val context: Context) {
             AmsState.UNAVAILABLE -> AmsDiagnosticReason.SERVICE_UNAVAILABLE
             AmsState.ERROR -> errorReason
         }
+        WearDiagnosticLog.bridgeState(DiagnosticSection.AMS, "state=$next reason=${_diagnosticReason.value}")
     }
 
     private fun dispatch(connection: BluetoothGatt, action: () -> Unit) {

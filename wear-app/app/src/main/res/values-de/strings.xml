@@ -147,6 +147,11 @@
     <string name="wear_reconnect_hfp">Anrufe neu verbinden (HFP)</string>
     <string name="wear_bluetooth_settings">Bluetooth-Einstellungen</string>
     <string name="wear_diagnostics">Diagnose</string>
+    <string name="wear_logs_export">Protokoll speichern (.txt)</string>
+    <string name="wear_logs_export_detail">Letzte App-Diagnosen des aktuellen Prozesses, keine Systemprotokolle.</string>
+    <string name="wear_logs_saving">Protokoll wird gespeichert…</string>
+    <string name="wear_logs_saved">Gespeichert unter Download/LoxisDrop: %1$s</string>
+    <string name="wear_logs_export_failed">Protokoll konnte nicht gespeichert werden.</string>
     <string name="wear_hide_diagnostics">Diagnose ausblenden</string>
     <string name="wear_sysproxy_checking">Einstellungen werden geprüft…</string>
     <string name="wear_sysproxy_check">SysProxy prüfen</string>

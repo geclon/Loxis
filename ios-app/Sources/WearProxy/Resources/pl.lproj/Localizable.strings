@@ -119,6 +119,9 @@
 "bridge.logs.events_count" = "Zdarzenia (%d)";
 "bridge.logs.a11y.copied" = "Dziennik skopiowany";
 "bridge.logs.a11y.actions" = "Akcje dziennika";
+"bridge.logs.export_txt" = "Zapisz logi (.txt)";
+"bridge.logs.export_detail" = "Wszystkie zachowane logi iPhone’a (do 2 000). Mogą zawierać informacje o połączeniach lub plikach. Udostępniaj je tylko zaufanym osobom.";
+"bridge.logs.export_failed" = "Nie udało się zapisać pliku dziennika.";
 "bridge.logs.new_entries" = "Nowe wpisy";
 "bridge.logs.empty" = "Dziennik jest pusty";
 "bridge.logs.wifi_ip_unavailable" = "IP Wi-Fi niedostępne";

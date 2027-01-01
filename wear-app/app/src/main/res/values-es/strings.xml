@@ -147,6 +147,11 @@
     <string name="wear_reconnect_hfp">Reconectar llamadas (HFP)</string>
     <string name="wear_bluetooth_settings">Ajustes de Bluetooth</string>
     <string name="wear_diagnostics">Diagnóstico</string>
+    <string name="wear_logs_export">Guardar registros (.txt)</string>
+    <string name="wear_logs_export_detail">Diagnósticos recientes del proceso actual, no registros del sistema.</string>
+    <string name="wear_logs_saving">Guardando registros…</string>
+    <string name="wear_logs_saved">Guardado en Download/LoxisDrop: %1$s</string>
+    <string name="wear_logs_export_failed">No se pudieron guardar los registros.</string>
     <string name="wear_hide_diagnostics">Ocultar diagnóstico</string>
     <string name="wear_sysproxy_checking">Comprobando ajustes…</string>
     <string name="wear_sysproxy_check">Comprobar SysProxy</string>
