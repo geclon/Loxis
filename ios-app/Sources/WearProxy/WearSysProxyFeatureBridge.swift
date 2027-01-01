@@ -64,14 +64,14 @@ internal final class WearSysProxyFeatureBridge {
         manager.featureChannel.healthReady = { [weak manager] id in manager?.healthMailbox.start(id) == true }
         manager.featureChannel.onLog = { [weak manager] message in manager?.logMessage(message) }
         manager.featureChannel.matchesWatch = { [weak manager] id in
-            guard let manager, manager.shouldRun, !manager.acl.isAclResetTeardownInProgress else { return false }
-            let watch = manager.feature.featureL2CAPPeer ??
-                manager.connector.subscribedWatchID ??
-                manager.connector.watchPeripheral?.identifier
-            if let live = manager.l2cap.livePeerID, let selected = manager.connector.subscribedWatchID,
-               live != selected { return false }
-            let subscribers = manager.keepAlive.keepAliveCharacteristic?.subscribedCentrals?.map(\.identifier) ?? []
-            return FeaturePeerGuard.matchesWatch(id, activeWatch: watch, keepAliveSubscribers: subscribers)
+            guard let manager, manager.shouldRun, !manager.isStoppedByUser,
+                  !manager.acl.isAclResetTeardownInProgress else { return false }
+            return manager.connector.canNegotiateFeaturePeer(id)
+        }
+        manager.featureChannel.confirmFeaturePeer = { [weak manager] id in
+            guard let manager, manager.shouldRun, !manager.isStoppedByUser,
+                  !manager.acl.isAclResetTeardownInProgress else { return false }
+            return manager.connector.confirmNegotiatedFeaturePeer(id)
         }
         manager.featureChannel.canUseLink = { [weak manager] in
             guard let manager else { return false }

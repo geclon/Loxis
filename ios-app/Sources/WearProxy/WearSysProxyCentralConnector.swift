@@ -56,8 +56,8 @@ internal final class WearSysProxyCentralConnector {
         )
     }
 
-    // A CBCentral may subscribe before CoreBluetooth can provide its CBPeripheral.
-    // Keep the subscription authoritative across scans and delayed retries.
+    // Only a confirmed subscription owns the selected slot across scans and retries.
+    // Unknown subscriptions remain provisional in CoreBluetooth's subscriber list.
     var selectedSubscriberID: UUID? {
         didSet {
             if oldValue != selectedSubscriberID { cancelLivePeerAttachment() }
@@ -83,17 +83,90 @@ internal final class WearSysProxyCentralConnector {
         manager.setConnectionState(.searching)
     }
 
+    /// A presently attached legacy watch must not be displaced by an unrelated
+    /// raw subscriber, even when its discovery callback is still outstanding.
+    private var currentLegacyPeerID: UUID? {
+        guard let old = watchPeripheral else { return nil }
+        let saved = manager.savedWatchPeripheralUUID()
+        let hasProxy = manager.gatt.configCharacteristic != nil ||
+            old.services?.contains(where: { $0.uuid == WearSysProxyManager.serviceUUID }) == true
+        guard hasProxy || old.identifier == saved else { return nil }
+        return old.identifier
+    }
+
+    private func subscriberAdmission(_ id: UUID, candidate: CBPeripheral?, featureConfirmed: Bool,
+                                     isSubscribed: Bool) -> WearSysProxyManager.KeepAliveSubscriberAdmission {
+        let subscribed = subscribedWatchID
+        let live = manager.l2cap.livePeerID
+        let saved = manager.savedWatchPeripheralUUID()
+        return WearSysProxyManager.keepAliveSubscriberAdmission(
+            id, subscribed: subscribed, live: live, saved: saved, currentLegacy: currentLegacyPeerID,
+            hasWearService: subscribed != id && live != id && saved != id && hasConnectedWearService(id),
+            featureConfirmed: featureConfirmed, reusable: candidate.map { canReuse($0) } ?? true,
+            isSubscribed: isSubscribed
+        )
+    }
+
+    private func peripheral(for id: UUID) -> CBPeripheral? {
+        guard let central = manager.centralManager, central.state == .poweredOn else { return nil }
+        return central.retrievePeripherals(withIdentifiers: [id]).first
+    }
+
+    private func currentKeepAliveSubscriber(_ id: UUID) -> CBCentral? {
+        manager.keepAlive.keepAliveCharacteristic?.subscribedCentrals?.first(where: { $0.identifier == id })
+    }
+
+    // FeatureChannel still independently checks the encrypted output subscriber,
+    // pins the negotiating UUID and validates the complete READY acknowledgement.
+    func canNegotiateFeaturePeer(_ id: UUID) -> Bool {
+        guard manager.shouldRun, !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress else { return false }
+        if isVerifiedKeepAlivePeer(id) { return true }
+        return subscriberAdmission(id, candidate: peripheral(for: id), featureConfirmed: false,
+                                   isSubscribed: currentKeepAliveSubscriber(id) != nil) != .rejected
+    }
+
+    func confirmNegotiatedFeaturePeer(_ id: UUID) -> Bool {
+        guard canNegotiateFeaturePeer(id) else { return false }
+        guard let subscriber = currentKeepAliveSubscriber(id) else {
+            // A positively identified legacy/live watch need not subscribe to KeepAlive
+            // to negotiate its encrypted Feature connection.
+            return isVerifiedKeepAlivePeer(id)
+        }
+        guard selectKeepAliveSubscriber(subscriber, featureConfirmed: true) else { return false }
+        finishConfirmedSubscription(subscriber)
+        return true
+    }
+
+    func promoteServiceVerifiedSubscriber(_ id: UUID) {
+        guard subscribedWatchID != id, let subscriber = currentKeepAliveSubscriber(id),
+              hasConnectedWearService(id), selectKeepAliveSubscriber(subscriber) else { return }
+        finishConfirmedSubscription(subscriber)
+        #if os(iOS)
+        manager.feature.validatePeer()
+        #endif
+    }
+
+    private func finishConfirmedSubscription(_ subscriber: CBCentral) {
+        manager.adaptive.applyDesiredConnectionLatency(for: subscriber)
+        manager.keepAlive.requestBleIntervalProbeIfNeeded()
+        manager.keepAlive.considerProxyFallback()
+        if manager.callStateMonitor.hasActiveCall {
+            manager.keepAlive.sendPhoneCallStateNotification(active: true, to: subscriber)
+        }
+    }
+
     func selectKeepAliveSubscriber(_ subscriber: CBCentral) -> Bool {
+        selectKeepAliveSubscriber(subscriber, featureConfirmed: false)
+    }
+
+    private func selectKeepAliveSubscriber(_ subscriber: CBCentral, featureConfirmed: Bool) -> Bool {
         guard manager.shouldRun, !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress else { return false }
         let id = subscriber.identifier
-        if let livePeer = manager.l2cap.livePeerID, livePeer != id { return false }
-        let candidate: CBPeripheral?
-        if let central = manager.centralManager, central.state == .poweredOn {
-            candidate = central.retrievePeripherals(withIdentifiers: [id]).first
-        } else {
-            candidate = nil
-        }
-        if let candidate, !canReuse(candidate) { return false }
+        let candidate = peripheral(for: id)
+        // The delegate callback/restored subscription is evidence of subscription,
+        // not identity. Confirm only independent service or protected Feature proof.
+        guard subscriberAdmission(id, candidate: candidate, featureConfirmed: featureConfirmed,
+                                  isSubscribed: true) == .confirmed else { return false }
         let live = manager.l2cap.isL2capSessionActiveOrStarting || manager.l2cap.v1Session?.isChannelOpen == true
         if let old = watchPeripheral, old.identifier != id {
             let hasProxy = manager.gatt.configCharacteristic != nil ||
@@ -334,35 +407,54 @@ internal final class WearSysProxyCentralConnector {
         return true
     }
 
+    private func hasConnectedWearService(_ id: UUID) -> Bool {
+        guard let central = manager.centralManager, central.state == .poweredOn else { return false }
+        let services = [WearSysProxyManager.serviceUUID] + WearSysProxyManager.wearSpecificServices
+        if let candidate = central.retrievePeripherals(withIdentifiers: [id]).first,
+           candidate.state == .connected, canReuse(candidate),
+           candidate.services?.contains(where: { services.contains($0.uuid) }) == true {
+            return true
+        }
+        return central.retrieveConnectedPeripherals(withServices: services)
+            .contains(where: { $0.identifier == id && canReuse($0) })
+    }
+
+    func isVerifiedKeepAlivePeer(_ id: UUID) -> Bool {
+        if let currentLegacy = currentLegacyPeerID, currentLegacy != id { return false }
+        let candidate = peripheral(for: id)
+        let subscribed = subscribedWatchID
+        let live = manager.l2cap.livePeerID
+        let saved = manager.savedWatchPeripheralUUID()
+        // Do not perform service inventory for each read of an already bound peer.
+        let needsServiceEvidence = subscribed == nil && live == nil && saved == nil
+        return WearSysProxyManager.isVerifiedKeepAlivePeer(
+            id, subscribed: subscribed, live: live, saved: saved,
+            hasWearService: needsServiceEvidence && hasConnectedWearService(id),
+            reusable: candidate.map { canReuse($0) } ?? true
+        )
+    }
+
     func reattachWatchOnActiveAclIfNeeded(for watchCentral: CBCentral, reason: String) {
         guard manager.shouldRun,
               !manager.acl.isAclResetTeardownInProgress,
               watchPeripheral == nil,
               !manager.l2cap.isL2capSessionActiveOrStarting,
               let central = manager.centralManager,
-              central.state == .poweredOn else {
+              central.state == .poweredOn,
+              isVerifiedKeepAlivePeer(watchCentral.identifier),
+              let directPeripheral = central.retrievePeripherals(withIdentifiers: [watchCentral.identifier]).first,
+              canReuse(directPeripheral), !isConnectTimedOutRecently(directPeripheral.identifier) else {
             return
         }
-        if let selected = subscribedWatchID, selected != watchCentral.identifier { return }
-        if let directPeripheral = central.retrievePeripherals(withIdentifiers: [watchCentral.identifier]).first,
-           canReuse(directPeripheral), !isConnectTimedOutRecently(directPeripheral.identifier) {
-            manager.acl.clearWatchCentralOnlyWindow()
-            stopWatchCentralGraceTimer()
-            stopReconnectTimer()
-            let name = directPeripheral.name ?? ""
-            let label = name.isEmpty ? watchCentral.identifier.uuidString : name
-            manager.logMessage("⚡️ Watch \(reason) — reattaching to Watch-initiated ACL (\(label))...")
-            connectToWatch(directPeripheral)
-        } else if let match = findAlreadyConnectedWatch(in: central) {
-            manager.acl.clearWatchCentralOnlyWindow()
-            stopWatchCentralGraceTimer()
-            stopReconnectTimer()
-            let name = match.peripheral.name ?? ""
-            let label = name.isEmpty ? watchCentral.identifier.uuidString : name
-            manager.logMessage("⚡️ Watch \(reason) — reattaching to Watch-initiated ACL (\(label))...")
-            manager.logMessage(match.logMessage)
-            connectToWatch(match.peripheral)
-        }
+        // Never substitute a different device for this reader; ordinary discovery
+        // remains responsible for finding an actual watch if it is unavailable.
+        manager.acl.clearWatchCentralOnlyWindow()
+        stopWatchCentralGraceTimer()
+        stopReconnectTimer()
+        let name = directPeripheral.name ?? ""
+        let label = name.isEmpty ? watchCentral.identifier.uuidString : name
+        manager.logMessage("⚡️ Watch \(reason) — reattaching to Watch-initiated ACL (\(label))...")
+        connectToWatch(directPeripheral)
     }
 
     func reattachForFinalLegacyProbe() {
@@ -767,6 +859,7 @@ internal final class WearSysProxyCentralConnector {
         stopConnectTimeoutTimer()
         expectedDisconnectIDs.remove(peripheral.identifier)
         clearConnectTimedOut(peripheral.identifier)
+        promoteServiceVerifiedSubscriber(peripheral.identifier)
         if !manager.proxyInternetEnabled {
             // Local encrypted features and HealthMailbox own their own GATT
             // services. Discovering ProxyGattServer here can race them.

@@ -816,6 +816,9 @@ public final class WearSysProxyManager: NSObject, CBCentralManagerDelegate, CBPe
         onBleQueue { gatt.applyServiceUnavailableWaitingState(discoveredServices: discoveredServices, onMessage: onMessage) }
     }
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        if error == nil, connector.watchPeripheral?.identifier == peripheral.identifier {
+            connector.promoteServiceVerifiedSubscriber(peripheral.identifier)
+        }
         #if os(iOS)
         let healthDiscovery = healthMailbox.discoveredServices(peripheral, error)
         if healthDiscovery && l2cap.isL2capSessionActiveOrStarting { return }

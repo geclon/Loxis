@@ -16,11 +16,17 @@ internal final class WearSysProxyKeepAlivePeripheralController {
     private var pendingPSM = false
     private var lastPSM: Data?
     private var fallbackTimer: DispatchWorkItem?
+    private var fallbackTimerID: UInt64 = 0
     private var allowsFinalLegacyProbe = true
 
-    func resetProxyFallback() {
+    private func cancelFallbackTimer() {
+        fallbackTimerID &+= 1
         fallbackTimer?.cancel()
         fallbackTimer = nil
+    }
+
+    func resetProxyFallback() {
+        cancelFallbackTimer()
         fallbackPeer = nil
         pendingPSM = false
         lastPSM = nil
@@ -41,8 +47,7 @@ internal final class WearSysProxyKeepAlivePeripheralController {
             fallbackPeer = peer
         }
         if serviceMissing {
-            fallbackTimer?.cancel()
-            fallbackTimer = nil
+            cancelFallbackTimer()
             sendProxyFallback()
         } else if lastPSM != nil || pendingPSM {
             // Publication can change while a notification is backpressured.
@@ -50,14 +55,39 @@ internal final class WearSysProxyKeepAlivePeripheralController {
         } else if fallbackTimer == nil {
             // A Watch-initiated ACL can exist even if central discovery never finishes.
             let generation = manager.sessionGeneration
+            fallbackTimerID &+= 1
+            let timerID = fallbackTimerID
             let task = DispatchWorkItem { [weak self] in
-                guard let self, self.manager?.sessionGeneration == generation, self.fallbackPeer == peer else { return }
-                self.fallbackTimer = nil
+                guard let self, self.manager?.sessionGeneration == generation,
+                      self.fallbackTimerID == timerID, self.fallbackPeer == peer else { return }
+                self.cancelFallbackTimer()
                 self.sendProxyFallback()
             }
             fallbackTimer = task
             bleQueue.asyncAfter(deadline: .now() + 6, execute: task)
         }
+    }
+
+    // Only a real selected subscription loss can end a handed-off fallback
+    // episode. A later verified subscription may then start a fresh, bounded
+    // retry window; watchdog retries and duplicate callbacks cannot renew it.
+    @discardableResult
+    func endSelectedFallbackSubscription(peer: UUID) -> Bool {
+        guard manager.connector.selectedSubscriberID == peer, fallbackPeer == peer else { return false }
+        let handedOffPSM = lastPSM != nil
+        resetProxyFallback()
+        manager.gatt.stopL2capRetryTimer()
+        guard handedOffPSM, manager.shouldRun, !manager.isStoppedByUser,
+              !manager.acl.isAclResetTeardownInProgress,
+              !manager.l2cap.isL2capSessionActiveOrStarting,
+              manager.l2cap.v1Session?.isChannelOpen != true,
+              manager.gatt.allowsKeepAliveProxyFallback else { return false }
+
+        manager.gatt.resetL2capRetryBudget()
+        // Do not replay the old handoff's changeId to a Watch that has
+        // already processed it. Preserve the published listener.
+        manager.incrementChangeId()
+        return true
     }
 
     var canRetryProxyFallback: Bool {
@@ -86,6 +116,9 @@ internal final class WearSysProxyKeepAlivePeripheralController {
               let payload = WearProxyProtobuf.keepAliveProxyConfig(
                   psm: Int(manager.l2cap.publishedPSM), changeId: manager.changeId
               ), payload != lastPSM else { return }
+        // Publication/watchdog callbacks cannot prolong an exhausted handoff.
+        // The first delivery of a genuinely new subscription is still allowed.
+        guard lastPSM == nil || manager.gatt.canWriteDuringL2capRecovery() else { return }
         let sent: Bool
         if let proxyNotifyForTesting {
             sent = proxyNotifyForTesting(peer, payload)
@@ -140,6 +173,7 @@ internal final class WearSysProxyKeepAlivePeripheralController {
         #endif
     }
     var pendingPhoneCallStateNotify: Bool? = nil
+    private var pendingPhoneCallPeer: UUID?
     var resetTargetCentralIDs: Set<UUID> = []
     var pendingKeepAliveProbeNotify = false
     var pendingAdaptiveReprobeNotify = false
@@ -208,7 +242,7 @@ internal final class WearSysProxyKeepAlivePeripheralController {
         pendingKeepAliveResetNotify = false
         pendingAdaptiveReprobeNotify = false
         pendingMediaRouteNotify = false
-        pendingPhoneCallStateNotify = nil
+        clearPendingPhoneCallState()
     }
 
     func handlePeripheralManagerUnavailable(preserveRegistration: Bool = false) {
@@ -504,14 +538,14 @@ internal final class WearSysProxyKeepAlivePeripheralController {
         let isKeepAliveChar = characteristic === keepAliveCharacteristic || characteristic === suspended?.notify
         guard isKeepAliveChar else { return }
         manager.logMessage("🔔 Watch subscribed to KeepAlive notifications (7A1F0011, central: \(central.identifier))")
-        if manager.callStateMonitor.hasActiveCall {
-            sendPhoneCallStateNotification(active: true, to: central)
-        }
         if manager.acl.isAwaitingAclResetRestart {
             manager.acl.pendingWatchCentralAfterTeardown = central
             return
         }
         guard manager.connector.selectKeepAliveSubscriber(central) else { return }
+        if manager.callStateMonitor.hasActiveCall {
+            sendPhoneCallStateNotification(active: true, to: central)
+        }
         #if os(iOS)
         manager.feature.validatePeer()
         #endif
@@ -528,23 +562,21 @@ internal final class WearSysProxyKeepAlivePeripheralController {
         #endif
         let isKeepAliveChar = characteristic === keepAliveCharacteristic || characteristic === suspended?.notify
         guard isKeepAliveChar else { return }
+        // A delayed unsubscribe from a retired characteristic must not erase
+        // a replacement subscription for the same central.
+        if keepAliveCharacteristic?.subscribedCentrals?.contains(where: { $0.identifier == central.identifier }) == true {
+            return
+        }
         if pendingWiFiDropNotify?.route.peer == central.identifier { pendingWiFiDropNotify = nil }
+        if pendingPhoneCallPeer == central.identifier { clearPendingPhoneCallState() }
         if manager.connector.selectedSubscriberID == central.identifier {
             // Give this subscription-loss episode its own bounded attempt, even if
             // CoreBluetooth continues to report the previous advertisement active.
             cancelLocalDiscoveryRenewal()
             scheduleLocalDiscoveryRenewal(on: peripheral)
+            let recover = endSelectedFallbackSubscription(peer: central.identifier)
             manager.connector.selectedSubscriberID = nil
-            if fallbackPeer == central.identifier {
-                let handedOffPSM = lastPSM != nil
-                resetProxyFallback()
-                manager.gatt.stopL2capRetryTimer()
-                if handedOffPSM, manager.shouldRun, !manager.acl.isAclResetTeardownInProgress,
-                   !manager.l2cap.isL2capSessionActiveOrStarting,
-                   manager.gatt.configCharacteristic == nil {
-                    manager.connector.recoverCentralSearchAfterKeepAliveLoss()
-                }
-            }
+            if recover { manager.connector.recoverCentralSearchAfterKeepAliveLoss() }
         }
         if manager.adaptive.confirmedBurstLatencyPeerID == central.identifier { manager.adaptive.confirmedBurstLatencyPeerID = nil }
         if manager.adaptive.activeAdaptiveCentralID == central.identifier { manager.adaptive.resetAdaptivePower() }
@@ -553,7 +585,7 @@ internal final class WearSysProxyKeepAlivePeripheralController {
             pendingWiFiDropNotify = nil
             pendingAdaptiveReprobeNotify = false
             pendingKeepAliveProbeNotify = false
-            pendingPhoneCallStateNotify = nil
+            clearPendingPhoneCallState()
         }
         if manager.adaptive.keepAliveCentral?.identifier == central.identifier { manager.adaptive.keepAliveCentral = nil }
         if manager.adaptive.lastRequestedLatency?.centralID == central.identifier { manager.adaptive.lastRequestedLatency = nil }
@@ -586,31 +618,71 @@ internal final class WearSysProxyKeepAlivePeripheralController {
         return peripheral.updateValue(WearSysProxyManager.keepAliveResetPayload, for: characteristic, onSubscribedCentrals: subscribers)
     }
 
+    private func clearPendingPhoneCallState() {
+        pendingPhoneCallStateNotify = nil
+        pendingPhoneCallPeer = nil
+    }
+
+    // Call status is private data. A raw subscription is not proof of a watch.
+    // Restrict even broadcasts to the currently selected, verified subscriber.
+    static func phoneCallTarget(selected: UUID?, requested: UUID?, subscribed: [UUID],
+                                verified: (UUID) -> Bool) -> UUID? {
+        guard let selected, requested == nil || requested == selected,
+              subscribed.contains(selected), verified(selected) else { return nil }
+        return selected
+    }
+
+    private func selectedPhoneCallTarget(requested: UUID?) -> UUID? {
+        Self.phoneCallTarget(selected: manager.connector.subscribedWatchID, requested: requested,
+            subscribed: keepAliveCharacteristic?.subscribedCentrals?.map(\.identifier) ?? [],
+            verified: { manager.connector.isVerifiedKeepAlivePeer($0) })
+    }
+
+    func flushPendingPhoneCallStateNotification() {
+        guard let active = pendingPhoneCallStateNotify else { return }
+        // A previous subscriber's queued state cannot be retargeted.
+        if phoneCallNotifyForTesting == nil {
+            guard let peer = pendingPhoneCallPeer, selectedPhoneCallTarget(requested: peer) == peer else {
+                clearPendingPhoneCallState()
+                return
+            }
+        }
+        sendPhoneCallStateNotification(active: active)
+    }
+
     func sendPhoneCallStateNotification(active: Bool, to central: CBCentral? = nil) {
-        guard manager.shouldRun else { return }
+        guard manager.shouldRun, !manager.isStoppedByUser else { return }
         let characteristic = keepAliveCharacteristic
-        let subscribers = characteristic?.subscribedCentrals ?? []
-        // A queued update may still be owed to other subscribers.
-        let targets = pendingPhoneCallStateNotify == nil ? central.map { [$0] } ?? subscribers : subscribers
-        guard !targets.isEmpty || phoneCallNotifyForTesting != nil else {
-            pendingPhoneCallStateNotify = nil
+        let targetID = selectedPhoneCallTarget(requested: central?.identifier)
+        let target = characteristic?.subscribedCentrals?.first(where: { $0.identifier == targetID })
+        guard target != nil || phoneCallNotifyForTesting != nil else {
+            // A rejected explicit subscriber must not discard a verified
+            // peer's queued update; broadcast state without a target may.
+            if central == nil { clearPendingPhoneCallState() }
             return
         }
         guard !manager.adaptive.pendingAdaptiveNotifications.contains(where: \.isEpochRollback),
-              !pendingKeepAliveResetNotify else {
+              !pendingKeepAliveResetNotify, !manager.acl.isAclResetTeardownInProgress else {
             pendingPhoneCallStateNotify = active
+            pendingPhoneCallPeer = targetID
             return
         }
         let payload = active ? WearSysProxyManager.keepAliveCallActivePayload : WearSysProxyManager.keepAliveCallInactivePayload
         let didSend: Bool
         if let phoneCallNotifyForTesting {
             didSend = phoneCallNotifyForTesting(payload)
-        } else if let peripheralManager = manager.peripheralManager, peripheralManager.state == .poweredOn, let characteristic {
-            didSend = peripheralManager.updateValue(payload, for: characteristic, onSubscribedCentrals: targets)
+        } else if let peripheralManager = manager.peripheralManager, peripheralManager.state == .poweredOn,
+                  let characteristic, let target {
+            didSend = peripheralManager.updateValue(payload, for: characteristic, onSubscribedCentrals: [target])
         } else {
             return
         }
-        pendingPhoneCallStateNotify = didSend ? nil : active
+        if didSend {
+            clearPendingPhoneCallState()
+        } else {
+            pendingPhoneCallStateNotify = active
+            pendingPhoneCallPeer = targetID
+        }
     }
 
     @discardableResult
@@ -650,8 +722,8 @@ internal final class WearSysProxyKeepAlivePeripheralController {
                 pendingKeepAliveResetNotify = false
             }
         }
-        if !pendingKeepAliveResetNotify, let active = pendingPhoneCallStateNotify {
-            sendPhoneCallStateNotification(active: active)
+        if !pendingKeepAliveResetNotify {
+            flushPendingPhoneCallStateNotification()
         }
         if pendingPSM { sendProxyFallback() }
         guard !manager.adaptive.isAdaptiveEpochActive, manager.shouldRun, effectivePeripheralState == .poweredOn,
@@ -738,6 +810,9 @@ internal final class WearSysProxyKeepAlivePeripheralController {
         }
         request.value = payload
         peripheral.respond(to: request, withResult: .success)
+        // Answer standard reads for compatibility, but only positively identified
+        // watches can change proxy discovery or latency state.
+        guard manager.connector.isVerifiedKeepAlivePeer(request.central.identifier) else { return }
         manager.adaptive.applyLegacyKeepAliveReadLatency(for: request.central)
 
         if manager.acl.isAwaitingAclResetRestart {
@@ -836,6 +911,7 @@ internal final class WearSysProxyKeepAlivePeripheralController {
         }
         if LinkPowerProtocol.isBinaryFrame(data: data) {
             guard let frame = LinkPowerFrame.decode(data: data), let id = central?.identifier ?? peerID else { return nil }
+            if let central, !manager.connector.isVerifiedKeepAlivePeer(central.identifier) { return nil }
             if manager.acl.isAwaitingAclResetRestart && frame.type == .hello {
                 if let central {
                     manager.acl.pendingWatchCentralAfterTeardown = central
@@ -847,6 +923,7 @@ internal final class WearSysProxyKeepAlivePeripheralController {
             return nil
         }
         guard let ms = WearSysProxyManager.parseBleIntervalMs(from: data) else { return nil }
+        if let central, !manager.connector.isVerifiedKeepAlivePeer(central.identifier) { return nil }
         if manager.acl.isAwaitingAclResetRestart {
             if let central = central {
                 manager.acl.pendingWatchCentralAfterTeardown = central

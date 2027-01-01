@@ -238,6 +238,74 @@ final class WearSysProxyKeepAlivePeripheralControllerTests: XCTestCase {
         }
     }
 
+    func testExhaustedKeepAliveBudgetRenewsOnlyAfterSelectedSubscriptionLoss() throws {
+        let exhausted = expectation(description: "old subscription exhausted")
+        let manager = try makeManager { message in
+            if message.contains("after ProxyConfig retries") { exhausted.fulfill() }
+        }
+        manager.seedActiveBleStateForTesting(psm: 192)
+        let peer = UUID(), unrelated = UUID()
+        var originalTimer: UInt64 = 0
+        var deliveries = [Data]()
+        manager.onBleQueue {
+            manager.connector.selectedSubscriberID = peer
+            manager.gatt.watchPeripheralIDForTesting = peer
+            manager.gatt.l2capRetryDelaysForTesting = [0.01]
+            manager.gatt.l2capRetryAttempt = 2
+            manager.keepAlive.proxyNotifyForTesting = { _, payload in
+                deliveries.append(payload)
+                return true
+            }
+            manager.keepAlive.considerProxyFallback(peer: peer, serviceMissing: true)
+            originalTimer = manager.gatt.l2capRetryTimerID
+        }
+        wait(for: [exhausted], timeout: 2)
+        manager.onBleQueue {
+            let oldChangeID = manager.changeId
+            XCTAssertNil(manager.gatt.l2capRetryTimer)
+            XCTAssertFalse(manager.keepAlive.endSelectedFallbackSubscription(peer: unrelated))
+            manager.keepAlive.considerProxyFallback(peer: peer, serviceMissing: true)
+            XCTAssertEqual(deliveries.count, 1)
+            XCTAssertEqual(manager.gatt.l2capRetryAttempt, 2)
+            XCTAssertEqual(manager.changeId, oldChangeID)
+
+            XCTAssertTrue(manager.keepAlive.endSelectedFallbackSubscription(peer: peer))
+            manager.connector.selectedSubscriberID = nil
+            XCTAssertFalse(manager.keepAlive.endSelectedFallbackSubscription(peer: peer))
+            XCTAssertEqual(manager.changeId, oldChangeID + 1)
+            XCTAssertEqual(manager.gatt.l2capRetryAttempt, 0)
+            XCTAssertNil(manager.gatt.l2capRetryTimer)
+
+            manager.connector.selectedSubscriberID = peer
+            manager.gatt.l2capRetryDelaysForTesting = [10]
+            manager.keepAlive.considerProxyFallback(peer: peer, serviceMissing: true)
+            let newTimer = manager.gatt.l2capRetryTimerID
+            XCTAssertNotNil(manager.gatt.l2capRetryTimer)
+            XCTAssertEqual(deliveries.count, 2)
+            XCTAssertNotEqual(deliveries.first, deliveries.last)
+            XCTAssertNil(manager.currentDiagnostic)
+            manager.keepAlive.considerProxyFallback(peer: peer, serviceMissing: true)
+            manager.gatt.consumeL2capRetryTimer(id: originalTimer, generation: manager.sessionGeneration)
+            manager.gatt.consumeL2capRetryTimer(id: newTimer, generation: manager.sessionGeneration - 1)
+            XCTAssertEqual(manager.gatt.l2capRetryTimerID, newTimer)
+            XCTAssertNotNil(manager.gatt.l2capRetryTimer)
+            XCTAssertEqual(manager.gatt.l2capRetryAttempt, 0)
+            XCTAssertEqual(deliveries.count, 2)
+
+            // Disabling Internet retains the direct BLE subscription but
+            // prevents an already queued timer or callback from reviving it.
+            manager.applyProxyInternetEnabled(false)
+            let disabledChangeID = manager.changeId
+            manager.gatt.consumeL2capRetryTimer(id: newTimer, generation: manager.sessionGeneration)
+            manager.keepAlive.considerProxyFallback(peer: peer, serviceMissing: true)
+            XCTAssertFalse(manager.keepAlive.endSelectedFallbackSubscription(peer: peer))
+            manager.gatt.startL2capRetryTimer()
+            XCTAssertNil(manager.gatt.l2capRetryTimer)
+            XCTAssertEqual(manager.changeId, disabledChangeID)
+            XCTAssertEqual(deliveries.count, 2)
+        }
+    }
+
     func testInvalidProxyConfigHandleRediscoversOnceAndThenShowsTroubleshooting() throws {
         let manager = try makeManager()
         manager.seedActiveBleStateForTesting(psm: 192)
@@ -369,6 +437,24 @@ final class WearSysProxyKeepAlivePeripheralControllerTests: XCTestCase {
         XCTAssertEqual(manager.bleIntervalProbeAttemptCountForTesting, baseline + 1)
     }
 
+    func testPhoneCallTargetNeverBroadcastsToRawOrUnselectedSubscribers() {
+        let selected = UUID(), raw = UUID(), other = UUID()
+        let subscribers = [raw, selected, other]
+        let verified: (UUID) -> Bool = { $0 == selected || $0 == other }
+        XCTAssertEqual(WearSysProxyKeepAlivePeripheralController.phoneCallTarget(
+            selected: selected, requested: nil, subscribed: subscribers, verified: verified), selected)
+        XCTAssertNil(WearSysProxyKeepAlivePeripheralController.phoneCallTarget(
+            selected: selected, requested: raw, subscribed: subscribers, verified: verified))
+        XCTAssertNil(WearSysProxyKeepAlivePeripheralController.phoneCallTarget(
+            selected: selected, requested: other, subscribed: subscribers, verified: verified))
+        XCTAssertNil(WearSysProxyKeepAlivePeripheralController.phoneCallTarget(
+            selected: raw, requested: nil, subscribed: subscribers, verified: verified))
+        XCTAssertNil(WearSysProxyKeepAlivePeripheralController.phoneCallTarget(
+            selected: selected, requested: selected, subscribed: [raw, other], verified: verified))
+        XCTAssertNil(WearSysProxyKeepAlivePeripheralController.phoneCallTarget(
+            selected: nil, requested: nil, subscribed: subscribers, verified: verified))
+    }
+
     func testCallStateNotificationCoalescesLatestValueUnderBackpressure() throws {
         let manager = try makeManager()
         var canNotify = false
@@ -398,6 +484,59 @@ final class WearSysProxyKeepAlivePeripheralControllerTests: XCTestCase {
     }
 
     #if os(iOS)
+    func testFeaturePeerConfirmationOccursOnlyAfterEncryptedReadyAckAndCanRejectStalePeer() throws {
+        for allowed in [false, true] {
+            let queue = DispatchQueue(label: "test.feature.confirmation")
+            let channel = FeatureChannel(queue: queue)
+            let watch = UUID(), unrelated = UUID()
+            let hello = FeatureNegotiation.hello(supported: .all)
+            let header = try FeatureHeader(type: .hello, payloadLength: hello.count)
+            let write = FeatureFragments.value(header.bytes + hello, index: 0)
+            var encrypted = false
+            var confirmations: [UUID] = []
+            var indications = 0
+            let subscriber = FeatureChannel.Subscriber(identifier: watch, maximumUpdateValueLength: 20,
+                encryptedSubscribers: { encrypted ? [watch] : [] }, indicate: { _ in
+                    indications += 1
+                    return true
+                })
+            let raw = FeatureChannel.Subscriber(identifier: unrelated, maximumUpdateValueLength: 20,
+                encryptedSubscribers: { [unrelated] }, indicate: { _ in
+                    XCTFail("Rejected peer received an indication")
+                    return false
+                })
+            queue.sync {
+                channel.matchesWatch = { $0 == watch }
+                channel.canUseLink = { true }
+                channel.isInternetIdle = { _ in true }
+                channel.confirmFeaturePeer = { id in
+                    confirmations.append(id)
+                    return allowed
+                }
+                let service = channel.registerPendingService()
+                XCTAssertTrue(channel.didAdd(service, error: nil))
+                XCTAssertEqual(channel.receive(write, offset: 0, from: subscriber), .writeNotPermitted)
+                XCTAssertEqual(channel.receive(write, offset: 0, from: raw), .writeNotPermitted)
+                XCTAssertTrue(confirmations.isEmpty)
+
+                encrypted = true
+                XCTAssertEqual(channel.receive(write, offset: 0, from: subscriber), .success)
+                channel.pump()
+                XCTAssertEqual(indications, 1)
+                XCTAssertFalse(channel.isConnected)
+                XCTAssertTrue(confirmations.isEmpty)
+
+                XCTAssertEqual(channel.receive(FeatureFragments.ack(index: 0), offset: 0, from: raw), .writeNotPermitted)
+                XCTAssertTrue(confirmations.isEmpty)
+                XCTAssertEqual(channel.receive(FeatureFragments.ack(index: 0), offset: 0, from: subscriber),
+                               allowed ? .success : .writeNotPermitted)
+                XCTAssertEqual(confirmations, [watch])
+                XCTAssertEqual(channel.isConnected, allowed)
+                XCTAssertEqual(channel.activeFileControlRoute(generation: 1)?.peer, allowed ? watch : nil)
+            }
+        }
+    }
+
     func testStopStartKeepsFeatureSubscriptionAndNegotiatesWithIdleAndBusySysProxy() throws {
         for busy in [false, true] {
             let manager = try makeManager()
@@ -433,6 +572,7 @@ final class WearSysProxyKeepAlivePeripheralControllerTests: XCTestCase {
             manager.onBleQueue {
                 let service = channel.registerPendingService()
                 XCTAssertTrue(channel.didAdd(service, error: nil))
+                manager.saveWatchPeripheralUUID(watch)
                 manager.feature.setPeer(watch)
                 query(.adaptiveControlV1)
                 XCTAssertEqual(replies.last, .caps(powerFlags))

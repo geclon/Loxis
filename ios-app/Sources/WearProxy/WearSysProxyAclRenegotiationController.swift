@@ -208,25 +208,27 @@ internal final class WearSysProxyAclRenegotiationController {
             if manager.connector.selectKeepAliveSubscriber(pendingCentral) {
                 manager.adaptive.applyDesiredConnectionLatency(for: pendingCentral)
                 manager.keepAlive.considerProxyFallback()
+                if manager.callStateMonitor.hasActiveCall {
+                    manager.keepAlive.sendPhoneCallStateNotification(active: true, to: pendingCentral)
+                }
             }
-        } else if let pendingCentral {
+        } else if let pendingCentral, manager.connector.isVerifiedKeepAlivePeer(pendingCentral.identifier) {
             manager.adaptive.keepAliveCentral = pendingCentral
             manager.adaptive.applyDesiredConnectionLatency(for: pendingCentral)
             manager.connector.reattachWatchOnActiveAclIfNeeded(for: pendingCentral, reason: "KeepAlive 7A1F0011")
         }
-        if let pendingHello {
+        if let pendingHello, pendingHello.central == nil ||
+            manager.connector.isVerifiedKeepAlivePeer(pendingHello.peerID) {
             manager.adaptive.handleAdaptiveFrame(pendingHello.frame, from: pendingHello.peerID, central: pendingHello.central)
         }
         if let pendingInterval {
             _ = manager.keepAlive.handleKeepAliveIntervalWriteData(pendingInterval.data, from: pendingInterval.central,
                                                  peerID: pendingInterval.peerID)
         }
-        if pendingCentral != nil {
+        if let pendingCentral, manager.connector.isVerifiedKeepAlivePeer(pendingCentral.identifier) {
             manager.keepAlive.requestBleIntervalProbeIfNeeded()
         }
-        if let active = manager.keepAlive.pendingPhoneCallStateNotify {
-            manager.keepAlive.sendPhoneCallStateNotification(active: active)
-        }
+        manager.keepAlive.flushPendingPhoneCallStateNotification()
         onAclResetStepForTesting?(3, manager.currentBleStateSnapshot())
     }
 

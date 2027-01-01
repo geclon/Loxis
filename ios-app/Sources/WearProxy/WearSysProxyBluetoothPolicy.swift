@@ -119,6 +119,44 @@ extension WearSysProxyManager {
             serviceUUIDs.contains(serviceUUID) || serviceUUIDs.contains(where: wearSpecificServices.contains)
     }
 
+    /// A readable KeepAlive attribute is not proof that its reader is a watch.
+    /// Current bindings take precedence over service-based or persisted identity.
+    static func isVerifiedKeepAlivePeer(
+        _ sender: UUID, subscribed: UUID?, live: UUID?, saved: UUID?,
+        hasWearService: Bool, reusable: Bool
+    ) -> Bool {
+        guard reusable else { return false }
+        if let subscribed, subscribed != sender { return false }
+        if let live, live != sender { return false }
+        if subscribed == sender || live == sender { return true }
+        if let saved { return sender == saved }
+        return hasWearService
+    }
+
+    enum KeepAliveSubscriberAdmission: Equatable {
+        case rejected, provisional, confirmed
+    }
+
+    /// A raw subscription can participate in encrypted Feature negotiation,
+    /// but cannot claim the selected slot, request PSM, or alter BLE state.
+    static func keepAliveSubscriberAdmission(
+        _ sender: UUID, subscribed: UUID?, live: UUID?, saved: UUID?, currentLegacy: UUID?,
+        hasWearService: Bool, featureConfirmed: Bool, reusable: Bool, isSubscribed: Bool
+    ) -> KeepAliveSubscriberAdmission {
+        guard reusable, isSubscribed else { return .rejected }
+        if let subscribed, subscribed != sender { return .rejected }
+        if let live, live != sender { return .rejected }
+        if let currentLegacy, currentLegacy != sender { return .rejected }
+        if subscribed == sender || live == sender || currentLegacy == sender || saved == sender {
+            return .confirmed
+        }
+        // A different previously verified legacy watch can only be replaced by
+        // current independent Wear service evidence, not an arbitrary subscriber.
+        if hasWearService { return .confirmed }
+        if saved != nil { return .rejected }
+        return featureConfirmed ? .confirmed : .provisional
+    }
+
     static func shouldReplaceWatch(current: UUID?, subscriber: UUID, hasProxy: Bool, liveChannel: Bool) -> Bool {
         guard let current, current != subscriber else { return false }
         return !hasProxy && !liveChannel

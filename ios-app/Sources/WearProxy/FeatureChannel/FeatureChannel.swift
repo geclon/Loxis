@@ -45,6 +45,9 @@ public final class FeatureChannel {
     }
 
     var matchesWatch: (UUID) -> Bool = { _ in false }
+    // The owner may promote first-use encrypted subscribers only after the
+    // complete READY acknowledgement, never on plaintext KeepAlive traffic.
+    var confirmFeaturePeer: ((UUID) -> Bool)?
     var canUseLink: () -> Bool = { false }
     var isInternetIdle: (TimeInterval) -> Bool = { _ in false }
     private let queue: DispatchQueue
@@ -468,6 +471,10 @@ public final class FeatureChannel {
             if finished {
                 transfer = nil
                 if phase == .ready {
+                    guard confirmFeaturePeer?(central.identifier) ?? true else {
+                        fail(at: time)
+                        return .writeNotPermitted
+                    }
                     phase = .active
                     healthConnected()
                     publishConnection()

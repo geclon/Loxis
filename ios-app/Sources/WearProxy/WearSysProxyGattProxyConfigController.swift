@@ -36,6 +36,7 @@ internal final class WearSysProxyGattProxyConfigController {
     var discoveryTimeoutTimer: DispatchSourceTimer?
     var discoveryTimeoutForTesting: TimeInterval?
     var l2capRetryTimer: DispatchSourceTimer?
+    private(set) var l2capRetryTimerID: UInt64 = 0
     var serviceUnavailableRetryTimer: DispatchSourceTimer?
     var serviceUnavailableRetryID = 0
     var lastSentProxyConfig: (peerId: UUID, psm: CBL2CAPPSM, changeId: Int)?
@@ -686,7 +687,8 @@ internal final class WearSysProxyGattProxyConfigController {
         manager.connector.stopReconnectTimer()
         manager.connector.stopWatchCentralGraceTimer()
         manager.acl.clearWatchCentralOnlyWindow()
-        if manager.currentDiagnostic?.code == .sysProxyServiceUnavailable {
+        if manager.currentDiagnostic?.code == .sysProxyServiceUnavailable ||
+            (manager.currentDiagnostic?.code == .l2capOpenFailed && !l2capRetryExhausted) {
             manager.setDiagnostic(nil)
         }
         manager.setConnectionState(.active)
@@ -696,13 +698,14 @@ internal final class WearSysProxyGattProxyConfigController {
     // MARK: - Progressive L2CAP Retry Watchdog
 
     func resetL2capRetryBudget() {
+        stopL2capRetryTimer()
         l2capRetryAttempt = 0
         l2capRetryDeadline = nil
         l2capRetryExhausted = false
         finalLegacyProbePeerID = nil
     }
 
-    private func canWriteDuringL2capRecovery() -> Bool {
+    func canWriteDuringL2capRecovery() -> Bool {
         guard manager.proxyInternetEnabled else { return false }
         if manager.l2cap.isL2capSessionActiveOrStarting { return true }
         if l2capRetryExhausted { return false }
@@ -743,7 +746,7 @@ internal final class WearSysProxyGattProxyConfigController {
 
     func startL2capRetryTimer() {
         stopL2capRetryTimer()
-        guard manager.shouldRun, !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress,
+        guard manager.proxyInternetEnabled, manager.shouldRun, !manager.isStoppedByUser, !manager.acl.isAclResetTeardownInProgress,
               !manager.l2cap.isL2capSessionActiveOrStarting, manager.l2cap.v1Session?.isChannelOpen != true else { return }
         let delays = l2capRetryDelaysForTesting ?? Self.l2capRetryDelaysSeconds
         guard !delays.isEmpty else { return }
@@ -756,23 +759,28 @@ internal final class WearSysProxyGattProxyConfigController {
         let delay = delays[delayIndex]
         let jitter = l2capRetryDelaysForTesting == nil ? Double.random(in: 0.9...1.1) : 1
         let gen = manager.sessionGeneration
+        let timerID = l2capRetryTimerID
         let timer = DispatchSource.makeTimerSource(queue: bleQueue)
         timer.schedule(
             deadline: .now() + min(delay * jitter, max(0, deadline - now)),
             leeway: .milliseconds(l2capRetryDelaysForTesting == nil ? 250 : 0)
         )
         timer.setEventHandler { [weak manager] in
-            guard let manager, manager.sessionGeneration == gen else { return }
-            manager.gatt.stopL2capRetryTimer()
-            guard manager.shouldRun,
-                  !manager.isStoppedByUser,
-                  !manager.acl.isAclResetTeardownInProgress,
-                  !manager.l2cap.isL2capSessionActiveOrStarting,
-                  manager.l2cap.v1Session?.isChannelOpen != true else { return }
-            manager.gatt.handleL2capRetryTick()
+            manager?.gatt.consumeL2capRetryTimer(id: timerID, generation: gen)
         }
         l2capRetryTimer = timer
         timer.resume()
+    }
+
+    func consumeL2capRetryTimer(id: UInt64, generation: Int) {
+        guard manager.sessionGeneration == generation, l2capRetryTimerID == id,
+              l2capRetryTimer != nil else { return }
+        stopL2capRetryTimer()
+        guard manager.proxyInternetEnabled, manager.shouldRun, !manager.isStoppedByUser,
+              !manager.acl.isAclResetTeardownInProgress,
+              !manager.l2cap.isL2capSessionActiveOrStarting,
+              manager.l2cap.v1Session?.isChannelOpen != true else { return }
+        handleL2capRetryTick()
     }
 
     private func handleL2capRetryTick() {
@@ -801,6 +809,7 @@ internal final class WearSysProxyGattProxyConfigController {
     }
 
     func stopL2capRetryTimer() {
+        l2capRetryTimerID &+= 1
         l2capRetryTimer?.cancel()
         l2capRetryTimer = nil
     }
