@@ -18,6 +18,54 @@ final class HealthDashboardTileSourceTests: XCTestCase {
                             importSourceID: importID)
     }
 
+    func testNightTemperatureTileUsesOnlyAuthorizedNonconflictingMinute() throws {
+        let minute = (Int64(now.timeIntervalSince1970) / 60 - 2) * 60_000
+        func night(_ value: Double, start: Int64, count: Double = 2, source: String = "samsung",
+                   id: String = UUID().uuidString.lowercased()) -> HealthRecord {
+            .init(id: id, kind: "overnightTemperature", startMs: start, endMs: start + 8_000,
+                  values: ["skinTempCelsius": value, "sampleCount": count, "ambientSampleCount": 0],
+                  source: source, quality: "measured")
+        }
+        let prior = night(33.0, start: minute - 60_000)
+        let latest = night(34.5, start: minute)
+        let wrongSource = night(36.0, start: minute + 60_000, source: "wear")
+        let unapproved = night(37.0, start: minute + 60_000)
+        let future = night(38.0, start: minute + 180_000)
+        let manual = record("skinTemp", "samsung", ["celsius": 32.9], secondsAgo: 500)
+        let rows = [future, wrongSource, manual, latest, unapproved, prior]
+        let ids: Set<String> = [prior.id, latest.id, wrongSource.id, future.id]
+        func reading(_ rows: [HealthRecord], ids: Set<String>, authorized: Bool = true,
+                     unreadable: Int = 0) -> HealthNightTemperatureTileReading? {
+            HealthNightTemperatureTileReading.latestAuthorized(in: rows, scoreEligibleIDs: ids,
+                authorized: authorized, unreadableHeaders: unreadable, now: now)
+        }
+        let result = try XCTUnwrap(reading(rows, ids: ids))
+        XCTAssertEqual(result.celsius, 34.5)
+        XCTAssertEqual(result.start, Date(timeIntervalSince1970: Double(latest.startMs) / 1000))
+        XCTAssertEqual(result.end, Date(timeIntervalSince1970: Double(latest.endMs) / 1000))
+        XCTAssertEqual(result.sampleCount, 2)
+        XCTAssertTrue(result.isNewer(than: Date(timeIntervalSince1970: Double(manual.endMs) / 1000)))
+        XCTAssertTrue(result.isNewer(than: nil))
+        XCTAssertFalse(result.isNewer(than: result.end))
+        XCTAssertFalse(result.isNewer(than: now))
+        XCTAssertNil(reading(rows, ids: ids, authorized: false))
+        XCTAssertNil(reading(rows, ids: ids, unreadable: 1))
+        XCTAssertNil(reading(rows, ids: []))
+        XCTAssertEqual(reading(rows + [latest], ids: ids), result)
+        let conflicting = night(35.0, start: minute)
+        XCTAssertEqual(reading(rows + [conflicting], ids: ids.union([conflicting.id]))?.celsius, 33.0)
+        let conflictingID = night(35.0, start: minute + 1_000, id: latest.id)
+        XCTAssertEqual(reading(rows + [conflictingID], ids: ids)?.celsius, 33.0)
+
+        // The spot selector and absolute trend continue to use only the spot
+        // record, not an inserted/relabelled night aggregate.
+        let spot = try XCTUnwrap(HealthDashboardTileSources.select(kind: "skinTemp", in: rows))
+        XCTAssertEqual(spot.records.filter { $0.kind == "skinTemp" }.map(\.id), [manual.id])
+        let series = HealthTrendSeries.observations(records: rows, nights: [], energy: [],
+                                                    metric: .wristTemp, now: now, calendar: calendar)
+        XCTAssertEqual(series.map(\.value), [32.9])
+    }
+
     func testWearHeroAndRangeUseSameSourceDespiteNewerImportedAndSamsungReadings() throws {
         let a = record("heartRate", "wear", ["bpm": 62], secondsAgo: 90)
         let b = record("heartRate", "wear", ["bpm": 80], secondsAgo: 60)

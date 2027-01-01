@@ -22,7 +22,6 @@ struct HealthEnergyDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .softTopScrollEdge()
         .privacySensitive()
-        .healthSnapshotLifecycle(host)
     }
 
     private func detail(_ dashboard: HealthDashboardSummary) -> some View {

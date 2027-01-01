@@ -844,6 +844,7 @@ struct HealthVitalsGridView: View {
     var readiness: Int? = nil
     var energyDay: EnergyDashboardDay? = nil
     var hasNaps = false
+    var latestNightTemperature: HealthNightTemperatureTileReading? = nil
     var sleepEmptyKey = "health.snapshot.empty"
     @Binding var isEditing: Bool
     let onMeasure: (String) -> Void
@@ -874,6 +875,7 @@ struct HealthVitalsGridView: View {
 
     private func isKindVisible(_ kind: String) -> Bool {
         if records.contains(where: { $0.kind == kind }) { return true }
+        if kind == "skinTemp", latestNightTemperature != nil { return true }
         let report = capabilities
         if kind == "daylight" { return report?.supportsDaylight == true }
         if report == nil, HealthPhoneSync.shared.candidatePeerId != nil,
@@ -944,7 +946,8 @@ struct HealthVitalsGridView: View {
             let source = sourceSelection(for: selection.kind)
             HealthVitalDetailSheet(kind: selection.kind, records: source?.records ?? [], canMeasure: canMeasureKind(selection.kind), sending: sending, onMeasure: onMeasure, onDelete: onDelete,
                                    allowsMeasurement: capabilities?.supportsMeasure(selection.kind) == true,
-                                   sourceLabel: source?.label)
+                                   sourceLabel: source?.label,
+                                   nightTemperature: selection.kind == "skinTemp" ? latestNightTemperature : nil)
         }
         .sheet(isPresented: $showAddSheet) {
             HealthVitalAddSheet(order: order, wideKinds: wideKinds,
@@ -1091,7 +1094,15 @@ struct HealthVitalsGridView: View {
         // Never borrow a sample, graph or qualifier from another source.
         // Provenance is shown in details, not repeated on the overview face.
         let selected = sourceSelection(for: kind)?.records ?? []
-        let snapshot = HealthVitalSnapshot.snapshot(for: kind, in: selected)
+        let point = HealthVitalSnapshot.snapshot(for: kind, in: selected)
+        // The overnight minute is a separate authorized display reading. Do
+        // not attach the spot source's graph/range to it or persist a spot row.
+        let night = kind == "skinTemp" ? latestNightTemperature : nil
+        let newerNight = night.flatMap { $0.isNewer(than: point.date) ? $0 : nil }
+        let snapshot = newerNight.map {
+            HealthVitalSnapshot(valueText: HealthVitalFormat.joined($0.celsius, "°C"),
+                                secondaryText: LoxisL10n.tr("health.vital.night_temp_interval"), date: $0.end)
+        } ?? point
         let workout = kind == "workouts" ? latestWorkout : nil
         let date = kind == "sleep" ? latestNight?.end : (workout?.endDate ?? snapshot.date)
         return VStack(alignment: .leading, spacing: isWide ? 10 : 6) {
@@ -1104,6 +1115,9 @@ struct HealthVitalsGridView: View {
                                    isWide: isWide)
             } else if kind == "energy" || kind == "workouts" {
                 summaryTile(kind: kind, expanded: isWide, workout: workout)
+            } else if newerNight != nil {
+                VitalReading(snapshot.valueText, unit: snapshot.unitText)
+                VitalTileCaption(LoxisL10n.tr("health.vital.night_temp_interval"))
             } else if isWide {
                 wideTileDetail(kind: kind, tint: tint, snapshot: snapshot, records: selected)
             } else {
@@ -1401,6 +1415,9 @@ struct HealthVitalDetailSheet: View {
     let onDelete: (String) -> Void
     var allowsMeasurement = true
     var sourceLabel: String? = nil
+    // Only the latest validated, peer-authorized minute; never part of the
+    // manual detail record history or export, even when it is newer.
+    var nightTemperature: HealthNightTemperatureTileReading? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1434,12 +1451,18 @@ struct HealthVitalDetailSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    if let nightTemperature, kind == "skinTemp", nightTemperature.isNewer(than: snapshot.date) {
+                        nightTemperatureCard(nightTemperature)
+                    }
                     hero
                     if let sourceLabel {
                         LabeledContent(LoxisL10n.tr("health.trend.source"), value: sourceLabel)
                             .font(.subheadline)
                     }
                     timestampRow
+                    if let nightTemperature, kind == "skinTemp", !nightTemperature.isNewer(than: snapshot.date) {
+                        nightTemperatureCard(nightTemperature)
+                    }
                     if kind != "mfbia" { HealthTrendLink(kind: kind) }
                     if let latestRecord, isLowQuality(latestRecord) {
                         Label(LoxisL10n.tr("health.vital.low_quality_retake"), systemImage: "exclamationmark.triangle.fill")
@@ -1500,7 +1523,8 @@ struct HealthVitalDetailSheet: View {
             }
             .frame(width: 58, height: 58)
             VStack(alignment: .leading, spacing: 4) {
-                Text(HealthVitalCatalog.metricTitle(for: kind)).font(.headline)
+                Text(kind == "skinTemp" && nightTemperature != nil
+                     ? LoxisL10n.tr("health.vital.spot_temp_readings") : HealthVitalCatalog.metricTitle(for: kind)).font(.headline)
                 if snapshot.date == nil {
                     Text(LoxisL10n.tr(kind == "stress" ? "health.feature.no_manual_reading"
                         : HealthVitalCatalog.dailyTotalKinds.contains(kind) ? "health.vital.no_today"
@@ -1523,6 +1547,26 @@ struct HealthVitalDetailSheet: View {
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private func nightTemperatureCard(_ reading: HealthNightTemperatureTileReading) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(LoxisL10n.tr("health.vital.night_temp_interval")).font(.headline)
+            Text(HealthVitalFormat.joined(reading.celsius, "°C"))
+                .font(.title.bold()).monospacedDigit()
+            Text(LoxisL10n.tr(reading.sampleCount > 1 ? "health.vital.night_temp_mean" : "health.vital.night_temp_single"))
+                .font(.footnote).foregroundStyle(.secondary)
+            Text(reading.start == reading.end
+                 ? reading.end.formatted(date: .abbreviated, time: .shortened)
+                 : reading.start.formatted(date: .abbreviated, time: .shortened) + " – " +
+                   reading.end.formatted(date: .omitted, time: .shortened))
+                .font(.footnote).foregroundStyle(.secondary)
+            LabeledContent(LoxisL10n.tr("health.trend.source"), value: LoxisL10n.tr("health.trend.samsung"))
+                .font(.subheadline)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     @ViewBuilder
@@ -1607,7 +1651,9 @@ struct HealthVitalDetailSheet: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     sectionHeader(kind == "stress" ? StressIndexPresentation(record).snapshotHeading :
-                        (record.source == "sleep" ? LoxisL10n.tr("health.sleep.hr.bucket") : LoxisL10n.tr("health.feature.latest_reading")))
+                        (record.source == "sleep" ? LoxisL10n.tr("health.sleep.hr.bucket") :
+                            LoxisL10n.tr(kind == "skinTemp" && nightTemperature != nil
+                                         ? "health.vital.spot_temp_latest" : "health.feature.latest_reading")))
                     Spacer()
                     if record.source == "sleep" {
                         Text(LoxisL10n.tr(SleepHeartRateDisplay.provenance(record)?.labelKey ?? "health.sleep.hr.unknown"))
@@ -1692,7 +1738,8 @@ struct HealthVitalDetailSheet: View {
                 .sorted { ($0.endMs, $0.startMs) > ($1.endMs, $1.startMs) }
                 .prefix(5)
             VStack(alignment: .leading, spacing: 8) {
-                sectionHeader(LoxisL10n.tr("health.vital.recent"))
+                sectionHeader(LoxisL10n.tr(kind == "skinTemp" && nightTemperature != nil
+                                          ? "health.vital.spot_temp_readings" : "health.vital.recent"))
                 if recent.isEmpty {
                     Text(LoxisL10n.tr("health.vital.measure_history_hint")).font(.footnote).foregroundStyle(.secondary)
                 } else {

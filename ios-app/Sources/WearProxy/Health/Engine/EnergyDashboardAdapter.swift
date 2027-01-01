@@ -14,6 +14,10 @@ enum EnergyDashboardAdapter {
         var stagedBPM: Double? = nil
         var boundedObservation: EnergyBoundedObservation? = nil
         var stagedInterval: EnergyRecordedStageInterval? = nil
+        // Shared identity for the two original candidates. Only the staged one
+        // carries a duration and neither is eligible as a baseline sample.
+        var isolatedOwner: Int64? = nil
+        var isolatedDuration: EnergyRecordedStageInterval? = nil
     }
 
     /// Report only what was actually captured, even if the watch cannot prove a full night.
@@ -208,6 +212,13 @@ enum EnergyDashboardAdapter {
                 intervalEstimate = .init(value: Int(score.rounded()), nights: 1, includesHR: false, includesHRV: false,
                     observedCoveragePercent: sample.coveredPercent, recordedSleepMinutes: Int(sample.stagedSleepMinutes.rounded()),
                     chartMethod: "bounded.duration." + sample.method.rawValue)
+            } else if displayed == nil, estimate == nil, ambiguous,
+                      let owner = candidates.first?.isolatedOwner,
+                      candidates.allSatisfy({ $0.isolatedOwner == owner && $0.ambiguous && !$0.incomplete }),
+                      candidates.compactMap(\.isolatedDuration).count == 1,
+                      let sample = candidates.compactMap(\.isolatedDuration).first,
+                      civilDay(sample.end, in: calendar.timeZone) == key {
+                intervalEstimate = sample.estimate(previous: [])
             } else { intervalEstimate = nil }
             let availability: EnergyAvailability
             if displayed != nil { availability = .available }

@@ -45,6 +45,7 @@ final class HealthSnapshotHost: ObservableObject {
         let records: [HealthRecord]
         let measurements: [HealthRecord]
         let displayVitals: [HealthRecord]
+        let latestNightTemperature: HealthNightTemperatureTileReading?
         let visibleHistoryCount: Int
         let dashboard: HealthDashboardSummary
         let sleepNights: [HealthNightSummary]
@@ -60,6 +61,8 @@ final class HealthSnapshotHost: ObservableObject {
     private var requestedSleepSessionID: String?
 
     private let sync = HealthPhoneSync.shared
+    private var activated = false
+    private var automaticPullRequested = false
     private var phase = ScenePhase.inactive
     private var protectedDataLocked = false
     private var authorization: UUID?
@@ -103,10 +106,28 @@ final class HealthSnapshotHost: ObservableObject {
         phase == .active && !protectedDataLocked && UIApplication.shared.isProtectedDataAvailable
     }
 
+    /// Start only after the user first opens Health. The owner and its
+    /// lifecycle observers then survive tab and navigation reconstruction.
+    func activate(_ phase: ScenePhase) {
+        guard !activated else { return }
+        activated = true
+        sceneChanged(phase)
+    }
+
+    /// SwiftUI may recreate the dashboard task on a tab revisit. Only one
+    /// automatic watch pull is needed per active scene cycle; manual refresh
+    /// and the bridge's normal background sync remain independent.
+    func claimAutomaticPull() -> Bool {
+        guard activated, canRead, !automaticPullRequested else { return false }
+        automaticPullRequested = true
+        return true
+    }
+
     func sceneChanged(_ phase: ScenePhase) {
         if self.phase != phase {
             self.phase = phase
             if phase != .active {
+                automaticPullRequested = false
                 invalidate(as: .protected, privacy: true)
                 return
             }
@@ -221,7 +242,7 @@ final class HealthSnapshotHost: ObservableObject {
     }
 
     private func startReadIfNeeded() {
-        guard pendingRefresh else { return }
+        guard activated, pendingRefresh else { return }
         checkAuthorization()
         guard canRead else {
             if state != .protected { invalidate(as: .protected, privacy: true) }
@@ -230,7 +251,9 @@ final class HealthSnapshotHost: ObservableObject {
         // A cancelled worker may still be unwinding a synchronous disk read.
         // Keep the slot occupied so a pending request cannot start a parallel read.
         guard readTask == nil else { return }
-        if snapshot == nil || (pendingRetry && sleepPlaceholderState == .failed) {
+        // Keep an already published snapshot visible during an ordinary retry.
+        // Privacy and deletion invalidations explicitly clear it first.
+        if snapshot == nil {
             state = .loading
         }
         readTask = Task { [weak self] in
@@ -356,6 +379,10 @@ final class HealthSnapshotHost: ObservableObject {
             try Task.checkCancellation()
             let headers = snapshot.summaries.sorted { $0.endMs > $1.endMs }
             let ordinary = headers.filter { !$0.isSleepFeature }
+            let nightTemperature = HealthNightTemperatureTileReading.latestAuthorized(in: headers,
+                scoreEligibleIDs: snapshot.scoreEligibleIDs,
+                authorized: snapshot.provenance.authorizedPeerPresent,
+                unreadableHeaders: snapshot.provenance.unreadableHeaderCount, now: now)
             let sleepHR = SleepHeartRateDisplay.records(headers: headers, hydrated: snapshot.analyticsRecords, existing: ordinary)
             let stressHRV = Self.derivedStressHrvRecords(from: ordinary)
             let vitals = (sleepHR.isEmpty && stressHRV.isEmpty)
@@ -380,6 +407,7 @@ final class HealthSnapshotHost: ObservableObject {
             let sleepStatistics = nights.map { SleepNightDisplayStatistics(night: $0) }
             try Task.checkCancellation()
             return (Snapshot(records: headers, measurements: ordinary, displayVitals: vitals,
+                             latestNightTemperature: nightTemperature,
                              visibleHistoryCount: historyCount, dashboard: result,
                              sleepNights: nights, sleepStatistics: sleepStatistics, version: snapshot.version,
                              unreadableHeaderCount: snapshot.provenance.unreadableHeaderCount,

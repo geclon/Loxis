@@ -22,6 +22,8 @@ struct ContentView: View {
     @State private var healthPath = NavigationPath()
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var updates = LoxisUpdates()
+    // Own the health cache above tab/navigation lifetimes.
+    @StateObject private var healthSnapshotHost = HealthSnapshotHost()
     @AppStorage("loxis.checkForUpdates") private var automaticUpdates = true
 
     private enum BridgeDestination: Hashable { case settings, diagnostics }
@@ -137,7 +139,7 @@ struct ContentView: View {
             .tag(WorkspaceTab.watch)
 
             NavigationStack(path: $healthPath) {
-                HealthDashboardView()
+                HealthDashboardView(snapshotHost: healthSnapshotHost)
                     .background { groupedBackdrop }
                     .navigationTitle(WorkspaceTab.health.title)
                     .navigationBarTitleDisplayMode(.inline)
@@ -158,6 +160,7 @@ struct ContentView: View {
             .tag(WorkspaceTab.health)
         }
         .tint(BridgePalette.accent)
+        .healthSnapshotLifecycle(healthSnapshotHost)
         .task(id: scenePhase == .active && automaticUpdates) {
             if scenePhase == .active && automaticUpdates { await updates.check() }
         }

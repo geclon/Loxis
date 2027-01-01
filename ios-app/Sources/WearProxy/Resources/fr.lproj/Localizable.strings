@@ -1622,6 +1622,11 @@
 "health.vital.hrv" = "VFC";
 "health.vital.stress" = "Stress";
 "health.vital.wrist_temp" = "Température du poignet";
+"health.vital.night_temp_interval" = "Intervalle nocturne";
+"health.vital.night_temp_mean" = "Moyenne des mesures disponibles sur une minute, et non sur toute la nuit.";
+"health.vital.night_temp_single" = "Une mesure enregistrée dans cet intervalle nocturne.";
+"health.vital.spot_temp_readings" = "Mesures ponctuelles de température";
+"health.vital.spot_temp_latest" = "Dernière mesure ponctuelle";
 "health.vital.guided_breathing" = "Respiration guidée";
 "health.vital.breathing" = "Respiration";
 "health.vital.run_sweat" = "Transpiration en course";
@@ -1806,3 +1811,8 @@
 "health.sleep.ui.partial_score_short" = "Score de sommeil partiel";
 "health.sleep.ui.wake_manually_marked" = "Réveil indiqué manuellement";
 "health.sleep.ui.wake_signal_observed" = "Signe de réveil observé";
+"health.sleep.ui.recording_duration" = "Durée de l’enregistrement";
+"health.sleep.ui.recorded_efficiency" = "Part de sommeil des phases enregistrées";
+"health.sleep.ui.scoped_recording_note" = "Seul l’enregistrement nocturne sélectionné est affiché ; celui du soir reste dans les détails du signal.";
+"health.sleep.ui.summary_recorded_explanation" = "Score de sommeil complet : durée, phases, éveils et endormissement.\nDurée : temps de sommeil estimé.\nPart de sommeil : parmi les phases classées, pas le temps au lit.";
+"health.sleep.ui.other_recording" = "Autre enregistrement";

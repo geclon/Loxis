@@ -145,6 +145,177 @@ final class SleepScoreIntegrationTests: XCTestCase {
         XCTAssertNil(out.readiness)
     }
 
+    // The primary dashboard entry point, with synthetic records and per-epoch
+    // stages. Exercise the partition, hydration, both scoring adapters and graph.
+    private func splitDashboard(early: Fixture, later: Fixture, rows: [HealthRecord]? = nil,
+                                revoke: String? = nil, hydrateEarly: Bool = true,
+                                recovery: Bool = true, unreadable: Int = 0, now: Date? = nil) -> HealthDashboardSummary {
+        let rows = rows ?? (early.rows + later.records)
+        var grants = Set(rows.map(\.id))
+        if let revoke { grants.remove(revoke) }
+        return HealthAnalytics.dashboard(records: rows, now: now ?? later.now, calendar: utc,
+            allowMarkerlessRecovery: recovery, profile: profile, scoreEligibleIDs: grants,
+            hydration: [early.marker.startMs: hydrateEarly ? .loaded : .readError, later.marker.startMs: .loaded],
+            unreadableHeaderCount: unreadable) { records, markers in
+                let starts = Set(markers.map(\.startMs))
+                return records.compactMap { record in
+                    guard let start = record.values["sessionMs"].flatMap(Int64.init(exactly:)), starts.contains(start)
+                    else { return nil }
+                    let f = start == early.marker.startMs ? early : later
+                    let i = Int((record.startMs - f.marker.startMs) / 30_000)
+                    guard f.stages.indices.contains(i) else { return nil }
+                    return .init(recordID: record.id, start: Date(timeIntervalSince1970: Double(record.startMs) / 1000),
+                        end: Date(timeIntervalSince1970: Double(record.endMs) / 1000),
+                        stage: f.stages[i], isV2: true, stageModelVersion: CoreMLSleepStageV2.v4Label)
+                }
+            }
+    }
+
+    private func splitFixture(earlySleep: Int = 999, unknown: Int? = nil) -> (Fixture, Fixture) {
+        let start = utc.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 20))!
+        return (fixture(unknownSlot: unknown, firstSleepSlot: earlySleep, startDate: start, count: 150),
+                fixture(startDate: start.addingTimeInterval(6 * 3600), count: 640))
+    }
+
+    func testSettledRecordingAfterSeparateAwakeOnlyCaptureShowsOnlyPartialScores() throws {
+        let (early, later) = splitFixture(unknown: 0)
+        let out = splitDashboard(early: early, later: later)
+        let night = try XCTUnwrap(out.latestNight)
+        XCTAssertTrue(night.displaysIsolatedRecording)
+        XCTAssertEqual(night.stageCoverage.expectedSeconds, 640 * 30)
+        XCTAssertEqual(Set(night.stageWindows.map(\.recordID)), Set(later.records.map(\.id)))
+        XCTAssertEqual(night.v2Diagnostics.map(\.includedInVisibleChart), [false, true])
+        let partial = try XCTUnwrap(night.recordedStageEstimate)
+        XCTAssertEqual(partial.asleepMinutes, 310)
+        XCTAssertEqual(night.displayedPartialSleepScore, partial.value)
+        XCTAssertEqual(night.scoreAssessment.reason, .multipleSessions)
+        XCTAssertNil(night.scoreAssessment.sessionID)
+        XCTAssertNil(night.sleepScore)
+        XCTAssertFalse(night.usableForBaseline)
+        XCTAssertNil(out.readiness)
+        let day = try XCTUnwrap(out.energyDays.last)
+        XCTAssertNil(day.displayedScore)
+        XCTAssertNil(day.overnightEstimate)
+        XCTAssertNil(day.sleepSessionID)
+        XCTAssertEqual(day.visibleEstimate?.chartMethod, "recorded.duration")
+        XCTAssertEqual(day.visibleEstimate?.recordedSleepMinutes, 310)
+        XCTAssertEqual(day.sleepNights, 0)
+        XCTAssertNil(out.energyDays.dropLast().last?.visibleEstimate)
+    }
+
+    func testSplitRecordingRejectsCompetingSleepMissingEvidenceAndExportMode() {
+        let (early, later) = splitFixture()
+        let (competing, _) = splitFixture(earlySleep: 40)
+        let (interiorGap, _) = splitFixture(unknown: 42)
+        let overlap = fixture(firstSleepSlot: 999,
+            startDate: Date(timeIntervalSince1970: Double(later.marker.startMs) / 1000 - 300), count: 150)
+        let motionOnly = early.records.map { r in
+            HealthRecord(id: r.id, kind: r.kind, startMs: r.startMs, endMs: r.endMs, values: [
+                "sessionMs": Double(early.marker.startMs), "accSamples": 750, "motionVariance": 0.01
+            ], source: "wear", quality: "measured")
+        }
+        let event = HealthRecord(id: UUID().uuidString.lowercased(), kind: "sleepState", startMs: early.marker.startMs,
+            endMs: early.marker.startMs, values: ["asleep": 1], source: "wear", quality: "unknown")
+        let cutoff = Date(timeIntervalSince1970: Double(later.marker.endMs) / 1000 + 20)
+        let failures = [
+            splitDashboard(early: early, later: later, rows: early.rows + later.records + [event]),
+            splitDashboard(early: early, later: later, rows: motionOnly + [early.marker] + later.records),
+            splitDashboard(early: early, later: later,
+                          rows: early.rows + later.records + [context(early, confirmation: 2), event]),
+            splitDashboard(early: early, later: later, now: cutoff),
+            splitDashboard(early: competing, later: later),
+            splitDashboard(early: interiorGap, later: later),
+            splitDashboard(early: overlap, later: later),
+            splitDashboard(early: early, later: later, revoke: early.records[17].id),
+            splitDashboard(early: early, later: later, revoke: early.marker.id),
+            splitDashboard(early: early, later: later, revoke: later.records[7].id),
+            splitDashboard(early: early, later: later, hydrateEarly: false),
+            splitDashboard(early: early, later: later, unreadable: 1),
+            splitDashboard(early: early, later: later, rows: early.records + later.records),
+            splitDashboard(early: early, later: later, rows: early.rows + later.records + [observation(later)]),
+            splitDashboard(early: early, later: later, recovery: false)
+        ]
+        for value in failures {
+            XCTAssertNil(value.latestNight?.displayedPartialSleepScore)
+            XCTAssertNil(value.latestNight?.sleepScore)
+            XCTAssertNil(value.readiness)
+            XCTAssertNil(value.energyDays.last?.visibleEstimate)
+            XCTAssertNil(value.energyDays.last?.displayedScore)
+        }
+    }
+
+    func testManualBedtimeDoesNotMeanAsleepButWHSOverlapVetoesSelection() throws {
+        let (early, later) = splitFixture()
+        let pair = early.rows + [context(early, confirmation: 1)] + later.records
+        func boundary(_ ms: Int64, _ asleep: Double) -> HealthRecord {
+            .init(id: UUID().uuidString.lowercased(), kind: "sleepState", startMs: ms, endMs: ms,
+                  values: ["asleep": asleep], source: "wear", quality: "unknown")
+        }
+        let asleep = boundary(early.marker.startMs - 300_000, 1)
+        let unrelated = boundary(early.marker.startMs - 180_000, 0)
+        let conflict = splitDashboard(early: early, later: later, rows: pair + [asleep])
+        XCTAssertNil(conflict.latestNight?.recordedStageEstimate)
+        XCTAssertNil(conflict.energyDays.last?.visibleEstimate)
+        let selected = splitDashboard(early: early, later: later, rows: pair + [asleep, unrelated])
+        XCTAssertNotNil(selected.latestNight?.otherObservedRecording)
+        XCTAssertNotNil(selected.latestNight?.recordedStageEstimate)
+        XCTAssertNil(selected.latestNight?.sleepScore)
+        XCTAssertNil(selected.energyDays.last?.displayedScore)
+    }
+
+    func testThirdSessionAcrossNoonVetoesIsolationForSameCompletionDay() throws {
+        let (early, later) = splitFixture()
+        let third = fixture(startDate: Date(timeIntervalSince1970: Double(later.marker.startMs) / 1000 + 11 * 3600))
+        let out = splitDashboard(early: early, later: later, rows: early.rows + later.records + third.rows,
+                                 now: third.now)
+        XCTAssertEqual(out.nights.count, 2)
+        let pair = try XCTUnwrap(out.nights.first)
+        XCTAssertFalse(pair.displaysIsolatedRecording)
+        XCTAssertNil(pair.recordedStageEstimate)
+        XCTAssertNil(out.energyDays.last?.visibleEstimate)
+    }
+
+    func testSplitRecordUsesActualV4PostprocessorAndSelectedTierLabel() throws {
+        let (early, later) = splitFixture()
+        // Different sensor tiers: evening has direct BPM but no beat payload;
+        // later has both. Only deterministic predictor probabilities are injected.
+        let evening = early.records.map { r in
+            HealthRecord(id: r.id, kind: r.kind, startMs: r.startMs, endMs: r.endMs,
+                values: r.values, source: "wear", quality: "measured")
+        }
+        let watchContext = context(early, confirmation: 2)
+        let data = evening + [early.marker, watchContext] + later.records
+        let original = SleepSessionPartition(records: data, authorizedIDs: Set(data.map(\.id)))
+        XCTAssertEqual(original.sessions.first?.role, .main) // intact Wear terminal sidecar
+        XCTAssertEqual(original.sessions.last?.role, .legacy)
+        var predictions = 0
+        let out = HealthAnalytics.dashboard(records: data, now: later.now, calendar: utc, profile: profile,
+            scoreEligibleIDs: Set(data.map(\.id)), hydration: [early.marker.startMs: .loaded, later.marker.startMs: .loaded],
+            v2Inference: .init(run: { validated in
+                CoreMLSleepStageV2.inferPrimary(validated) { features in
+                    predictions += 1
+                    return features.indices.map { i in
+                        var row = [Float](repeating: 0, count: 4)
+                        let channel = features.count == early.records.count ? 0 : ((i / 16) % 3 + 1)
+                        row[channel] = 1
+                        return row
+                    }
+                }
+            }))
+        let n = try XCTUnwrap(out.latestNight)
+        XCTAssertEqual(n.otherObservedRecording?.start, original.sessions.first?.start)
+        XCTAssertEqual(n.otherObservedRecording?.end, original.sessions.first?.end)
+        XCTAssertEqual(n.scoreAssessment.reason, .multipleSessions)
+        XCTAssertEqual(predictions, 2) // one inference per capture, never a redundant second pass
+        XCTAssertTrue(n.displaysIsolatedRecording)
+        XCTAssertNotNil(n.displayedPartialSleepScore)
+        XCTAssertEqual(n.v2Diagnostics.map(\.includedInVisibleChart), [false, true])
+        XCTAssertTrue(n.inferredV4Label?.contains("M2") == true)
+        XCTAssertFalse(n.inferredV4Label?.contains("M1") == true)
+        XCTAssertEqual(out.energyDays.last?.visibleEstimate?.chartMethod, "recorded.duration")
+        XCTAssertNil(out.energyDays.last?.displayedScore)
+    }
+
     private func wakeCue(_ fixture: Fixture, id: String = UUID().uuidString.lowercased(),
                          start: Int64? = nil, end: Int64? = nil, method: Double = 2,
                          payload: String? = nil) -> HealthRecord {

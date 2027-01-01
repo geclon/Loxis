@@ -1622,6 +1622,11 @@
 "health.vital.hrv" = "HRV";
 "health.vital.stress" = "Stress";
 "health.vital.wrist_temp" = "Handgelenktemperatur";
+"health.vital.night_temp_interval" = "Nachtintervall";
+"health.vital.night_temp_mean" = "Mittelwert der verfügbaren Messungen einer Minute, nicht der ganzen Nacht.";
+"health.vital.night_temp_single" = "Eine aufgezeichnete Messung im Nachtintervall.";
+"health.vital.spot_temp_readings" = "Einzelne Temperaturmessungen";
+"health.vital.spot_temp_latest" = "Letzte Einzelmessung";
 "health.vital.guided_breathing" = "Geführte Atmung";
 "health.vital.breathing" = "Atmung";
 "health.vital.run_sweat" = "Schweiß beim Laufen";
@@ -1806,3 +1811,8 @@
 "health.sleep.ui.partial_score_short" = "Teilweise Schlafbewertung";
 "health.sleep.ui.wake_manually_marked" = "Aufwachen manuell markiert";
 "health.sleep.ui.wake_signal_observed" = "Aufwachsignal erkannt";
+"health.sleep.ui.recording_duration" = "Aufzeichnungsdauer";
+"health.sleep.ui.recorded_efficiency" = "Schlafanteil der bestimmten Phasen";
+"health.sleep.ui.scoped_recording_note" = "Nur die ausgewählte Nachtaufzeichnung wird gezeigt; die Abendaufzeichnung bleibt in den Signaldetails.";
+"health.sleep.ui.summary_recorded_explanation" = "Vollständige Schlafbewertung: Dauer, Phasen, Wachzeit und Einschlafzeit.\nDauer: geschätzte Schlafzeit.\nSchlafanteil: unter den bestimmten Phasen, nicht Zeit im Bett.";
+"health.sleep.ui.other_recording" = "Andere Aufzeichnung";

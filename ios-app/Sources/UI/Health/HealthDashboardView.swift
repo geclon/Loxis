@@ -46,7 +46,7 @@ struct HealthDashboardView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var snapshotHost = HealthSnapshotHost()
+    @ObservedObject var snapshotHost: HealthSnapshotHost
     @ObservedObject private var googleSettings = GoogleHealthSettingsModel.shared
 
     @State private var peer: String?
@@ -61,6 +61,11 @@ struct HealthDashboardView: View {
     @State private var status: String?
     @State private var failure: String?
     private let sync = HealthPhoneSync.shared
+
+    init(snapshotHost: HealthSnapshotHost) {
+        self.snapshotHost = snapshotHost
+    }
+
     private var records: [HealthRecord] {
         GoogleHealthMapper.recordsForAccount(snapshotHost.snapshot?.records ?? [], namespace: googleSettings.verifiedNamespace)
     }
@@ -231,12 +236,14 @@ struct HealthDashboardView: View {
         }
         .animation(reduceMotion ? .default : .spring(response: 0.35, dampingFraction: 0.85), value: status)
         .refreshable { await pull(manual: true) }
-        .healthSnapshotLifecycle(snapshotHost)
         .task(id: scenePhase) {
+            snapshotHost.activate(scenePhase)
             updateLink()
             if scenePhase == .active {
                 googleSettings.reload()
-                await pull(manual: false)
+                if sync.canSync, snapshotHost.claimAutomaticPull() {
+                    await pull(manual: false)
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: HealthPhoneSync.googleAccountVisibilityDidChange)) { _ in
@@ -343,6 +350,7 @@ struct HealthDashboardView: View {
             readiness: dashboard?.readiness,
             energyDay: dashboard?.energyDays.last,
             hasNaps: dashboard?.naps.isEmpty == false,
+            latestNightTemperature: snapshotHost.snapshot?.latestNightTemperature,
             sleepEmptyKey: snapshotHost.sleepEmptyKey,
             isEditing: $editingDashboard,
             onMeasure: { kind in

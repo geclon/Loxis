@@ -105,8 +105,10 @@ public struct WatchCapabilities: Codable, Equatable, Sendable {
             return supportsMeasure("ecg")
         case "spo2":
             return supportsMeasure("spo2")
-        case "skinTemp", "overnightTemperature":
+        case "skinTemp":
             return supportsMeasure("skinTemp") || supportsNightSkinTemp
+        case "overnightTemperature":
+            return supportsNightSkinTemp
         case "sweatLoss":
             return supportsMeasure("sweatLoss")
         case "ppg", "ppgOnDemand":
@@ -153,7 +155,7 @@ public struct WatchCapabilities: Codable, Equatable, Sendable {
     }
 
     public var supportsNightSkinTemp: Bool {
-        supportedSensors.contains("skinTempContinuous") || supportsMeasure("skinTemp")
+        supportedSensors.contains("skinTempContinuous")
     }
 }
 

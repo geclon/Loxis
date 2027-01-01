@@ -1,5 +1,40 @@
 import Foundation
 
+/// A display-only minute of genuinely shared continuous wrist-temperature data.
+/// Never promote it to a spot measurement, whole-night mean, or export row.
+struct HealthNightTemperatureTileReading: Equatable {
+    let celsius: Double
+    let start: Date
+    let end: Date
+    let sampleCount: Int
+
+    static func latestAuthorized(in records: [HealthRecord], scoreEligibleIDs: Set<String>,
+                                 authorized: Bool, unreadableHeaders: Int, now: Date) -> Self? {
+        guard authorized, unreadableHeaders == 0 else { return nil }
+        let rows = records.filter(\.isNightTemperature)
+        let conflicts = Set(Dictionary(grouping: rows, by: \.id).filter { _, group in
+            guard let first = group.first else { return false }
+            return group.dropFirst().contains { $0 != first }
+        }.keys)
+        let endMs = Int64(now.timeIntervalSince1970 * 1000)
+        let index = HealthAnalytics.temperatureIndex(records: rows,
+            scoreEligibleIDs: scoreEligibleIDs.subtracting(conflicts), through: endMs)
+        guard let row = index.values.max(by: {
+            ($0.endMs, $0.startMs) < ($1.endMs, $1.startMs)
+        }), let celsius = row.values["skinTempCelsius"],
+            let count = row.values["sampleCount"].flatMap(Int.init(exactly:)) else { return nil }
+        return .init(celsius: celsius,
+            start: Date(timeIntervalSince1970: Double(row.startMs) / 1000),
+            end: Date(timeIntervalSince1970: Double(row.endMs) / 1000),
+            sampleCount: count)
+    }
+
+    func isNewer(than spotDate: Date?) -> Bool {
+        guard let spotDate else { return true }
+        return end > spotDate
+    }
+}
+
 /// Display-source selection on an already authorized dashboard snapshot. The source
 /// identifier is private bookkeeping, never shown as an import hash/account ID.
 enum HealthDashboardTileSources {

@@ -8,7 +8,7 @@ struct WatchBatteryLiveActivityWidget: Widget {
             let reading = presentation(context)
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
-                    ChargeMark(reading: reading, size: 38)
+                    ChargeMark(reading: reading, size: 30)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("watch.battery.live_activity_title").font(.headline)
@@ -31,7 +31,8 @@ struct WatchBatteryLiveActivityWidget: Widget {
             let reading = presentation(context)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    ChargeMark(reading: reading, size: 33)
+                    ChargeMark(reading: reading, size: 28)
+                        .frame(minHeight: 34, alignment: .center)
                         .accessibilityHidden(true)
                         .padding(.leading, 2)
                         .modifier(BatteryMotionPolicy())
@@ -39,6 +40,7 @@ struct WatchBatteryLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     Percentage(reading: reading)
                         .font(.title.weight(.semibold))
+                        .frame(minHeight: 34, alignment: .center)
                         .padding(.trailing, 2)
                         .modifier(BatteryMotionPolicy())
                 }
@@ -67,7 +69,7 @@ struct WatchBatteryLiveActivityWidget: Widget {
                     .modifier(BatteryMotionPolicy())
                 }
             } compactLeading: {
-                ChargeMark(reading: reading, size: 22)
+                ChargeMark(reading: reading, size: 20, emphasizesState: true)
                     .accessibilityLabel(Text("watch.battery.live_activity_title"))
                     .accessibilityValue(Text(reading.power?.label ?? ""))
                     .modifier(BatteryMotionPolicy())
@@ -77,7 +79,7 @@ struct WatchBatteryLiveActivityWidget: Widget {
                     .foregroundStyle(reading.tint)
                     .modifier(BatteryMotionPolicy())
             } minimal: {
-                ChargeMark(reading: reading, size: 23)
+                ChargeMark(reading: reading, size: 20, emphasizesState: true)
                     .accessibilityLabel(Text("watch.battery.live_activity_title"))
                     .accessibilityValue(spokenLevel(reading))
                     .modifier(BatteryMotionPolicy())
@@ -114,16 +116,6 @@ private extension WatchChargePresentation.Power {
         case .paused: return "watch.battery.paused"
         case .onCharger: return "watch.battery.on_charger"
         case .onBattery: return "watch.battery.on_battery"
-        }
-    }
-
-    var symbol: String? {
-        switch self {
-        case .charging: return "bolt.fill"
-        case .full: return "checkmark"
-        case .paused: return "pause.fill"
-        case .onCharger: return "powerplug.fill"
-        case .onBattery: return nil
         }
     }
 }
@@ -171,47 +163,30 @@ private struct Percentage: View {
     }
 }
 
-/// Native vector silhouette: the bezel is the measured charge, the hands
-/// morph into a power glyph on actual state changes. No timeline or timer.
+/// Reuse the round Wear OS watch from the shared asset catalog.
+/// The percentage and rail show the measured charge; the watch mark does not
+/// draw a second progress ring or replace the clock face with a power glyph.
 private struct ChargeMark: View {
     let reading: WatchChargePresentation
     let size: CGFloat
+    var emphasizesState = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isLuminanceReduced) private var dimmed
 
-    var body: some View {
-        let face = size * 0.76
-        let line = max(1.65, size * 0.08)
-        let symbol = reading.power?.symbol ?? (reading.level == nil ? "minus" : "clock")
-        ZStack {
-            VStack(spacing: 0) {
-                Capsule().frame(width: size * 0.31, height: size * 0.14)
-                Spacer(minLength: 0)
-                Capsule().frame(width: size * 0.31, height: size * 0.14)
-            }
-            .foregroundStyle(.secondary)
-            Circle().stroke(.secondary.opacity(0.35), lineWidth: line)
-                .frame(width: face, height: face)
-            if let level = reading.level, level > 0 {
-                Circle().trim(from: 0, to: CGFloat(level) / 100)
-                    .stroke(reading.tint, style: StrokeStyle(lineWidth: line, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .frame(width: face, height: face)
-            }
-            Image(systemName: symbol)
-                .font(.system(size: size * 0.38, weight: .semibold))
-                .foregroundStyle(.primary)
-                .contentTransition(glyphTransition)
-        }
-        .frame(width: size, height: size)
-        .animation(reduceMotion || dimmed ? nil : .easeInOut(duration: 0.36), value: reading)
-        .accessibilityElement(children: .ignore)
+    private var foreground: Color {
+        if emphasizesState { return reading.tint }
+        return reading.accent == .neutral ? .secondary : .primary
     }
 
-    private var glyphTransition: ContentTransition {
-        guard !reduceMotion && !dimmed else { return .identity }
-        if #available(iOS 17.0, *) { return .symbolEffect(.replace) }
-        return .opacity
+    var body: some View {
+        Image("RoundWatch")
+            .renderingMode(.template)
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .foregroundStyle(foreground)
+            .animation(reduceMotion || dimmed ? nil : .easeInOut(duration: 0.24), value: reading.accent)
+            .accessibilityElement(children: .ignore)
     }
 }
 

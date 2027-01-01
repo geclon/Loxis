@@ -180,6 +180,11 @@ struct HealthNightSummary {
     var estimatedPrefixScore: HealthEstimatedPrefixSleepScore? = nil
     var estimatedPrefixReason: HealthEstimatedPrefixReason? = nil
     var recordedStageEstimate: HealthRecordedStageEstimate? = nil
+    // A presentation decision only. Never authorizes full scoring, baseline or export.
+    fileprivate var isolatedRecordedStart: Int64? = nil
+    var displaysIsolatedRecording: Bool { isolatedRecordedStart != nil }
+    // The other recording is still real and remains separately inspectable.
+    var otherObservedRecording: DateInterval? = nil
     var displayedPartialSleepScore: Int? { estimatedPrefixScore?.value ?? recordedStageEstimate?.value }
     var sleepScore: Int? { scoreAssessment.value }
     fileprivate let energySleepDay: EnergySleepDay?
@@ -368,7 +373,9 @@ enum HealthAnalytics {
         var seen = Set<String>(), groups = [Date: [HealthRecord]]()
         var markers = [Date: [HealthRecord]]()
         var observations = [Date: [HealthRecord]]()
+        var rawObservationStarts = Set<Int64>()
         for r in records where r.kind == "sleepObservationV1" {
+            rawObservationStarts.insert(r.startMs) // A malformed or competing proof must not disappear in filtering.
             guard (try? r.validate()) != nil, let proof = r.sleepObservationEvidence,
                   r.startMs >= max(0, startMs), r.endMs <= endMs, proof.actualStopMs <= endMs,
                   !excludedStarts.contains(r.startMs), seen.insert(r.id).inserted else { continue }
@@ -434,13 +441,45 @@ enum HealthAnalytics {
             let unresolved = sole?.role == .unresolved
             var captureCalendar = calendar
             if let zone = sole?.zone, context != nil { captureCalendar.timeZone = zone }
+            // Inspect the only two disjoint capture candidates. A third candidate
+            // on either completion day, even across the noon split, is a veto.
+            let pairStarts = Set(sessions.map(\.startMs))
+            let mayIsolate: Bool = {
+                guard allowMarkerlessRecovery, sessions.count == 2, pairStarts.isDisjoint(with: rawObservationStarts),
+                      let early = sessions.min(by: { $0.startMs < $1.startMs }) else { return false }
+                // A capture role is not a physiological stage: Wear also assigns
+                // "main" after a manually marked bedtime or a quiet start.
+                // Preserve that role, but do not select a different interval when
+                // an independent ASLEEP report intersects the earlier recording.
+                let states = boundaries.filter {
+                    $0.isNativeSleepBoundary && $0.startMs >= early.startMs - 43_200_000 && $0.startMs <= early.endMs
+                }
+                let before = states.filter { $0.startMs < early.startMs }
+                let lastTransition = before.map(\.startMs).max()
+                guard !states.contains(where: {
+                    ($0.startMs >= early.startMs || $0.startMs == lastTransition) && $0.values["asleep"] == 1
+                }) else { return false }
+                let validatedIDs = Set(((groups[key] ?? []) + (markers[key] ?? [])).map(\.id))
+                return sessions.allSatisfy { s in
+                    var cal = calendar
+                    if let zone = s.zone { cal.timeZone = zone }
+                    let day = cal.dateComponents([.year, .month, .day], from: s.end)
+                    return !s.isAmbiguous && (s.role == .legacy || s.role == .main) &&
+                        hydration?[s.startMs] == .loaded && !s.epochs.isEmpty &&
+                        (s.markers + s.epochs).allSatisfy { eligibleScoreIDs.contains($0.id) && validatedIDs.contains($0.id) } &&
+                        (competingCompletionDays[day] ?? []).allSatisfy { pairStarts.contains($0.startMs) }
+                }
+            }()
             var night = summarize(groups[key] ?? [], markers: markers[key] ?? [], observations: observations[key] ?? [],
                       overlappingProofs: overlappingProofs, nowMs: markerlessNowMs, classifier: classifier,
                       stageClassifier: stageClassifier, v2Stages: v2Stages, hydration: hydration,
                       v2Inference: v2Inference, calendar: captureCalendar, scoreEligibleIDs: eligibleScoreIDs,
                       temperatures: temperatures, inboxReadIncomplete: unreadableHeaderCount > 0,
                       originalPartitionCount: ambiguous ? max(2, sessions.count) : sessions.count,
-                      captureContext: context, classificationUnresolved: unresolved)
+                      captureContext: context, classificationUnresolved: unresolved, mayIsolate: mayIsolate)
+            if let focus = night.isolatedRecordedStart, let other = sessions.first(where: { $0.startMs != focus }) {
+                night.otherObservedRecording = DateInterval(start: other.start, end: other.end)
+            }
             // Join only display metadata. Keep the independent recording endpoint
             // out of partitioning, hydration, score inputs, exports and coverage.
             if let sole, !ambiguous, !unresolved, !sole.epochs.isEmpty,
@@ -521,6 +560,15 @@ enum HealthAnalytics {
                         sleepMinutes: interval.sleep, observedMinutes: interval.observed, coverage: interval.coverage,
                         session: session, stages: night.stageWindows, scoreIDs: eligibleScoreIDs, currentGrantIDs: hrGrant)
                 }
+                // Never feed the isolated candidate to history or full Energy.
+                // The only claim we can make here is the independently staged duration.
+                let isolated = sessions.first { $0.startMs == night.isolatedRecordedStart }
+                let isolatedInterval = isolated.flatMap { session -> EnergyRecordedStageInterval? in
+                    guard let e = night.recordedStageEstimate else { return nil }
+                    return EnergyRecordedStageInterval.capture(start: e.observedStart, end: e.observedEnd,
+                        sleepMinutes: e.asleepMinutes, observedMinutes: e.observedMinutes, coverage: e.coverage,
+                        session: session, stages: night.stageWindows, scoreIDs: eligibleScoreIDs, currentGrantIDs: [])
+                }
                 for session in completions {
                     dashboardNights.append(.init(end: session.end, zone: context != nil ? session.zone : nil,
                         sessionID: ambiguous ? nil : night.scoreAssessment.sessionID, evidence: evidence,
@@ -528,7 +576,8 @@ enum HealthAnalytics {
                         missingCompletion: night.scoreAssessment.reason == .missingCompletion, recordedSignals: signalObservation,
                         stagedBPM: signalObservation == nil ? nil : EnergyDashboardAdapter.stagedBPM(session: session, sleep: evidence,
                                                                                                     stages: night.stageWindows), boundedObservation: bounded,
-                        stagedInterval: stagedInterval))
+                        stagedInterval: stagedInterval, isolatedOwner: isolated?.startMs,
+                        isolatedDuration: session.startMs == isolated?.startMs ? isolatedInterval : nil))
                 }
             }
             return night
@@ -1211,6 +1260,47 @@ enum HealthAnalytics {
                       coverage: Double(known) / Double(span)), nil)
     }
 
+    /// Narrow exception for a finished observation of wakefulness followed after a
+    /// genuine gap by one settled, markerless sleep recording. Unknown is NOT awake:
+    /// at most one unclassified edge slot is tolerated and never counted.
+    private static func isolatedRecording(_ validation: CoreMLSleepStageV2.Validation?,
+        stages: [HealthSleepStageWindow], captureCount: Int, explicitMarkers: [HealthRecord],
+        scoreIDs: Set<String>) -> (start: Int64, estimate: HealthRecordedStageEstimate)? {
+        guard let sessions = validation?.sessions.sorted(by: { $0.marker.startMs < $1.marker.startMs }),
+              sessions.count == 2, let early = sessions.first, let later = sessions.last,
+              early.completion == .explicit, later.completion == .recovered,
+              explicitMarkers.count == 1, explicitMarkers.first == early.marker,
+              later.marker.startMs - early.marker.endMs >= 90 * 60_000,
+              early.records.count >= 120, early.motion.count == early.records.count,
+              early.records.count + later.records.count == captureCount, stages.count == captureCount
+        else { return nil }
+        let byID = Dictionary(grouping: stages, by: \.recordID)
+        guard byID.count == captureCount else { return nil }
+        // A motion-only wake label is not a reason to choose one of two sessions.
+        // Require cardiac-supported awake slots across all thirds and at least
+        // a tenth of the early capture, not a single burst. This is a conservative
+        // display policy, not proof that the person never slept.
+        var missing = 0, cardiacSlots = 0, cardiacThirds = Set<Int>()
+        for (i, r) in early.records.enumerated() {
+            guard let w = byID[r.id]?.first, w.isV2, w.stageModelVersion == CoreMLSleepStageV2.v4Label,
+                  w.start == Date(timeIntervalSince1970: Double(r.startMs) / 1000),
+                  w.end == Date(timeIntervalSince1970: Double(r.endMs) / 1000),
+                  w.stage == .awake || w.stage == .unknown else { return nil }
+            if w.stage == .unknown || early.motion[i] == nil {
+                guard i == 0 || i == early.records.count - 1 else { return nil }
+                missing += 1
+            } else if SleepStageComparison.qualifiedBPM(r) != nil || early.beats[i].count >= 6 {
+                cardiacSlots += 1
+                cardiacThirds.insert(min(2, i * 3 / early.records.count))
+            }
+        }
+        guard missing <= 1, cardiacSlots * 10 >= early.records.count, cardiacThirds.count == 3 else { return nil }
+        let selected = later.records.compactMap { byID[$0.id]?.first }
+        guard let estimate = recordedStageEstimate(session: later, stageWindows: selected,
+                                                   authorizedIDs: scoreIDs).0 else { return nil }
+        return (later.marker.startMs, estimate)
+    }
+
     private static func summarize(_ records: [HealthRecord], markers: [HealthRecord], observations: [HealthRecord],
                                   overlappingProofs: Set<String>, nowMs: Int64?,
                                   classifier: any HealthWindowClassifying,
@@ -1221,7 +1311,7 @@ enum HealthAnalytics {
                                   calendar: Calendar, scoreEligibleIDs: Set<String>,
                                   temperatures: [Int64: HealthRecord], inboxReadIncomplete: Bool,
                                   originalPartitionCount: Int, captureContext: HealthRecord?,
-                                  classificationUnresolved: Bool) -> HealthNightSummary {
+                                  classificationUnresolved: Bool, mayIsolate: Bool) -> HealthNightSummary {
         // Validate the complete original night before choosing a visible
         // cluster. UI truncation may hide a genuine nap/second session, but
         // must not also hide diagnostic evidence or authorize a single-night score.
@@ -1239,15 +1329,50 @@ enum HealthAnalytics {
         let fullValidation = hasV2 ? CoreMLSleepStageV2.validate(records: allCapture, markers: allEffectiveMarkers,
             explicitMarkerIDs: Set(markers.map(\.id)), hydration: hydration) : nil
         let visibleItems = captureContext == nil ? relevantItems(records: records, markers: markers) : allCapture + markers
-        let activeRecords = visibleItems.filter { $0.kind != "sleepSession" }
-        let activeMarkers = visibleItems.filter { $0.kind == "sleepSession" }
+        var activeRecords = visibleItems.filter { $0.kind != "sleepSession" }
+        var activeMarkers = visibleItems.filter { $0.kind == "sleepSession" }
+        var capture = activeRecords.filter { $0.kind == "sleepEpoch" }
+        let visibleIDs = Set(capture.map(\.id))
+        let initialStarts = Set(fullValidation?.sessions.filter { session in
+            session.records.allSatisfy { visibleIDs.contains($0.id) }
+        }.map { $0.marker.startMs } ?? [])
+        var visibleCaptureStarts = Set(capture.compactMap { $0.values["sessionMs"].flatMap { Int64(exactly: $0) } })
+            .union(activeMarkers.map(\.startMs))
+        let initialMarkers = allEffectiveMarkers.filter { visibleCaptureStarts.contains($0.startMs) }
+        var validation = fullValidation?.selectingSessionStarts(initialStarts).aligningTemperatures(temperatures)
+        var inference = validation.map { result -> CoreMLSleepStageV2.Inference in
+            // The legacy closure is a pure test seam used by existing fixtures;
+            // production consumes the same validation result for staging and coverage.
+            if let v2Stages {
+                return .init(stages: initialMarkers.isEmpty ? [] : v2Stages(capture, initialMarkers),
+                             diagnostics: result.diagnostics)
+            }
+            return v2Inference?.run(result) ?? CoreMLSleepStageV2.inferPrimary(result)
+        }
+        let isolated = mayIsolate && !inboxReadIncomplete && observations.isEmpty &&
+            originalSessionStarts.count == 2 && allCapture.count == records.count
+            ? isolatedRecording(validation, stages: inference?.stages ?? [], captureCount: allCapture.count,
+                                explicitMarkers: markers, scoreIDs: scoreEligibleIDs) : nil
+        if let isolated, let original = inference {
+            activeRecords = capture.filter { $0.values["sessionMs"] == Double(isolated.start) }
+            activeMarkers = []
+            capture = activeRecords
+            visibleCaptureStarts = [isolated.start]
+            validation = validation?.selectingSessionStarts(visibleCaptureStarts)
+            let ids = Set(capture.map(\.id))
+            var diagnostics = original.diagnostics
+            if let updated = validation?.diagnostics, updated.count == diagnostics.count {
+                for i in updated.indices { diagnostics[i].includedInVisibleChart = updated[i].includedInVisibleChart }
+            }
+            inference = .init(stages: original.stages.filter { ids.contains($0.recordID) }, diagnostics: diagnostics,
+                v4Sessions: original.v4Sessions.filter { $0.timestamps.first == Double(isolated.start) / 1000 })
+        }
         var hr = [Double](), sdnn = [Double](), temp = [Double](), oxygen = [Double]()
         var approvedTemperature: [String: [Double]] = [:]
         var features = [HealthSleepFeatures](), oxygenMin = [Double](), hrMin = [Double](), rmssd = [Double](), respiratory = [Double](), paired = [(Date, Double, Double)]()
         var windows = [HealthActivityWindow](), coverage = 0.0, pairedMinutes = 0.0, pairedCount = 0
         var pairedFirst: Date?, pairedLast: Date?
         var previousEnd: Int64 = -1
-        let capture = activeRecords.filter { $0.kind == "sleepEpoch" }
         // Keep legacy measured intervals outside V2 observations on mixed nights. Never count
         // both sampling modes for the same interval and never treat empty V2 slots as coverage.
         let observedCapture = capture.filter {
@@ -1300,23 +1425,6 @@ enum HealthAnalytics {
         let legacyStages = features.enumerated().map { index, feature in
             HealthSleepStageWindow(recordID: feature.recordID, start: feature.start, end: feature.end, stage: index < classified.count ? classified[index] : .unknown)
         }
-        let visibleIDs = Set(capture.map(\.id))
-        let visibleStarts = Set(fullValidation?.sessions.filter { session in
-            session.records.allSatisfy { visibleIDs.contains($0.id) }
-        }.map { $0.marker.startMs } ?? [])
-        let visibleCaptureStarts = Set(capture.compactMap { $0.values["sessionMs"].flatMap { Int64(exactly: $0) } })
-            .union(activeMarkers.map(\.startMs))
-        let effectiveMarkers = allEffectiveMarkers.filter { visibleCaptureStarts.contains($0.startMs) }
-        let validation = fullValidation?.selectingSessionStarts(visibleStarts).aligningTemperatures(temperatures)
-        let inference = validation.map { result -> CoreMLSleepStageV2.Inference in
-            // The legacy closure is a pure test seam used by existing fixtures;
-            // production consumes the same validation result for staging and coverage.
-            if let v2Stages {
-                return .init(stages: effectiveMarkers.isEmpty ? [] : v2Stages(capture, effectiveMarkers),
-                             diagnostics: result.diagnostics)
-            }
-            return v2Inference?.run(result) ?? CoreMLSleepStageV2.inferPrimary(result)
-        }
         let stageWindows = inference?.stages ?? legacyStages
         let observed = stageWindows.filter { $0.stage != .unknown }
         let duration = observed.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
@@ -1352,7 +1460,7 @@ enum HealthAnalytics {
         } else if !observations.isEmpty {
             estimateReason = prefixReason
         }
-        var recordedEstimate: HealthRecordedStageEstimate?
+        var recordedEstimate: HealthRecordedStageEstimate? = isolated?.estimate
         // Never bypass a failed manual observation proof, a competing night,
         // locked/unreadable data, or a failed authorization check.
         if estimate == nil, observations.isEmpty, !inboxReadIncomplete, !classificationUnresolved,
@@ -1377,6 +1485,7 @@ enum HealthAnalytics {
                      stageCoverage: stageCoverage,
                      scoreAssessment: scoreAssessment, legacySleepScore: legacyScore,
                      estimatedPrefixScore: estimate, estimatedPrefixReason: estimateReason, recordedStageEstimate: recordedEstimate,
+                     isolatedRecordedStart: isolated?.start,
                      energySleepDay: energySleepDay, stageWindows: stageWindows,
                      chartRuns: runs, hasV2Capture: hasV2,
                      motionOnlyEstimate: (inference?.motionOnlyRatio ?? 0) > 0.70,

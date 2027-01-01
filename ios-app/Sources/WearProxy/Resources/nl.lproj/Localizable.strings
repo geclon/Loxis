@@ -1547,6 +1547,11 @@
 "health.vital.hrv" = "HRV";
 "health.vital.stress" = "Stress";
 "health.vital.wrist_temp" = "Polstemperatuur";
+"health.vital.night_temp_interval" = "Nachtinterval";
+"health.vital.night_temp_mean" = "Gemiddelde van beschikbare metingen in één minuut, niet van de hele nacht.";
+"health.vital.night_temp_single" = "Eén geregistreerde meting in het nachtinterval.";
+"health.vital.spot_temp_readings" = "Losse temperatuurmetingen";
+"health.vital.spot_temp_latest" = "Laatste losse meting";
 "health.vital.guided_breathing" = "Begeleide ademhaling";
 "health.vital.breathing" = "Ademhaling";
 "health.vital.run_sweat" = "Zweet bij hardlopen";
@@ -1731,3 +1736,8 @@
 "health.sleep.ui.partial_score_short" = "Gedeeltelijke slaapscore";
 "health.sleep.ui.wake_manually_marked" = "Ontwaken handmatig gemarkeerd";
 "health.sleep.ui.wake_signal_observed" = "Ontwaaksignaal waargenomen";
+"health.sleep.ui.recording_duration" = "Opnameduur";
+"health.sleep.ui.recorded_efficiency" = "Slaapaandeel van bepaalde fasen";
+"health.sleep.ui.scoped_recording_note" = "Alleen de geselecteerde nachtopname wordt getoond; de avondopname blijft in de signaaldetails.";
+"health.sleep.ui.summary_recorded_explanation" = "Volledige slaapscore: duur, fasen, wakkere tijd en inslaaptijd.\nDuur: geschatte slaaptijd.\nSlaapaandeel: binnen bepaalde fasen, niet tijd in bed.";
+"health.sleep.ui.other_recording" = "Andere opname";

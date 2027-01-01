@@ -1622,6 +1622,11 @@
 "health.vital.hrv" = "ВСР";
 "health.vital.stress" = "Стрес";
 "health.vital.wrist_temp" = "Температура зап’ястя";
+"health.vital.night_temp_interval" = "Нічний інтервал";
+"health.vital.night_temp_mean" = "Середнє доступних вимірювань за хвилину, а не за всю ніч.";
+"health.vital.night_temp_single" = "Одне зафіксоване вимірювання в нічному інтервалі.";
+"health.vital.spot_temp_readings" = "Окремі вимірювання температури";
+"health.vital.spot_temp_latest" = "Останнє окреме вимірювання";
 "health.vital.guided_breathing" = "Кероване дихання";
 "health.vital.breathing" = "Дихання";
 "health.vital.run_sweat" = "Потовтрата під час бігу";
@@ -1806,3 +1811,8 @@
 "health.sleep.ui.partial_score_short" = "Часткова оцінка сну";
 "health.sleep.ui.wake_manually_marked" = "Пробудження позначено";
 "health.sleep.ui.wake_signal_observed" = "Ознака пробудження";
+"health.sleep.ui.recording_duration" = "Тривалість запису";
+"health.sleep.ui.recorded_efficiency" = "Частка сну у визначених стадіях";
+"health.sleep.ui.scoped_recording_note" = "Показано лише окремий нічний запис; вечірній запис доступний у покритті сигналу.";
+"health.sleep.ui.summary_recorded_explanation" = "Повна оцінка сну: враховує тривалість, фази, неспання та час засинання.\nТривалість: оцінений час сну.\nЧастка сну: серед визначених стадій, а не час у ліжку.";
+"health.sleep.ui.other_recording" = "Інший запис";

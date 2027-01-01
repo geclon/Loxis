@@ -1622,6 +1622,11 @@
 "health.vital.hrv" = "HRV";
 "health.vital.stress" = "Stress";
 "health.vital.wrist_temp" = "Wrist temperature";
+"health.vital.night_temp_interval" = "Night interval";
+"health.vital.night_temp_mean" = "Mean of available readings in one minute, not the whole night.";
+"health.vital.night_temp_single" = "One recorded reading in the night interval.";
+"health.vital.spot_temp_readings" = "Spot temperature readings";
+"health.vital.spot_temp_latest" = "Latest spot reading";
 "health.vital.guided_breathing" = "Guided Breathing";
 "health.vital.breathing" = "Breathing";
 "health.vital.run_sweat" = "Run Sweat";
@@ -1806,3 +1811,8 @@
 "health.sleep.ui.partial_score_short" = "Partial sleep score";
 "health.sleep.ui.wake_manually_marked" = "Wake manually marked";
 "health.sleep.ui.wake_signal_observed" = "Wake signal observed";
+"health.sleep.ui.recording_duration" = "Recording duration";
+"health.sleep.ui.recorded_efficiency" = "Sleep share of recorded stages";
+"health.sleep.ui.scoped_recording_note" = "Only the selected nighttime recording is shown; the evening recording remains in signal details.";
+"health.sleep.ui.summary_recorded_explanation" = "Full sleep score: combines duration, stages, wake time and time to fall asleep.\nDuration: estimated time asleep.\nRecorded sleep share: sleep among classified intervals, not time in bed.";
+"health.sleep.ui.other_recording" = "Other recording";

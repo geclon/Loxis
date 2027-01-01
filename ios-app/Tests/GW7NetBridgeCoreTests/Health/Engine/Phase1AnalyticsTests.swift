@@ -9,6 +9,15 @@ final class Phase1AnalyticsTests: XCTestCase {
 
     // MARK: - WatchCapabilitiesStore
 
+    func testManualTemperatureDoesNotAdvertiseNightTemperature() {
+        let spotOnly = WatchCapabilities(manufacturer: "samsung", model: "SM-L300",
+            device: "freshbl", osVersion: "14", sdkInt: 34, supportedMeasures: ["skinTemp"],
+            supportedSensors: [], samsungTrackers: ["SKIN_TEMPERATURE_ON_DEMAND"])
+        XCTAssertTrue(spotOnly.supportsVitalKind("skinTemp"))
+        XCTAssertFalse(spotOnly.supportsNightSkinTemp)
+        XCTAssertFalse(spotOnly.supportsVitalKind("overnightTemperature"))
+    }
+
     func testWatchCapabilitiesDisplayNameAndFiltering() throws {
         let gw7 = WatchCapabilities(
             manufacturer: "samsung",
