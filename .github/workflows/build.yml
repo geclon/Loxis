@@ -1,4 +1,4 @@
-name: Build Loxis Test56 iOS 46518
+name: Build Loxis Test56 iOS 46518 and Wear 117
 
 on:
   workflow_dispatch:
@@ -99,4 +99,34 @@ jobs:
         with:
           name: Loxis-iOS
           path: Loxis.ipa
+          if-no-files-found: error
+  wear:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Test Wear OS and build the release APK for offline signing
+        working-directory: wear-app
+        run: |
+          # AGP/Kotlin UAST incompatibility crashes the unused LiveData lint detector; other checks stay enabled.
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease -PloxisEcgDiagnostics=true -PloxisSleepDiagnostics=true -PloxisCiLintCompat=true
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          suites = [ET.parse(f).getroot() for f in Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")]
+          assert suites, "No Wear OS test reports found"
+          print("Wear OS totals", {k: sum(int(s.get(k, 0)) for s in suites) for k in ("tests", "skipped", "failures", "errors")})
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Loxis-WearOS-unsigned
+          path: wear-app/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
