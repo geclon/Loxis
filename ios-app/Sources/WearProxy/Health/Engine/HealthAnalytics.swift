@@ -219,6 +219,19 @@ struct HealthNightSummary {
     }
 }
 
+/// Display-only terminal recording whose duration is not measured sleep.
+struct HealthUnconfirmedRecording: Identifiable {
+    let start, end: Date
+    let recordedEpochs, motionEpochs: Int
+    struct RecordedStages {
+        let asleep, awake, core, deep, rem: Double
+        let coverage: Double
+    }
+    var estimatedStages: RecordedStages? = nil
+    var id: Date { start }
+    var durationMinutes: Double { Double(recordedEpochs) / 2 }
+}
+
 struct HealthDashboardSummary {
     // Experimental personal-relative index; never a clinical/readiness recommendation.
     let readiness: Int?
@@ -229,6 +242,7 @@ struct HealthDashboardSummary {
     let energyScore: EnergyScoreResult?
     var energyDays: [EnergyDashboardDay] = []
     var naps: [HealthNapSummary] = []
+    var unconfirmedRecordings: [HealthUnconfirmedRecording] = []
 
     // Link notifications reuse the current snapshot; user/foreground retries
     // can rerun the model or hydration even without a new content revision.
@@ -357,10 +371,63 @@ enum HealthAnalytics {
         var partitionByNight = [Date: [SleepSessionPartition.Session]]()
         var excludedStarts = Set<Int64>()
         var napSummaries: [HealthNapSummary] = []
+        var unconfirmed: [HealthUnconfirmedRecording] = []
         for session in partition.sessions {
             switch session.role {
             case .diagnostic, .nap:
                 excludedStarts.insert(session.startMs)
+                // A successfully released diagnostic grid can be a whole night
+                // (e.g. low-battery termination). Never hide it or turn it into
+                // a completed sleep session, nap, readiness or Energy input.
+                if session.role == .diagnostic, session.context?.values["role"] == 0,
+                   session.activeEpochs >= 60, session.markers.isEmpty {
+                    let active = session.epochs.dropFirst(session.preEpochs)
+                    let motion = active.filter {
+                        $0.quality == "measured" && ($0.values["accSamples"] ?? 0) >= 675 &&
+                        $0.values["motionVariance"] != nil
+                    }.count
+                    var recording = HealthUnconfirmedRecording(
+                        start: session.start.addingTimeInterval(Double(session.preEpochs) * 30),
+                        end: session.end, recordedEpochs: active.count, motionEpochs: motion)
+                    // A terminal diagnostic is not a complete night. It may
+                    // nonetheless have a usable, locally authorized captured
+                    // grid. Infer only its observed intervals; never add it
+                    // to confirmed sleep/energy/readiness or export.
+                    if allowMarkerlessRecovery, let context = session.context,
+                       hydration == nil || hydration?[session.startMs] == .loaded {
+                        let marker = HealthRecord(id: context.id, kind: "sleepSession",
+                            startMs: session.startMs, endMs: session.endMs,
+                            values: ["epochs": Double(session.epochs.count), "preEpochs": Double(session.preEpochs)],
+                            source: "wear", quality: "measured")
+                        let validation = CoreMLSleepStageV2.validate(records: session.epochs, markers: [marker],
+                            explicitMarkerIDs: [], hydration: hydration).aligningTemperatures(temperatures)
+                        if let validated = validation.sessions.first {
+                            let stages = v2Stages?(session.epochs, [marker]) ??
+                                (v2Inference?.run(validation) ?? CoreMLSleepStageV2.inferPrimary(validation)).stages
+                            if let estimate = recordedStageEstimate(session: validated, stageWindows: stages,
+                                                                    authorizedIDs: eligibleScoreIDs).0 {
+                                let byID = Dictionary(grouping: stages, by: \.recordID)
+                                var awake = 0, core = 0, deep = 0, rem = 0
+                                for i in session.preEpochs..<validated.records.count {
+                                    let row = validated.records[i]
+                                    guard let w = byID[row.id]?.first,
+                                          supportsScoreEpoch(w, session: validated, index: i) else { continue }
+                                    switch w.stage {
+                                    case .awake: awake += 1
+                                    case .light: core += 1
+                                    case .deep: deep += 1
+                                    case .rem: rem += 1
+                                    case .unknown: break
+                                    }
+                                }
+                                recording.estimatedStages = .init(asleep: estimate.asleepMinutes,
+                                    awake: Double(awake) / 2, core: Double(core) / 2,
+                                    deep: Double(deep) / 2, rem: Double(rem) / 2, coverage: estimate.coverage)
+                            }
+                        }
+                    }
+                    unconfirmed.append(recording)
+                }
                 if session.role == .nap, let summary = napSummary(session, temperatures: temperatures,
                     hydration: hydration, v2Inference: v2Inference, v2Stages: v2Stages) {
                     napSummaries.append(summary)
@@ -591,7 +658,7 @@ enum HealthAnalytics {
         }
         guard let key = keys.last, var latest = nights.last else {
             return .init(readiness: nil, readinessIsProvisional: false, baselineNights: 0, latestNight: nil,
-                         nights: [], energyScore: nil, energyDays: energyDays, naps: napSummaries)
+                         nights: [], energyScore: nil, energyDays: energyDays, naps: napSummaries, unconfirmedRecordings: unconfirmed)
         }
         let cutoff = calendar.date(byAdding: .day, value: -14, to: key) ?? key
         let prior = zip(keys.dropLast(), nights.dropLast()).filter { $0.0 >= cutoff && $0.1.usableForBaseline }.map { $0.1 }
@@ -617,7 +684,7 @@ enum HealthAnalytics {
         }
         return .init(readiness: readiness, readinessIsProvisional: readiness != nil && prior.count < 7,
                      baselineNights: prior.count, latestNight: latest, nights: nights,
-                     energyScore: energyDays.last?.result, energyDays: energyDays, naps: napSummaries)
+                     energyScore: energyDays.last?.result, energyDays: energyDays, naps: napSummaries, unconfirmedRecordings: unconfirmed)
     }
 
     private static func napSummary(_ session: SleepSessionPartition.Session, temperatures: [Int64: HealthRecord],

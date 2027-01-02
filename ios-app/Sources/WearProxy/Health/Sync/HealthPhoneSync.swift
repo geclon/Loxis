@@ -1086,6 +1086,19 @@ public final class HealthPhoneSync: @unchecked Sendable {
     private var autoExportConsent=UUID()
     private var autoExportProgress = HealthAutoExportProgress()
     private var contentRevision=UUID()
+    // Earlier coherent UI snapshots may survive native append-only receipts.
+    // Every other content mutation fences display reuse; exports stay strict.
+    private var presentationRevision=UUID()
+    var dashboardPresentationRevision: UUID { locked { presentationRevision } }
+
+    func withCurrentDashboardPresentation<T>(_ version: HealthDashboardSnapshotVersion,
+                                              revision: UUID, _ action: () -> T) -> T? {
+        locked {
+            guard protectedDataAvailable, !erasing, version.authorization == epoch,
+                  revision == presentationRevision else { return nil }
+            return action()
+        }
+    }
     // Local cloud import does not need a BLE peer. An erase invalidates any in-flight import.
     private var appleSourceHashes = Set<String>()
     private var appleConfig = AppleImportConfiguration() {
@@ -1112,7 +1125,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
                 let removedOwner = activeGoogleNamespace != nil
                 activeGoogleNamespace = allowed
                 googleImportGeneration = UUID()
-                contentRevision = UUID()
+                contentRevision = UUID(); presentationRevision = UUID()
                 return (true, removedOwner)
             }
         }
@@ -1200,7 +1213,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
             var invalidated = false
             defer { if invalidated { self.changed() } }
             _ = try self.inbox.pruneExpired(retentionDays: self.retentionDays, now: now, googleOnly: true,
-                beforeRemoval: { self.locked { self.contentRevision = UUID() }; invalidated = true },
+                beforeRemoval: { self.locked { self.contentRevision = UUID(); self.presentationRevision = UUID() }; invalidated = true },
                 publish: { removal in
                     try self.gate { try self.checkCloudImport(authorization); try removal() }
                 })
@@ -1257,7 +1270,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
             try gate {
                 try checkCloudImport(authorization)
                 try body()
-                locked { contentRevision = UUID() }
+                locked { contentRevision = UUID(); presentationRevision = UUID() }
                 published = true
             }
         }
@@ -1821,16 +1834,18 @@ public final class HealthPhoneSync: @unchecked Sendable {
         disk.async { [weak self] in self?.inbox.discardHydratedEpochs() }
     }
 
-    func dashboardSnapshotWithDiagnostics(now: Date = Date(), allowMarkerlessRecovery: Bool? = nil, trendMonth: Bool = false, trendWeekTemperature: Bool = false, reuseHydratedEpochs: Bool = false) throws -> (summaries:[HealthRecord], analyticsRecords:[HealthRecord], contentRevision:UUID, profile:HealthUserProfile?, scoreEligibleIDs:Set<String>, hydration:[Int64: SleepV2Hydration], version:HealthDashboardSnapshotVersion, unreadableHeaderCount:Int, provenance:ProvenanceDiagnostics) {
-        // Capture the original version before reading. Never attach a new version
-        // to rows read before consent/content changed.
+    func dashboardSnapshotWithDiagnostics(now: Date = Date(), allowMarkerlessRecovery: Bool? = nil, trendMonth: Bool = false, trendWeekTemperature: Bool = false, reuseHydratedEpochs: Bool = false) throws -> (summaries:[HealthRecord], analyticsRecords:[HealthRecord], contentRevision:UUID, profile:HealthUserProfile?, scoreEligibleIDs:Set<String>, hydration:[Int64: SleepV2Hydration], version:HealthDashboardSnapshotVersion, presentationRevision:UUID, unreadableHeaderCount:Int, provenance:ProvenanceDiagnostics) {
+        // Capture authorization before queueing; capture the coherent content version
+        // only when the disk read starts, after earlier committed receipts.
         let access = try dataAccessToken()
-        let version = dashboardSnapshotVersion
-        let revision = version.authorization
+        let requestedAuthorization = dashboardAuthorization
         let recovery = allowMarkerlessRecovery ?? self.allowMarkerlessRecovery
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         return try disk.sync {
             try checkDataAccess(access)
+            let (version, presentation) = locked { (dashboardSnapshotVersion, presentationRevision) }
+            let revision = version.authorization
+            guard revision == requestedAuthorization else { throw CancellationError() }
             try Task.checkCancellation()
             let rows = try inbox.summaries()
             try Task.checkCancellation()
@@ -1880,7 +1895,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
                 let allowedRows = stillAuthorized ? visibleRows : visibleRows.filter { !$0.isSleepFeature }
                 return (allowedRows, (stillAuthorized ? hydrated.records : allowedRows).filter { HealthLocalImportPolicy.isNative($0.source) },
                         version.content, stillAuthorized ? profile : nil, stillAuthorized ? scoreIDs : [],
-                        stillAuthorized ? hydrated.hydration : [:], version, unreadableHeaders,
+                        stillAuthorized ? hydrated.hydration : [:], version, presentation, unreadableHeaders,
                         .init(unreadableHeaderCount: unreadableHeaders, authorizedPeerPresent: stillAuthorized,
                               boundedObservationIDs: stillAuthorized ? observationIDs : []))
             }
@@ -1918,7 +1933,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
         defer { if invalidated { changed(immediate: true) } }
         return (try? inbox.pruneExpired(retentionDays: retentionDays, now: now, googleOnly: googleOnly,
             beforeRemoval: {
-                self.locked { self.contentRevision = UUID(); if !googleOnly { self.invalidateWidgetScoreInputs() } }
+                self.locked { self.contentRevision = UUID(); self.presentationRevision = UUID(); if !googleOnly { self.invalidateWidgetScoreInputs() } }
                 invalidated = true
             }, publish: { body in
                 try gate { try checkDataAccess(access); try body() }
@@ -1930,7 +1945,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
         defer { changed() }
         try disk.sync {
             if let row = try inbox.record(id), !locked({ cloudRowVisible(row) }) { throw HealthWire.Error.disabled }
-            locked { contentRevision = UUID(); invalidateWidgetScoreInputs() }
+            locked { contentRevision = UUID(); presentationRevision = UUID(); invalidateWidgetScoreInputs() }
             try inbox.delete(id: id)
         }
         NotificationCenter.default.post(name: Self.widgetInvalidated, object: self)
@@ -1993,7 +2008,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
         try disk.sync {
             try FileManager.default.createDirectory(at:consentDirectory, withIntermediateDirectories:true)
             let data = try HealthWire.encode(profile)
-            locked { contentRevision = UUID(); invalidateWidgetScoreInputs() }
+            locked { contentRevision = UUID(); presentationRevision = UUID(); invalidateWidgetScoreInputs() }
             #if os(iOS)
             var directory = consentDirectory
             var flags = URLResourceValues()
@@ -2026,7 +2041,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
         try HealthShortcutsSleepExportLedger.reset(defaults: defaults)
         try disk.sync {
             if FileManager.default.fileExists(atPath: profileURL.path) { try FileManager.default.removeItem(at: profileURL) }
-            defer { locked { contentRevision = UUID() } }
+            defer { locked { contentRevision = UUID(); presentationRevision = UUID() } }
             if FileManager.default.fileExists(atPath: appleConfigurationURL.path) { try FileManager.default.removeItem(at: appleConfigurationURL) }
             if FileManager.default.fileExists(atPath: appleAnchorDirectory.path) { try FileManager.default.removeItem(at: appleAnchorDirectory) }
             try inbox.erase()
@@ -2188,6 +2203,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
                     try self.gate {
                         guard current(row) else { throw HealthWire.Error.disabled }
                         if !invalidated {
+                            // Native commitBatch cannot replace a differing existing row.
                             self.locked { self.contentRevision = UUID() }
                             invalidated = true
                         }
@@ -2208,7 +2224,7 @@ public final class HealthPhoneSync: @unchecked Sendable {
                             guard current(), self.locked({ self.activeGoogleNamespace == namespace })
                             else { throw HealthWire.Error.disabled }
                             try body()
-                            self.locked { self.contentRevision = UUID() }
+                            self.locked { self.contentRevision = UUID(); self.presentationRevision = UUID() }
                             invalidated = true
                         }
                     }
@@ -2318,7 +2334,7 @@ extension HealthPhoneSync {
                 replacement.since = Date().addingTimeInterval(-Double(min(365,max(1,retentionDays == 0 ? 30 : retentionDays)))*86400)
             }
             try writeApplePrivate(JSONEncoder().encode(replacement),to:appleConfigurationURL)
-            locked { appleGeneration &+= 1; appleConfig = replacement; contentRevision = UUID() }
+            locked { appleGeneration &+= 1; appleConfig = replacement; contentRevision = UUID(); presentationRevision = UUID() }
             return true
         }
         if didChange { appleVisibilityChanged() }
@@ -2390,7 +2406,7 @@ extension HealthPhoneSync {
                 try requireExternal(generation,"appleHealthImport")
                 guard appleImportSources.contains(bundle) else { throw HealthWire.Error.disabled }
                 guard try bindAppleRoutes([AppleHealthImportSchema.sourceID(bundle)],to:route,switching:true) else { return false }
-                locked { appleGeneration &+= 1; contentRevision = UUID() }
+                locked { appleGeneration &+= 1; contentRevision = UUID(); presentationRevision = UUID() }
                 return true
             }
         }
@@ -2447,7 +2463,7 @@ extension HealthPhoneSync {
                     try self.requireExternal(generation,source)
                     guard self.locked({ self.cloudRowVisible(row) }) else { throw HealthWire.Error.disabled }
                     try publish()
-                    self.locked { self.contentRevision = UUID() }; inserted += 1
+                    self.locked { self.contentRevision = UUID(); self.presentationRevision = UUID() }; inserted += 1
                 }
             }
             if source == "appleHealthImport" { try checkpointAppleFrontiers(admissible,generation:generation) }
@@ -2459,13 +2475,15 @@ extension HealthPhoneSync {
     func removeAppleImportedIDs(_ ids:[String], generation:UInt64, sourceID:String) throws {
         guard ids.count <= 128 else { throw HealthWire.Error.full }
         var removed = false
-        defer { if removed { locked { contentRevision = UUID() }; changed(); NotificationCenter.default.post(name:Self.widgetInvalidated,object:self) } }
+        defer { if removed { changed(); NotificationCenter.default.post(name:Self.widgetInvalidated,object:self) } }
         try disk.sync {
             for id in ids {
                 try gate {
                     try requireExternal(generation,"appleHealthImport")
                     if let r = try inbox.record(id,headerOnly:true), r.source == "appleHealthImport", r.importSourceID == sourceID, locked({cloudRowVisible(r)}) {
-                        try inbox.delete(id:id); removed = true
+                        locked { contentRevision = UUID(); presentationRevision = UUID() }
+                        removed = true
+                        try inbox.delete(id:id)
                     }
                 }
             }

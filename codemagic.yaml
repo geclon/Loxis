@@ -1,6 +1,6 @@
 workflows:
-  loxis-test57-ios:
-    name: Loxis Test57 iOS 46519 (unsigned)
+  loxis-test58-ios:
+    name: Loxis Test58 iOS 46520 (unsigned)
     instance_type: mac_mini_m2
     max_build_duration: 45
     environment:
@@ -47,15 +47,15 @@ workflows:
           set -euo pipefail
           app="$CM_BUILD_DIR/loxis-build/Build/Products/Release-iphoneos/Loxis.app"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = com.loxis.app
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Info.plist")" = 46519
-          test "$(/usr/libexec/PlistBuddy -c 'Print LoxisReleaseTag' "$app/Info.plist")" = v1.0.0-beta.3-test.57
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Info.plist")" = 46520
+          test "$(/usr/libexec/PlistBuddy -c 'Print LoxisReleaseTag' "$app/Info.plist")" = v1.0.0-beta.3-test.58
           test "$(/usr/libexec/PlistBuddy -c 'Print LoxisGitSHA' "$app/Info.plist")" = "$(git rev-parse HEAD)"
           test -d "$app/LoxisSleepStageNetV4_Universal.mlmodelc"
           shopt -s nullglob
           extensions=("$app"/PlugIns/*.appex)
           test "${#extensions[@]}" -eq 3
           bash ios-app/scripts/package-drive-ipa.sh "$app" Loxis.ipa
-          python3 tools/test-drive-extensions.py --ipa Loxis.ipa --build 46519
+          python3 tools/test-drive-extensions.py --ipa Loxis.ipa --build 46520
           unzip -tq Loxis.ipa
     artifacts:
       - Loxis.ipa

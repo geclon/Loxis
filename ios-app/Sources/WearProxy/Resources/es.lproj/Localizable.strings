@@ -1819,3 +1819,5 @@
 "health.sleep.ui.scoped_recording_note" = "Solo se muestra el registro nocturno seleccionado; el registro de la tarde sigue en los detalles de señal.";
 "health.sleep.ui.summary_recorded_explanation" = "Puntuación completa: duración, fases, vigilia y latencia.\nDuración: tiempo de sueño estimado.\nProporción de sueño: entre intervalos clasificados, no tiempo en cama.";
 "health.sleep.ui.other_recording" = "Otro registro";
+
+"health.sleep.ui.unconfirmed_recording" = "Registro sin confirmar";

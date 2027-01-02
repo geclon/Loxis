@@ -1819,3 +1819,5 @@
 "health.sleep.ui.scoped_recording_note" = "Wyświetlany jest tylko wybrany zapis nocny; zapis wieczorny pozostaje w szczegółach sygnału.";
 "health.sleep.ui.summary_recorded_explanation" = "Pełna ocena snu: czas, fazy, czuwanie i zasypianie.\nCzas trwania: szacowany czas snu.\nUdział snu: w rozpoznanych fazach, nie w czasie w łóżku.";
 "health.sleep.ui.other_recording" = "Inny zapis";
+
+"health.sleep.ui.unconfirmed_recording" = "Niepotwierdzony zapis";

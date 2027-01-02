@@ -1819,3 +1819,5 @@
 "health.sleep.ui.scoped_recording_note" = "Only the selected nighttime recording is shown; the evening recording remains in signal details.";
 "health.sleep.ui.summary_recorded_explanation" = "Full sleep score: combines duration, stages, wake time and time to fall asleep.\nDuration: estimated time asleep.\nRecorded sleep share: sleep among classified intervals, not time in bed.";
 "health.sleep.ui.other_recording" = "Other recording";
+
+"health.sleep.ui.unconfirmed_recording" = "Unconfirmed recording";

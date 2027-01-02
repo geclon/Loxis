@@ -1819,3 +1819,5 @@
 "health.sleep.ui.scoped_recording_note" = "Seul l’enregistrement nocturne sélectionné est affiché ; celui du soir reste dans les détails du signal.";
 "health.sleep.ui.summary_recorded_explanation" = "Score de sommeil complet : durée, phases, éveils et endormissement.\nDurée : temps de sommeil estimé.\nPart de sommeil : parmi les phases classées, pas le temps au lit.";
 "health.sleep.ui.other_recording" = "Autre enregistrement";
+
+"health.sleep.ui.unconfirmed_recording" = "Enregistrement non confirmé";

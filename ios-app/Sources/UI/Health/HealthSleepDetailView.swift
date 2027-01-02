@@ -26,6 +26,14 @@ struct HealthSleepDetailView: View {
                         selectedEnd = night.end
                         showDetails = false
                     }
+                } else if !dashboard.unconfirmedRecordings.isEmpty {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(dashboard.unconfirmedRecordings.reversed()) { recording in
+                                HealthUnconfirmedRecordingCard(recording: recording)
+                            }
+                        }.padding(16)
+                    }
                 } else if snapshot.records.contains(where: { $0.source == "appleHealthImport" && $0.kind == "externalSleepStageV1" }) {
                     ScrollView {
                         if !dashboard.naps.isEmpty { SleepNapsSection(naps: dashboard.naps) }
@@ -96,6 +104,37 @@ struct HealthSleepDetailView: View {
 }
 
 @MainActor
+struct HealthUnconfirmedRecordingCard: View {
+    let recording: HealthUnconfirmedRecording
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(LoxisL10n.tr("health.sleep.ui.unconfirmed_recording"), systemImage: "moon.zzz")
+                .font(.headline)
+            Text(recording.end.formatted(date: .abbreviated, time: .omitted))
+                .font(.subheadline).foregroundStyle(.secondary)
+            LabeledContent(LoxisL10n.tr("health.sleep.ui.recording_duration"), value: SleepFormat.duration(recording.durationMinutes))
+            Text("\(recording.start.formatted(date: .omitted, time: .shortened)) – \(recording.end.formatted(date: .omitted, time: .shortened))")
+                .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+            if let estimate = recording.estimatedStages {
+                Divider()
+                LabeledContent(LoxisL10n.tr("health.sleep.ui.classified_asleep"), value: SleepFormat.duration(estimate.asleep))
+                LabeledContent(LoxisL10n.tr("health.feature.deep_sleep"), value: SleepFormat.duration(estimate.deep))
+                LabeledContent("REM", value: SleepFormat.duration(estimate.rem))
+                LabeledContent(LoxisL10n.tr("health.feature.core_sleep"), value: SleepFormat.duration(estimate.core))
+                LabeledContent(LoxisL10n.tr("health.feature.awake"), value: SleepFormat.duration(estimate.awake))
+                LabeledContent(LoxisL10n.tr("health.sleep.ui.stage_coverage"),
+                               value: estimate.coverage.formatted(.percent.precision(.fractionLength(0))))
+            }
+            Text(LoxisL10n.tr("health.score.sleep_reason.missingCompletion"))
+                .font(.caption).foregroundStyle(.secondary)
+            Text(LoxisL10n.tr("health.energy.recording_note"))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .healthCard()
+    }
+}
+
+@MainActor
 private struct SleepNightContent: View {
     let dashboard: HealthDashboardSummary
     let nights: [HealthNightSummary]
@@ -126,6 +165,11 @@ private struct SleepNightContent: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: WorkspaceStyle.gap) {
+                if isLatestNight {
+                    ForEach(dashboard.unconfirmedRecordings.filter { $0.end >= Calendar.current.startOfDay(for: currentNight.end) }.reversed()) { recording in
+                        HealthUnconfirmedRecordingCard(recording: recording)
+                    }
+                }
                 dateSwitcher
                     .frame(maxWidth: .infinity)
                 heroCard

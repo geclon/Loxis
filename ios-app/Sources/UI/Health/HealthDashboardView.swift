@@ -90,7 +90,7 @@ struct HealthDashboardView: View {
         return WatchCapabilitiesStore.load()
     }
     private var unreadableHeaderCount: Int { snapshotHost.snapshot?.unreadableHeaderCount ?? 0 }
-    private var canShowSettings: Bool { snapshotHost.state == .loaded || snapshotHost.state == .failed }
+    private var canShowSettings: Bool { scenePhase == .active && UIApplication.shared.isProtectedDataAvailable }
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : 2)
@@ -124,14 +124,21 @@ struct HealthDashboardView: View {
                     }
                 }
                 if snapshotHost.state == .loaded {
+                    if let recording = dashboard?.unconfirmedRecordings.last,
+                       Calendar.current.isDateInToday(recording.end) {
+                        HealthUnconfirmedRecordingCard(recording: recording)
+                    }
                     vitals
+                    if snapshotHost.isRefreshing {
+                        ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                    }
                 } else {
                     HealthSnapshotPlaceholder(state: snapshotHost.state, emptyKey: "health.snapshot.empty") {
                         snapshotHost.requestRefresh(retry: true)
                     }.healthCard()
                 }
                 actions
-                history
+                if snapshotHost.state == .loaded { history }
                 Text(LoxisL10n.tr("health.feature.sleep_wellness"))
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -168,6 +175,7 @@ struct HealthDashboardView: View {
             if canShowSettings {
                 HealthSharingSettings(records: measurements, storedCount: records.count, dashboard: dashboard,
                                       snapshotVersion: snapshotHost.snapshot?.version,
+                                      allowMaintenance: snapshotHost.state == .failed,
                                       onGoogleSettings: {
                                           pendingGoogleSettings = true
                                           showSettings = false
@@ -1273,6 +1281,7 @@ private struct HealthSharingSettings: View {
     let storedCount: Int
     let dashboard: HealthDashboardSummary?
     let snapshotVersion: HealthDashboardSnapshotVersion?
+    let allowMaintenance: Bool
     let onGoogleSettings: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -1391,17 +1400,21 @@ private struct HealthSharingSettings: View {
                         .disabled(pulling)
                     }
                 }
-                Section {
-                    Button(action: onGoogleSettings) {
-                        Label(LoxisL10n.tr("health.import.title"), systemImage: "square.and.arrow.down")
+                if snapshotVersion != nil || allowMaintenance {
+                    Section {
+                        Button(action: onGoogleSettings) {
+                            Label(LoxisL10n.tr("health.import.title"), systemImage: "square.and.arrow.down")
+                        }
+                        Text(LoxisL10n.tr("health.import.subtitle")).font(.footnote).foregroundStyle(.secondary)
                     }
-                    Text(LoxisL10n.tr("health.import.subtitle")).font(.footnote).foregroundStyle(.secondary)
+                    HealthWidgetSettingsSection()
+                    automaticMonitoringSection
+                    bodyProfileSection
+                    appleHealthSection
+                    advancedDataSection
+                } else {
+                    ProgressView(LoxisL10n.tr("health.snapshot.loading"))
                 }
-                HealthWidgetSettingsSection()
-                automaticMonitoringSection
-                bodyProfileSection
-                appleHealthSection
-                advancedDataSection
             }
             .softTopScrollEdge()
             .navigationTitle(LoxisL10n.tr("health.settings.title"))

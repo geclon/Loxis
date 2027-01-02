@@ -1819,3 +1819,5 @@
 "health.sleep.ui.scoped_recording_note" = "Показано лише окремий нічний запис; вечірній запис доступний у покритті сигналу.";
 "health.sleep.ui.summary_recorded_explanation" = "Повна оцінка сну: враховує тривалість, фази, неспання та час засинання.\nТривалість: оцінений час сну.\nЧастка сну: серед визначених стадій, а не час у ліжку.";
 "health.sleep.ui.other_recording" = "Інший запис";
+
+"health.sleep.ui.unconfirmed_recording" = "Непідтверджений запис";

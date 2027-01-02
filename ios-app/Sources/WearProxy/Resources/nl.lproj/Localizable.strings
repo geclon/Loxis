@@ -1744,3 +1744,5 @@
 "health.sleep.ui.scoped_recording_note" = "Alleen de geselecteerde nachtopname wordt getoond; de avondopname blijft in de signaaldetails.";
 "health.sleep.ui.summary_recorded_explanation" = "Volledige slaapscore: duur, fasen, wakkere tijd en inslaaptijd.\nDuur: geschatte slaaptijd.\nSlaapaandeel: binnen bepaalde fasen, niet tijd in bed.";
 "health.sleep.ui.other_recording" = "Andere opname";
+
+"health.sleep.ui.unconfirmed_recording" = "Onbevestigde opname";

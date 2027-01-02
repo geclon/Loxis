@@ -1819,3 +1819,5 @@
 "health.sleep.ui.scoped_recording_note" = "Nur die ausgewählte Nachtaufzeichnung wird gezeigt; die Abendaufzeichnung bleibt in den Signaldetails.";
 "health.sleep.ui.summary_recorded_explanation" = "Vollständige Schlafbewertung: Dauer, Phasen, Wachzeit und Einschlafzeit.\nDauer: geschätzte Schlafzeit.\nSchlafanteil: unter den bestimmten Phasen, nicht Zeit im Bett.";
 "health.sleep.ui.other_recording" = "Andere Aufzeichnung";
+
+"health.sleep.ui.unconfirmed_recording" = "Unbestätigte Aufzeichnung";

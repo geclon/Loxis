@@ -513,6 +513,39 @@ final class SleepScoreIntegrationTests: XCTestCase {
         XCTAssertNil(ambiguous.energyDays.last?.displayedScore)
     }
 
+    func testLowBatteryTerminalRecordingIsVisibleWithoutConfirmingSleepOrEnergy() throws {
+        let f = fixture(firstSleepSlot: 82, count: 1012)
+        let diagnostic = context(f, role: 0)
+        let rows = f.records + [diagnostic]
+        let ids = Set(rows.map(\.id))
+        let now = Date(timeIntervalSince1970: Double(f.marker.endMs) / 1000 + 3600)
+        let result = HealthAnalytics.dashboard(records: rows, now: now, calendar: utc,
+            profile: profile, scoreEligibleIDs: ids, hydration: [f.marker.startMs: .loaded]) { records, _ in
+            self.windows(f, records: records)
+        }
+        XCTAssertNil(result.latestNight)
+        XCTAssertNil(result.readiness)
+        XCTAssertNil(result.energyDays.last?.displayedScore)
+        XCTAssertTrue(result.naps.isEmpty)
+        let recording = try XCTUnwrap(result.unconfirmedRecordings.first)
+        XCTAssertEqual(recording.recordedEpochs, 1012)
+        XCTAssertEqual(recording.durationMinutes, 506)
+        XCTAssertEqual(recording.motionEpochs, 1012)
+        XCTAssertNotNil(recording.estimatedStages)
+        XCTAssertEqual(recording.estimatedStages?.asleep, 460)
+        let denied = HealthAnalytics.dashboard(records: rows, now: now, calendar: utc,
+            scoreEligibleIDs: ids.subtracting([diagnostic.id])) { records, _ in
+            self.windows(f, records: records)
+        }
+        XCTAssertTrue(denied.unconfirmedRecordings.isEmpty)
+        let notHydrated = HealthAnalytics.dashboard(records: rows, now: now, calendar: utc,
+            scoreEligibleIDs: ids, hydration: [f.marker.startMs: .readError]) { records, _ in
+            self.windows(f, records: records)
+        }
+        XCTAssertEqual(notHydrated.unconfirmedRecordings.first?.durationMinutes, 506)
+        XCTAssertNil(notHydrated.unconfirmedRecordings.first?.estimatedStages)
+    }
+
     func testTrustedCompetingMainAndOverlappingDiagnosticFailClosed() throws {
         let main = fixture()
         let start = Date(timeIntervalSince1970: Double(main.marker.startMs) / 1000)
@@ -1157,12 +1190,19 @@ final class SleepScoreIntegrationTests: XCTestCase {
         }
         enable(a, on: sync)
         let rows = [f.records[0], f.records[1], f.marker]
+        let beforeAppend = sync.dashboardSnapshotVersion
+        let beforeAppendPresentation = sync.dashboardPresentationRevision
         try deliver(rows, peer: a, on: sync)
+        XCTAssertFalse(sync.isCurrentDashboardSnapshot(beforeAppend))
+        XCTAssertEqual(sync.dashboardPresentationRevision, beforeAppendPresentation)
+        XCTAssertEqual(sync.withCurrentDashboardPresentation(beforeAppend, revision: beforeAppendPresentation) { true }, true)
         let proof = Set([f.records[1].id, f.marker.id])
         XCTAssertEqual(try sync.dashboardSnapshot(now: f.now).scoreEligibleIDs, proof)
         let beforeProfile = sync.dashboardSnapshotVersion
         XCTAssertTrue(sync.isCurrentDashboardSnapshot(beforeProfile, requiresSleepFeatures: true))
+        let beforeProfilePresentation = sync.dashboardPresentationRevision
         try sync.saveProfile(profile)
+        XCTAssertNil(sync.withCurrentDashboardPresentation(beforeProfile, revision: beforeProfilePresentation) { true })
         XCTAssertNotEqual(sync.dashboardContentRevision, beforeProfile.content)
         XCTAssertNil(sync.withCurrentDashboardSnapshot(beforeProfile) { XCTFail("Stale snapshot published"); return true })
         XCTAssertEqual(try sync.dashboardSnapshot(now: f.now).profile, profile)
@@ -1185,7 +1225,9 @@ final class SleepScoreIntegrationTests: XCTestCase {
         try deliver([f.records[2]], peer: b, on: cold)
         XCTAssertEqual(try cold.dashboardSnapshot(now: f.now).scoreEligibleIDs, Set([f.records[2].id]))
         let beforeDelete = cold.dashboardSnapshotVersion
+        let beforeDeletePresentation = cold.dashboardPresentationRevision
         try cold.deleteRecord(id: f.records[2].id)
+        XCTAssertNil(cold.withCurrentDashboardPresentation(beforeDelete, revision: beforeDeletePresentation) { true })
         XCTAssertNil(cold.withCurrentDashboardSnapshot(beforeDelete) { XCTFail("Deleted rows exported"); return true })
         let beforePrune = cold.dashboardSnapshotVersion
         XCTAssertGreaterThan(cold.pruneExpired(now: f.now.addingTimeInterval(36 * 86_400)), 0)

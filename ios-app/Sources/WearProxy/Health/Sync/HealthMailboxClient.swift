@@ -109,6 +109,10 @@ final class HealthMailboxClient {
     private var phase=Phase.idle, token=UUID(), cursor=HealthReadCursor()
     private var authorization:UUID?
     private var pulling = false
+    // Bounded aggregate diagnostics only, no health samples or record IDs.
+    private var savedSingles = 0
+    private var savedBatches = 0
+    private var rejectedEnvelopes = 0
     private var repeatPull = false
     private var pullDeferred = false
     private var commandActive = false
@@ -286,6 +290,7 @@ final class HealthMailboxClient {
         begin(p)
     }
     private func fail(_ reason: String) {
+        manager?.logMessage("Health mailbox: " + reason)
         HealthPhoneSync.shared.report(reason)
         clear()
     }
@@ -350,8 +355,12 @@ final class HealthMailboxClient {
         let callbacks = completions
         completions.removeAll()
         if pulling, let authorization {
+            manager?.logMessage("Health pull finished: success=\(success) singles=\(savedSingles) batches=\(savedBatches) rejected=\(rejectedEnvelopes)")
             HealthPhoneSync.shared.pullFinished(authorization, success: success)
         }
+        savedSingles = 0
+        savedBatches = 0
+        rejectedEnvelopes = 0
         pulling = false
         pullDeferred = false
         commandActive = false
@@ -407,6 +416,7 @@ final class HealthMailboxClient {
         if let completion { completions.append(completion) }
         if !pulling {
             pulling = true
+            manager?.logMessage("Health pull started")
             HealthPhoneSync.shared.pullStarted(consent)
         } else if phase == .reading || phase == .confirming {
             // A new commit can race an outstanding empty read.
@@ -575,12 +585,15 @@ final class HealthMailboxClient {
                 let receipt: Data
                 switch result {
                 case .savedSingle(let id):
+                    self.savedSingles += 1
                     guard let u = UUID(uuidString:id) else { self.clear(); return }
                     var bytes = u.uuid
                     receipt = Data([2]) + withUnsafeBytes(of:&bytes) { Data($0) }
                 case .savedBatch:
+                    self.savedBatches += 1
                     receipt = Data([7]) + Data(SHA256.hash(data:envelope).prefix(16))
                 case .rejected(let count):
+                    self.rejectedEnvelopes += 1
                     if wasBatch {
                         // Fall back to single-record mode on any batch rejection (including JSON
                         // decode failures with count == 0) so 0x06 is only sent in single-record mode.

@@ -51,6 +51,7 @@ final class HealthSnapshotHost: ObservableObject {
         let sleepNights: [HealthNightSummary]
         let sleepStatistics: [SleepNightDisplayStatistics]
         let version: HealthDashboardSnapshotVersion
+        let presentationRevision: UUID
         let unreadableHeaderCount: Int
         let sleepFeaturesAuthorized: Bool
     }
@@ -58,6 +59,10 @@ final class HealthSnapshotHost: ObservableObject {
     @Published private(set) var state = State.loading
     @Published private(set) var snapshot: Snapshot?
     @Published private(set) var privacyGeneration = UUID()
+    @Published private(set) var isRefreshing = false
+    // Not exposed to SwiftUI while inactive. Only reused under the same
+    // protected-data/consent/presentation fence, never across a real lock.
+    private var suspendedSnapshot: Snapshot?
     private var requestedSleepSessionID: String?
 
     private let sync = HealthPhoneSync.shared
@@ -67,6 +72,7 @@ final class HealthSnapshotHost: ObservableObject {
     private var protectedDataLocked = false
     private var authorization: UUID?
     private var appleVisibilityGeneration: UInt64?
+    private var presentationRevision: UUID?
     private var stageCache = HealthV2NightCache()
     private var trendMonthCache = [HealthTrendPeriod: TrendMonthValues]()
     private var loadedAt: Date?
@@ -128,11 +134,35 @@ final class HealthSnapshotHost: ObservableObject {
             self.phase = phase
             if phase != .active {
                 automaticPullRequested = false
-                invalidate(as: .protected, privacy: true)
+                if protectedDataLocked || !UIApplication.shared.isProtectedDataAvailable {
+                    invalidate(as: .protected, privacy: true)
+                } else {
+                    // Switching apps is not a consent change. Hide the UI,
+                    // cancel work, keep the immutable in-memory snapshot.
+                    if let snapshot { suspendedSnapshot = snapshot }
+                    snapshotGeneration = UUID()
+                    readTask?.cancel()
+                    cancelMarkerlessRecoveryRefresh()
+                    snapshot = nil
+                    state = .protected
+                    isRefreshing = false
+                    pendingRefresh = true
+                }
                 return
             }
         }
         guard phase == .active else { return }
+        checkAuthorization()
+        if canRead, let cached = suspendedSnapshot {
+            suspendedSnapshot = nil
+            _ = sync.withCurrentDashboardPresentation(cached.version, revision: cached.presentationRevision) {
+                // Never display yesterday's time-relative dashboard as fresh.
+                guard loadedDay == Calendar.current.startOfDay(for: Date()),
+                      loadedZone == Calendar.current.timeZone.identifier else { return }
+                snapshot = cached
+                state = .loaded
+            }
+        }
         requestRefresh()
     }
 
@@ -149,7 +179,8 @@ final class HealthSnapshotHost: ObservableObject {
 
     func willEnterForeground() {
         pendingRefresh = true
-        pendingRetry = true
+        // An ordinary foreground event must not force a full epoch rehydrate.
+        pendingRetry = pendingRetry || hasRetryableAnalysis
     }
 
     func syncChanged() {
@@ -192,6 +223,8 @@ final class HealthSnapshotHost: ObservableObject {
         readTask?.cancel()
         cancelMarkerlessRecoveryRefresh()
         snapshot = nil
+        suspendedSnapshot = nil
+        isRefreshing = false
         stageCache = HealthV2NightCache()
         trendMonthCache.removeAll()
         loadedAt = nil
@@ -233,12 +266,15 @@ final class HealthSnapshotHost: ObservableObject {
     private func checkAuthorization() {
         let current = sync.dashboardSnapshotVersion.authorization
         let apple = sync.appleImportGeneration
-        if authorization.map({ $0 != current }) == true || appleVisibilityGeneration.map({ $0 != apple }) == true {
+        let presentation = sync.dashboardPresentationRevision
+        if authorization.map({ $0 != current }) == true || appleVisibilityGeneration.map({ $0 != apple }) == true ||
+            presentationRevision.map({ $0 != presentation }) == true {
             requestedSleepSessionID = nil
             invalidate(as: canRead ? .loading : .protected, privacy: true)
         }
         authorization = current
         appleVisibilityGeneration = apple
+        presentationRevision = presentation
     }
 
     private func startReadIfNeeded() {
@@ -256,6 +292,7 @@ final class HealthSnapshotHost: ObservableObject {
         if snapshot == nil {
             state = .loading
         }
+        isRefreshing = true
         readTask = Task { [weak self] in
             guard let self else { return }
             let retry = self.pendingRetry
@@ -267,6 +304,7 @@ final class HealthSnapshotHost: ObservableObject {
                 self.pendingRefresh = true
             }
             self.readTask = nil
+            self.isRefreshing = false
             self.startReadIfNeeded()
         }
     }
@@ -363,8 +401,10 @@ final class HealthSnapshotHost: ObservableObject {
             return loadedAt < threshold && now >= threshold
         } ?? false
         if let snapshot, snapshot.version == version,
+           snapshot.presentationRevision == sync.dashboardPresentationRevision,
            loadedDay == day, loadedZone == calendar.timeZone.identifier,
            loadedAllowMarkerless == recovery, !settledSinceLoad, !(retry && hasRetryableAnalysis) {
+            if let loadedAt { scheduleMarkerlessRecoveryRefresh(for: snapshot, loadedAt: loadedAt, generation: snapshotGeneration) }
             maybeAutoExportToAppleHealth(records: snapshot.measurements, version: version, forcePermissionCheck: retry)
             return
         }
@@ -410,6 +450,7 @@ final class HealthSnapshotHost: ObservableObject {
                              latestNightTemperature: nightTemperature,
                              visibleHistoryCount: historyCount, dashboard: result,
                              sleepNights: nights, sleepStatistics: sleepStatistics, version: snapshot.version,
+                             presentationRevision: snapshot.presentationRevision,
                              unreadableHeaderCount: snapshot.provenance.unreadableHeaderCount,
                              sleepFeaturesAuthorized: snapshot.provenance.authorizedPeerPresent), nextCache)
         }
@@ -423,7 +464,12 @@ final class HealthSnapshotHost: ObservableObject {
                 cancelMarkerlessRecoveryRefresh()
                 return
             }
-            guard loaded.version == version, sync.withCurrentDashboardSnapshot(version, {
+            // Native append-only receipts may advance content while inference runs.
+            // Publish the coherent as-of snapshot for display, then refresh.
+            // All export, widget and trend consumers keep the strict content fence.
+            guard loaded.version.authorization == version.authorization,
+                  loaded.presentationRevision == presentationRevision,
+                  sync.withCurrentDashboardPresentation(loaded.version, revision: loaded.presentationRevision, {
                 guard recovery == sync.allowMarkerlessRecovery else { return false }
                 trendMonthCache.removeAll()
                 snapshot = loaded
@@ -442,8 +488,12 @@ final class HealthSnapshotHost: ObservableObject {
                 return
             }
             scheduleMarkerlessRecoveryRefresh(for: loaded, loadedAt: now, generation: generation)
-            HealthWidgetPublisher.shared.offerDashboard(loaded, now: now, calendar: calendar)
-            maybeAutoExportToAppleHealth(records: loaded.measurements, version: version, forcePermissionCheck: retry)
+            if sync.isCurrentDashboardSnapshot(loaded.version) {
+                HealthWidgetPublisher.shared.offerDashboard(loaded, now: now, calendar: calendar)
+                maybeAutoExportToAppleHealth(records: loaded.measurements, version: loaded.version, forcePermissionCheck: retry)
+            } else {
+                pendingRefresh = true
+            }
         } catch is CancellationError {
             cancelMarkerlessRecoveryRefresh()
             pendingRefresh = true
@@ -457,10 +507,15 @@ final class HealthSnapshotHost: ObservableObject {
                 pendingRetry = pendingRetry || retry
                 return
             }
-            snapshot = nil
-            stageCache = HealthV2NightCache()
-            trendMonthCache.removeAll()
-            state = .failed
+            if let visible = snapshot,
+               sync.withCurrentDashboardPresentation(visible.version, revision: visible.presentationRevision, { true }) == true {
+                state = .loaded
+            } else {
+                snapshot = nil
+                stageCache = HealthV2NightCache()
+                trendMonthCache.removeAll()
+                state = .failed
+            }
         }
     }
 
